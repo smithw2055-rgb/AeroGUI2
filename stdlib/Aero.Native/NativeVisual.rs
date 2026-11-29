@@ -274,13 +274,29 @@ public int Utf8_CodePointCount(string text) { return 0; }
 public string Utf8_SliceCodePoints(string text, int startCp, int countCp) { return ""; }
 public string Utf8_FromCodePoint(int cp) { return ""; }
 
-// Stateless Native XML DOM Parser Intrinsics (no caching; cleared immediately after parse)
-public int Xml_ParseDocument(string xmlText) { return -1; }
-int __rs_native_Xml_ClearDocument() { return 0; }
-public void Xml_ClearDocument() { __rs_native_Xml_ClearDocument(); return; }
-public int Xml_NodeMeta(int nodeId) { return 0; }
-public string Xml_NodeRawName(int nodeId) { return ""; }
-public string Xml_NodeLocalName(int nodeId) { return ""; }
-public string Xml_NodeText(int nodeId) { return ""; }
-public string Xml_AttrName(int nodeId, int attrIdx) { return ""; }
-public string Xml_AttrValue(int nodeId, int attrIdx) { return ""; }
+// AeroBAML Streaming XML -> Compact Binary Instruction Stream Intrinsics
+public int Baml_CompileTransient(string xmlOrBamlText) { return -1; }
+public int Baml_ReleaseStream(int streamId) { return 0; }
+public int Baml_LookupCachedUri(string uri) { return -1; }
+public int Baml_CompileCachedUri(string uri, string xmlOrBamlText) { return -1; }
+public int Baml_SliceSubtree(int srcStreamId, int rootNodeIdx) { return -1; }
+public int Baml_ClearUriCache() { return 0; }
+public int Baml_StreamCompactBytes(int streamId) { return 0; }
+public int Baml_StreamInfo(int streamId, int which) { return 0; }
+public int Baml_TotalResidentBytes() { return 0; }
+public int Baml_NodeHeader(int streamId, int nodeIdx) { return 0; }
+public int Baml_NodeSubtreeEnd(int streamId, int nodeIdx) { return 0; }
+public int Baml_NodeChildCount(int streamId, int nodeIdx) { return 0; }
+public int Baml_NodeFirstAttr(int streamId, int nodeIdx) { return 0; }
+public int Baml_NodeAttrCount(int streamId, int nodeIdx) { return 0; }
+public int Baml_NodeStrId(int streamId, int nodeIdx, int which) { return 0; }
+public int Baml_FindAttrValId(int streamId, int nodeIdx, string attrName) { return -1; }
+public int Baml_AttrHeader(int streamId, int attrIdx) { return 1; }
+public int Baml_AttrStrId(int streamId, int attrIdx, int which) { return 0; }
+public int Baml_AttrInt(int streamId, int attrIdx) { return 0; }
+public uint Baml_AttrUInt(int streamId, int attrIdx) { return 0u; }
+public float Baml_AttrFloat(int streamId, int attrIdx) { return 0.0f; }
+public float Baml_Float4Comp(int streamId, int float4Idx, int comp) { return 0.0f; }
+public int Baml_BindingMeta(int streamId, int bindIdx) { return 0; }
+public int Baml_BindingStrId(int streamId, int bindIdx, int field) { return 0; }
+public string Baml_GetString(int streamId, int strId) { return ""; }

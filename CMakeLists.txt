@@ -315,6 +315,7 @@ add_library(aerogui_visual STATIC
     src/visual/VisualAnimationEngine.cpp
     src/visual/VisualInputRouter.cpp
     src/visual/VisualRenderAdapter.cpp
+    src/visual/XamlBinaryStream.cpp
     src/visual/NativeXmlDomBridge.cpp
     src/visual/VisualHostBindings.cpp
     src/visual/ViewRuntime.cpp
@@ -709,6 +710,19 @@ if(AERO_BUILD_TESTS)
         )
         aero_apply_default_rtti_options(v3_controls_and_samples_tests)
         add_test(NAME v3_controls_and_samples_tests COMMAND v3_controls_and_samples_tests)
+    endif()
+
+    if(AERO_BUILD_COMPILER_TOOLS AND TARGET aerogui_app AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/v3_baml_stream_tests.cpp")
+        add_executable(v3_baml_stream_tests tests/v3_baml_stream_tests.cpp)
+        target_link_libraries(v3_baml_stream_tests PRIVATE aerogui_app)
+        target_compile_definitions(v3_baml_stream_tests PRIVATE
+            AERO_STDLIB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+            AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
+            AERO_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test_out"
+        )
+        aero_apply_default_rtti_options(v3_baml_stream_tests)
+        add_test(NAME v3_baml_stream_tests COMMAND v3_baml_stream_tests)
     endif()
 
     if(AERO_BUILD_COMPILER_TOOLS AND TARGET aero-compiler AND

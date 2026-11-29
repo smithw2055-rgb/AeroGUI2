@@ -3,76 +3,8 @@ import Aero.Native;
 import RealScript.Math;
 
 // ============================================================================
-// XamlReader: Dynamic Runtime XAML/XML Parser & Object Instantiator
+// XamlReader: AeroBAML Streaming Binary Instruction Executor (Zero Managed DOM)
 // ============================================================================
-
-internal class XamlXmlAttr {
-    public string Name = "";
-    public string LocalName = "";
-    public string Value = "";
-    internal bool CachedInit = false;
-    internal string CachedPropName = "";
-    internal string CachedLocalKey = "";
-    internal bool IsToolTipProp = false;
-    internal bool IsDragDropProp = false;
-    internal int CachedExtMode = 0;
-    internal int CachedLitOp = 0;
-    internal int CachedInt = 0;
-    internal float CachedFloat = 0.0f;
-    internal DependencyObject CachedBox;
-    internal string CachedKey = "";
-    internal XamlParsedBinding CachedBinding;
-    internal DependencyObject CachedStaticResBox;
-    internal ResourceDictionary CachedStaticResFallback;
-    internal int CachedStaticResMutEpoch = -1;
-
-    public XamlXmlAttr(string name, string localName, string value) {
-        Name = name == null ? "" : name;
-        LocalName = localName == null ? "" : localName;
-        Value = value == null ? "" : value;
-    }
-}
-
-internal class XamlXmlNode {
-    public string RawName = "";
-    public string LocalName = "";
-    public XamlXmlAttr[] Attrs;
-    public XamlXmlNode[] Children;
-    public string Text = "";
-    internal int CachedTagKind = 0;
-    internal int CachedNodeFlags = 0;
-
-    public XamlXmlNode(string rawName, string localName) {
-        RawName = rawName == null ? "" : rawName;
-        LocalName = localName == null ? "" : localName;
-        Attrs = new XamlXmlAttr[0];
-        Children = new XamlXmlNode[0];
-    }
-
-    public string GetAttr(string name) {
-        if (name == null || name.Length == 0) { return null; }
-        for (int i = 0; i < Attrs.Length; i += 1) {
-            if (Attrs[i].Name == name) { return Attrs[i].Value; }
-        }
-        return null;
-    }
-
-    public string GetKeyAttr() {
-        string v = GetAttr("x:Key");
-        if (v != null && v.Length > 0) { return v; }
-        v = GetAttr("Key");
-        if (v != null && v.Length > 0) { return v; }
-        return "";
-    }
-
-    public string GetNameAttr() {
-        string v = GetAttr("x:Name");
-        if (v != null && v.Length > 0) { return v; }
-        v = GetAttr("Name");
-        if (v != null && v.Length > 0) { return v; }
-        return "";
-    }
-}
 
 internal class XamlParsedBinding {
     public string Path = "";
@@ -96,6 +28,54 @@ internal class XamlParsedBinding {
     internal string[] CachedSegs;
     internal bool CachedSingleHop = true;
     internal bool CachedPrepReady = false;
+}
+
+// Optional lazy memoization table ONLY attached to reusable URI-cached or
+// sliced Template micro-streams (never allocated for one-shot XamlReader.Parse).
+internal class XamlBamlMemo {
+    public int StreamId = -1;
+    internal string[] Strings;
+    internal DependencyObject[] AttrBoxes;
+    internal ResourceDictionary[] StaticResFallbacks;
+    internal int[] StaticResEpochs;
+    internal XamlParsedBinding[] Bindings;
+
+    public XamlBamlMemo(int streamId) {
+        StreamId = streamId;
+    }
+
+    public string GetStr(int strId) {
+        if (strId <= 0) { return ""; }
+        if (Strings == null) {
+            int cnt = Baml_StreamInfo(StreamId, 2);
+            Strings = new string[cnt + 1];
+        }
+        if (strId < Strings.Length) {
+            string hit = Strings[strId];
+            if (hit != null) { return hit; }
+            string s = Baml_GetString(StreamId, strId);
+            Strings[strId] = s;
+            return s;
+        }
+        return Baml_GetString(StreamId, strId);
+    }
+
+    public void EnsureAttrBoxArrays() {
+        if (AttrBoxes != null) { return; }
+        int cnt = Baml_StreamInfo(StreamId, 1);
+        AttrBoxes = new DependencyObject[cnt];
+    }
+
+    public void EnsureStaticResArrays() {
+        EnsureAttrBoxArrays();
+        if (StaticResEpochs != null) { return; }
+        int cnt = AttrBoxes.Length;
+        StaticResFallbacks = new ResourceDictionary[cnt];
+        StaticResEpochs = new int[cnt];
+        for (int i = 0; i < cnt; i += 1) {
+            StaticResEpochs[i] = -1;
+        }
+    }
 }
 
 internal class XamlBuildContext {
@@ -300,97 +280,6 @@ internal static class XamlStr {
         return StripOuterParens(s);
     }
 
-    private static int ParseHexEntityCode(string hex) {
-        if (hex == null || hex.Length == 0) { return -1; }
-        int acc = 0;
-        for (int i = 0; i < hex.Length; i += 1) {
-            string ch = hex.Substring(i, 1);
-            int d = -1;
-            if (ch == "0") { d = 0; } else if (ch == "1") { d = 1; }
-            else if (ch == "2") { d = 2; } else if (ch == "3") { d = 3; }
-            else if (ch == "4") { d = 4; } else if (ch == "5") { d = 5; }
-            else if (ch == "6") { d = 6; } else if (ch == "7") { d = 7; }
-            else if (ch == "8") { d = 8; } else if (ch == "9") { d = 9; }
-            else if (ch == "a" || ch == "A") { d = 10; }
-            else if (ch == "b" || ch == "B") { d = 11; }
-            else if (ch == "c" || ch == "C") { d = 12; }
-            else if (ch == "d" || ch == "D") { d = 13; }
-            else if (ch == "e" || ch == "E") { d = 14; }
-            else if (ch == "f" || ch == "F") { d = 15; }
-            if (d < 0) { return -1; }
-            acc = acc * 16 + d;
-            if (acc > 1114111) { return -1; }
-        }
-        return acc;
-    }
-
-    private static int ParseDecEntityCode(string dec) {
-        if (dec == null || dec.Length == 0) { return -1; }
-        int acc = 0;
-        for (int i = 0; i < dec.Length; i += 1) {
-            string ch = dec.Substring(i, 1);
-            int d = -1;
-            if (ch == "0") { d = 0; } else if (ch == "1") { d = 1; }
-            else if (ch == "2") { d = 2; } else if (ch == "3") { d = 3; }
-            else if (ch == "4") { d = 4; } else if (ch == "5") { d = 5; }
-            else if (ch == "6") { d = 6; } else if (ch == "7") { d = 7; }
-            else if (ch == "8") { d = 8; } else if (ch == "9") { d = 9; }
-            if (d < 0) { return -1; }
-            acc = acc * 10 + d;
-            if (acc > 1114111) { return -1; }
-        }
-        return acc;
-    }
-
-    public static string DecodeXmlText(string raw) {
-        if (raw == null || !raw.Contains("&")) { return raw == null ? "" : raw; }
-        string rebuilt = "";
-        int pos = 0;
-        while (pos < raw.Length) {
-            int amp = FindFrom(raw, "&", pos);
-            if (amp < 0) {
-                rebuilt = rebuilt + raw.Substring(pos);
-                break;
-            }
-            rebuilt = rebuilt + raw.Substring(pos, amp - pos);
-            int semi = FindFrom(raw, ";", amp + 1);
-            if (semi > amp + 1 && semi - amp <= 12) {
-                string ent = raw.Substring(amp + 1, semi - (amp + 1));
-                if (ent == "lt") { rebuilt = rebuilt + "<"; pos = semi + 1; continue; }
-                if (ent == "gt") { rebuilt = rebuilt + ">"; pos = semi + 1; continue; }
-                if (ent == "quot") { rebuilt = rebuilt + "\""; pos = semi + 1; continue; }
-                if (ent == "apos") { rebuilt = rebuilt + "'"; pos = semi + 1; continue; }
-                if (ent == "amp") { rebuilt = rebuilt + "&"; pos = semi + 1; continue; }
-                if (StartsWith(ent, "#") && ent.Length > 1) {
-                    string body = ent.Substring(1);
-                    int cp = -1;
-                    if (StartsWith(body, "x") || StartsWith(body, "X")) {
-                        cp = ParseHexEntityCode(body.Substring(1));
-                    } else {
-                        cp = ParseDecEntityCode(body);
-                    }
-                    if (cp > 0 && cp <= 1114111 && !(cp >= 55296 && cp <= 57343)) {
-                        string enc = ParseUtil.FromCodePoint(cp);
-                        if (enc.Length > 0) {
-                            rebuilt = rebuilt + enc;
-                            pos = semi + 1;
-                            continue;
-                        }
-                    }
-                }
-            }
-            rebuilt = rebuilt + "&";
-            pos = amp + 1;
-        }
-        return rebuilt;
-    }
-
-    public static string TrimPreserveNewline(string s) {
-        if (s == null || s.Length == 0) { return ""; }
-        if (s.Trim().Length == 0) { return ""; }
-        return DecodeXmlText(s);
-    }
-
     public static string ExtractDirectoryUri(string uri) {
         if (uri == null || uri.Length == 0) { return ""; }
         string norm = uri.Trim().Replace("\\", "/");
@@ -590,47 +479,55 @@ internal static class XamlStr {
     }
 }
 
-internal static class XamlDomParser {
-    public static XamlXmlNode ParseDocument(string xmlText) {
-        if (xmlText == null) { return null; }
-        int nativeCount = Xml_ParseDocument(xmlText);
-        if (nativeCount <= 0) {
-            if (nativeCount == 0) {
-                Xml_ClearDocument();
-            }
-            return null;
-        }
-        var nodes = new XamlXmlNode[nativeCount];
-        for (int id = 0; id < nativeCount; id += 1) {
-            int meta = Xml_NodeMeta(id);
-            int parentId = (meta % 262144) - 1;
-            int attrCount = (meta / 262144) % 1024;
-            bool hasText = ((meta / 268435456) % 2) != 0;
-            bool hasPrefix = ((meta / 536870912) % 2) != 0;
-            string raw = Xml_NodeRawName(id);
-            string local = hasPrefix ? Xml_NodeLocalName(id) : raw;
-            var n = new XamlXmlNode(raw, local);
-            if (hasText) {
-                n.Text = Xml_NodeText(id);
-            }
-            for (int a = 0; a < attrCount; a += 1) {
-                string aName = Xml_AttrName(id, a);
-                string aLocal = aName.Contains(":") ? XamlStr.StripPrefix(aName) : aName;
-                n.Attrs.Push(new XamlXmlAttr(aName, aLocal, Xml_AttrValue(id, a)));
-            }
-            nodes[id] = n;
-            if (parentId >= 0 && parentId < id) {
-                nodes[parentId].Children.Push(n);
-            }
-        }
-        Xml_ClearDocument();
-        return nodes[0];
-    }
-}
-
 public static class XamlReader {
     private static string[] _cachedExtDictUris;
     private static ResourceDictionary[] _cachedExtDicts;
+
+    private static int[] _uriMemoStreamIds;
+    private static XamlBamlMemo[] _uriMemos;
+
+    private static string[] _litOpPropNames;
+
+    private static void EnsureLitOpPropNames() {
+        if (_litOpPropNames != null) { return; }
+        var t = new string[35];
+        t[0] = "";
+        t[1] = "Margin";
+        t[2] = "Padding";
+        t[3] = "BorderThickness";
+        t[4] = "CornerRadius";
+        t[5] = "Width";
+        t[6] = "Height";
+        t[7] = "MinWidth";
+        t[8] = "MinHeight";
+        t[9] = "MaxWidth";
+        t[10] = "MaxHeight";
+        t[11] = ""; // Grid.Row (attached layout prop: not marked local)
+        t[12] = ""; // Grid.Column
+        t[13] = ""; // Grid.RowSpan
+        t[14] = ""; // Grid.ColumnSpan
+        t[15] = "HorizontalAlignment";
+        t[16] = "VerticalAlignment";
+        t[17] = "Visibility";
+        t[18] = "Opacity";
+        t[19] = "IsHitTestVisible";
+        t[20] = "Focusable";
+        t[21] = "IsTabStop";
+        t[22] = "IsEnabled";
+        t[23] = "RenderTransformOrigin";
+        t[24] = "Text";
+        t[25] = "Background";
+        t[26] = "BorderBrush";
+        t[27] = "Foreground";
+        t[28] = "Fill";
+        t[29] = "Stroke";
+        t[30] = "FontSize";
+        t[31] = "StrokeThickness";
+        t[32] = ""; // Canvas.Left
+        t[33] = ""; // Canvas.Top
+        t[34] = "ZIndex";
+        _litOpPropNames = t;
+    }
 
     private static ResourceDictionary TryGetCachedExtDict(string uri) {
         if (uri == null || uri.Length == 0 || _cachedExtDictUris == null) { return null; }
@@ -663,53 +560,79 @@ public static class XamlReader {
         _cachedExtDicts.Push(rd);
     }
 
-    private static string[] _cachedDocUris;
-    private static XamlXmlNode[] _cachedDocNodes;
-
-    private static XamlXmlNode TryGetCachedDoc(string uri) {
-        if (uri == null || uri.Length == 0 || _cachedDocUris == null) { return null; }
-        for (int i = _cachedDocUris.Length - 1; i >= 0; i -= 1) {
-            if (_cachedDocUris[i] == uri) {
-                XamlXmlNode hit = _cachedDocNodes[i];
-                int last = _cachedDocUris.Length - 1;
-                if (i != last) {
-                    _cachedDocUris.RemoveAt(i);
-                    _cachedDocNodes.RemoveAt(i);
-                    _cachedDocUris.Push(uri);
-                    _cachedDocNodes.Push(hit);
-                }
-                return hit;
+    private static XamlBamlMemo GetOrCreateUriMemo(int streamId) {
+        if (streamId <= 0) { return null; }
+        if (_uriMemoStreamIds == null) {
+            _uriMemoStreamIds = new int[0];
+            _uriMemos = new XamlBamlMemo[0];
+        }
+        for (int i = _uriMemoStreamIds.Length - 1; i >= 0; i -= 1) {
+            if (_uriMemoStreamIds[i] == streamId) {
+                return _uriMemos[i];
             }
         }
-        return null;
-    }
-
-    private static void StoreCachedDoc(string uri, XamlXmlNode root) {
-        if (uri == null || uri.Length == 0 || root == null) { return; }
-        if (_cachedDocUris == null) {
-            _cachedDocUris = new string[0];
-            _cachedDocNodes = new XamlXmlNode[0];
+        if (_uriMemoStreamIds.Length >= 64) {
+            _uriMemoStreamIds.RemoveAt(0);
+            _uriMemos.RemoveAt(0);
         }
-        for (int i = 0; i < _cachedDocUris.Length; i += 1) {
-            if (_cachedDocUris[i] == uri) {
-                _cachedDocUris.RemoveAt(i);
-                _cachedDocNodes.RemoveAt(i);
-                _cachedDocUris.Push(uri);
-                _cachedDocNodes.Push(root);
-                return;
-            }
-        }
-        if (_cachedDocUris.Length >= 64) {
-            _cachedDocUris.RemoveAt(0);
-            _cachedDocNodes.RemoveAt(0);
-        }
-        _cachedDocUris.Push(uri);
-        _cachedDocNodes.Push(root);
+        var m = new XamlBamlMemo(streamId);
+        _uriMemoStreamIds.Push(streamId);
+        _uriMemos.Push(m);
+        return m;
     }
 
     public static void ClearDocumentCache() {
-        _cachedDocUris = null;
-        _cachedDocNodes = null;
+        _uriMemoStreamIds = null;
+        _uriMemos = null;
+        int _ = Baml_ClearUriCache();
+    }
+
+    private static bool HasDynRes(UIElement el) {
+        return el != null && el._rare != null && el._rare.DynResProps != null && el._rare.DynResProps.Length > 0;
+    }
+
+    public static int ActiveBinaryStreamBytes() {
+        return Baml_TotalResidentBytes();
+    }
+
+    private static int GetOrCompileUriStream(string normUri) {
+        int sid = Baml_LookupCachedUri(normUri);
+        if (sid > 0) { return sid; }
+        string text = Host_ReadTextAsset(normUri);
+        if (text == null || text.Trim().Length == 0) { return -1; }
+        return Baml_CompileCachedUri(normUri, text);
+    }
+
+    private static string StreamStr(int streamId, int strId, XamlBamlMemo memo) {
+        if (strId <= 0) { return ""; }
+        if (memo != null) { return memo.GetStr(strId); }
+        return Baml_GetString(streamId, strId);
+    }
+
+    private static string NodeRawName(int streamId, int pc, XamlBamlMemo memo) {
+        return StreamStr(streamId, Baml_NodeStrId(streamId, pc, 0), memo);
+    }
+
+    private static string NodeLocalName(int streamId, int pc, XamlBamlMemo memo) {
+        return StreamStr(streamId, Baml_NodeStrId(streamId, pc, 1), memo);
+    }
+
+    private static string NodeText(int streamId, int pc, XamlBamlMemo memo) {
+        return StreamStr(streamId, Baml_NodeStrId(streamId, pc, 2), memo);
+    }
+
+    private static string NodeKeyAttr(int streamId, int pc, XamlBamlMemo memo) {
+        return StreamStr(streamId, Baml_NodeStrId(streamId, pc, 3), memo);
+    }
+
+    private static string NodeNameAttr(int streamId, int pc, XamlBamlMemo memo) {
+        return StreamStr(streamId, Baml_NodeStrId(streamId, pc, 4), memo);
+    }
+
+    private static string NodeAttr(int streamId, int pc, string attrName, XamlBamlMemo memo) {
+        int valId = Baml_FindAttrValId(streamId, pc, attrName);
+        if (valId < 0) { return null; }
+        return StreamStr(streamId, valId, memo);
     }
 
     public static UIElement LoadUriInto(ContentControl hostContainer, string uri, ResourceDictionary fallbackResources = null) {
@@ -723,27 +646,24 @@ public static class XamlReader {
             }
             return compiledEl;
         }
-        XamlXmlNode root = TryGetCachedDoc(normUri);
-        if (root == null) {
-            string text = Host_ReadTextAsset(normUri);
-            if (text == null || text.Trim().Length == 0) { return null; }
-            root = XamlDomParser.ParseDocument(text);
-            if (root == null) { return null; }
-            StoreCachedDoc(normUri, root);
-        }
+        int sid = GetOrCompileUriStream(normUri);
+        if (sid <= 0) { return null; }
+        XamlBamlMemo memo = GetOrCreateUriMemo(sid);
         if (hostContainer == null) {
-            return ParseRootWithUri(root, fallbackResources, normUri);
+            return ExecuteRootStream(sid, 0, memo, fallbackResources, normUri);
         }
         var ctx = new XamlBuildContext(fallbackResources, normUri);
-        if (root.LocalName == "ResourceDictionary") {
-            ResourceDictionary rd = BuildResourceDictionaryNode(root, ctx);
+        int rootHdr = Baml_NodeHeader(sid, 0);
+        int rootTagKind = (rootHdr % 2048) - 200;
+        if (rootTagKind == -1) {
+            ResourceDictionary rd = BuildResourceDictionaryNode(sid, 0, memo, ctx);
             ResourceDictionary.GlobalApplicationResources().Merge(rd);
             return null;
         }
         ResourceDictionary.PushAmbient(fallbackResources);
         UIElement._xamlBuildDepth += 1;
         BindingEngine.BeginBatch();
-        DependencyObject obj = BuildObjectNode(root, ctx, null);
+        DependencyObject obj = BuildObjectNode(sid, 0, memo, ctx, null);
         UIElement._xamlBuildDepth -= 1;
         UIElement el = obj as UIElement;
         if (el == null) {
@@ -767,16 +687,10 @@ public static class XamlReader {
         string normUri = uri.Trim();
         UIElement compiledEl = CompiledXamlCatalog.TryLoadUri(normUri, fallbackResources);
         if (compiledEl != null) { return compiledEl; }
-        XamlXmlNode cachedRoot = TryGetCachedDoc(normUri);
-        if (cachedRoot != null) {
-            return ParseRootWithUri(cachedRoot, fallbackResources, normUri);
-        }
-        string text = Host_ReadTextAsset(normUri);
-        if (text == null || text.Trim().Length == 0) { return null; }
-        XamlXmlNode root = XamlDomParser.ParseDocument(text);
-        if (root == null) { return null; }
-        StoreCachedDoc(normUri, root);
-        return ParseRootWithUri(root, fallbackResources, normUri);
+        int sid = GetOrCompileUriStream(normUri);
+        if (sid <= 0) { return null; }
+        XamlBamlMemo memo = GetOrCreateUriMemo(sid);
+        return ExecuteRootStream(sid, 0, memo, fallbackResources, normUri);
     }
 
     public static UIElement Parse(string xamlText, ResourceDictionary fallbackResources = null) {
@@ -792,33 +706,39 @@ public static class XamlReader {
         if (cached != null) { return cached; }
         string text = Host_ReadTextAsset(normUri);
         if (text == null || text.Trim().Length == 0) { return null; }
-        XamlXmlNode root = XamlDomParser.ParseDocument(text);
-        if (root == null) { return null; }
+        int sid = Baml_CompileTransient(text);
+        if (sid <= 0) { return null; }
         var ctx = new XamlBuildContext(null, normUri);
-        ResourceDictionary built = BuildResourceDictionaryNode(root, ctx);
+        ResourceDictionary built = BuildResourceDictionaryNode(sid, 0, null, ctx);
+        int _rel = Baml_ReleaseStream(sid);
         StoreCachedExtDict(normUri, built);
         return built;
     }
 
     private static UIElement ParseWithUri(string xamlText, ResourceDictionary fallbackResources, string baseUri) {
         if (xamlText == null || xamlText.Trim().Length == 0) { return null; }
-        XamlXmlNode root = XamlDomParser.ParseDocument(xamlText);
-        if (root == null) { return null; }
-        return ParseRootWithUri(root, fallbackResources, baseUri);
+        int sid = Baml_CompileTransient(xamlText);
+        if (sid <= 0) { return null; }
+        UIElement res = ExecuteRootStream(sid, 0, null, fallbackResources, baseUri);
+        int _rel = Baml_ReleaseStream(sid);
+        return res;
     }
 
-    private static UIElement ParseRootWithUri(XamlXmlNode root, ResourceDictionary fallbackResources, string baseUri) {
-        if (root == null) { return null; }
+    private static UIElement ExecuteRootStream(
+        int sid, int rootPc, XamlBamlMemo memo, ResourceDictionary fallbackResources, string baseUri) {
+        if (sid <= 0) { return null; }
         var ctx = new XamlBuildContext(fallbackResources, baseUri);
-        if (root.LocalName == "ResourceDictionary") {
-            ResourceDictionary rd = BuildResourceDictionaryNode(root, ctx);
+        int rootHdr = Baml_NodeHeader(sid, rootPc);
+        int rootTagKind = (rootHdr % 2048) - 200;
+        if (rootTagKind == -1) {
+            ResourceDictionary rd = BuildResourceDictionaryNode(sid, rootPc, memo, ctx);
             ResourceDictionary.GlobalApplicationResources().Merge(rd);
             return null;
         }
         ResourceDictionary.PushAmbient(fallbackResources);
         UIElement._xamlBuildDepth += 1;
         BindingEngine.BeginBatch();
-        DependencyObject obj = BuildObjectNode(root, ctx, null);
+        DependencyObject obj = BuildObjectNode(sid, rootPc, memo, ctx, null);
         UIElement._xamlBuildDepth -= 1;
         ResourceDictionary.PopAmbient(fallbackResources);
         UIElement el = obj as UIElement;
@@ -909,6 +829,48 @@ public static class XamlReader {
         if (s == "ApplicationCommands.Delete") { return DependencyObject.BoxObject(ApplicationCommands.Delete()); }
         if (s == "ApplicationCommands.SelectAll") { return DependencyObject.BoxObject(ApplicationCommands.SelectAll()); }
         return DependencyObject.BoxString(s);
+    }
+
+    private static XamlParsedBinding MaterializeBamlBinding(int sid, int bindIdx, XamlBamlMemo memo) {
+        if (memo != null) {
+            if (memo.Bindings == null) {
+                int bCnt = Baml_StreamInfo(sid, 3);
+                memo.Bindings = new XamlParsedBinding[bCnt];
+            }
+            if (bindIdx >= 0 && bindIdx < memo.Bindings.Length && memo.Bindings[bindIdx] != null) {
+                return memo.Bindings[bindIdx];
+            }
+        }
+        var b = new XamlParsedBinding();
+        int meta = Baml_BindingMeta(sid, bindIdx);
+        b.Mode = meta % 4;
+        int flags = meta / 4;
+        b.HasExplicitMode = ((flags % 2) != 0);
+        b.HasFallback = (((flags / 2) % 2) != 0);
+        b.HasTargetNull = (((flags / 4) % 2) != 0);
+        bool hasExpSrc = (((flags / 8) % 2) != 0);
+
+        b.Path = StreamStr(sid, Baml_BindingStrId(sid, bindIdx, 0), memo);
+        b.ElementName = StreamStr(sid, Baml_BindingStrId(sid, bindIdx, 1), memo);
+        b.ConverterKey = StreamStr(sid, Baml_BindingStrId(sid, bindIdx, 2), memo);
+        b.ConverterParameter = StreamStr(sid, Baml_BindingStrId(sid, bindIdx, 3), memo);
+        b.StringFormat = StreamStr(sid, Baml_BindingStrId(sid, bindIdx, 4), memo);
+        b.RelativeSourceMode = StreamStr(sid, Baml_BindingStrId(sid, bindIdx, 5), memo);
+        b.AncestorType = StreamStr(sid, Baml_BindingStrId(sid, bindIdx, 6), memo);
+        if (b.HasFallback) {
+            b.FallbackBox = DependencyObject.BoxString(StreamStr(sid, Baml_BindingStrId(sid, bindIdx, 7), memo));
+        }
+        if (b.HasTargetNull) {
+            b.TargetNullBox = DependencyObject.BoxString(StreamStr(sid, Baml_BindingStrId(sid, bindIdx, 8), memo));
+        }
+        if (hasExpSrc) {
+            b.ExplicitSourceBox = DependencyObject.BoxString(StreamStr(sid, Baml_BindingStrId(sid, bindIdx, 9), memo));
+        }
+
+        if (memo != null && bindIdx >= 0 && bindIdx < memo.Bindings.Length) {
+            memo.Bindings[bindIdx] = b;
+        }
+        return b;
     }
 
     private static XamlParsedBinding ParseBindingSpec(string rawExt, XamlBuildContext ctx) {
@@ -1119,6 +1081,13 @@ public static class XamlReader {
                prop == "TextBlock.Foreground" || prop == "TextElement.Foreground";
     }
 
+    private static SolidColorBrush MakeFastSolidBrush(uint rgba) {
+        if (rgba == 0u) { return Brushes.Transparent(); }
+        if (rgba == 4278190080u) { return Brushes.Black(); }
+        if (rgba == 4294967295u) { return Brushes.White(); }
+        return new SolidColorBrush(rgba);
+    }
+
     private static DependencyObject CoerceLiteralForProperty(string propName, string rawVal) {
         if (rawVal == null) { return null; }
         string val = rawVal;
@@ -1165,221 +1134,280 @@ public static class XamlReader {
         return DependencyObject.BoxString(val);
     }
 
-    private static void InitCachedLitOp(XamlXmlAttr a) {
-        string val = a.Value == null ? "" : a.Value;
-        if (XamlStr.StartsWith(val, "{}")) { val = val.Substring(2); }
-        string p = a.CachedPropName;
-        if (p == "Margin") { a.CachedLitOp = 1; a.CachedBox = Thickness.Parse(val); return; }
-        if (p == "Padding") { a.CachedLitOp = 2; a.CachedBox = Thickness.Parse(val); return; }
-        if (p == "BorderThickness") { a.CachedLitOp = 3; a.CachedBox = Thickness.Parse(val); return; }
-        if (p == "CornerRadius") { a.CachedLitOp = 4; a.CachedBox = CornerRadius.Parse(val); return; }
-        if (p == "Width" && !val.Contains("*")) {
-            string lw = val.Trim().ToLower();
-            a.CachedLitOp = 5;
-            a.CachedFloat = (lw == "auto" || lw == "nan") ? ParseUtil.NaN() : ParseUtil.ParseFloat(val, ParseUtil.NaN());
-            return;
+    private static Thickness GetBamlThickness(int sid, int aIdx, XamlBamlMemo memo) {
+        if (memo != null) {
+            memo.EnsureAttrBoxArrays();
+            if (aIdx >= 0 && aIdx < memo.AttrBoxes.Length && memo.AttrBoxes[aIdx] is Thickness) {
+                return memo.AttrBoxes[aIdx] as Thickness;
+            }
         }
-        if (p == "Height" && !val.Contains("*")) {
-            string lh = val.Trim().ToLower();
-            a.CachedLitOp = 6;
-            a.CachedFloat = (lh == "auto" || lh == "nan") ? ParseUtil.NaN() : ParseUtil.ParseFloat(val, ParseUtil.NaN());
-            return;
+        int f4Idx = Baml_AttrStrId(sid, aIdx, 4);
+        float l = Baml_Float4Comp(sid, f4Idx, 0);
+        float t = Baml_Float4Comp(sid, f4Idx, 1);
+        float r = Baml_Float4Comp(sid, f4Idx, 2);
+        float b = Baml_Float4Comp(sid, f4Idx, 3);
+        Thickness th = (l == 0.0f && t == 0.0f && r == 0.0f && b == 0.0f)
+            ? Thickness.SharedZero()
+            : new Thickness(l, t, r, b);
+        if (memo != null && aIdx >= 0 && aIdx < memo.AttrBoxes.Length) {
+            memo.AttrBoxes[aIdx] = th;
         }
-        if (p == "MinWidth") { a.CachedLitOp = 7; a.CachedFloat = ParseUtil.ParseFloat(val, 0.0f); return; }
-        if (p == "MinHeight") { a.CachedLitOp = 8; a.CachedFloat = ParseUtil.ParseFloat(val, 0.0f); return; }
-        if (p == "MaxWidth") {
-            string lmw = val.Trim().ToLower();
-            a.CachedLitOp = 9;
-            a.CachedFloat = (lmw == "infinity" || lmw == "auto" || lmw == "nan") ? ParseUtil.PositiveInfinity() : ParseUtil.ParseFloat(val, ParseUtil.PositiveInfinity());
-            return;
-        }
-        if (p == "MaxHeight") {
-            string lmh = val.Trim().ToLower();
-            a.CachedLitOp = 10;
-            a.CachedFloat = (lmh == "infinity" || lmh == "auto" || lmh == "nan") ? ParseUtil.PositiveInfinity() : ParseUtil.ParseFloat(val, ParseUtil.PositiveInfinity());
-            return;
-        }
-        if (p == "Grid.Row") { a.CachedLitOp = 11; a.CachedInt = ParseUtil.ParseInt(val, 0); return; }
-        if (p == "Grid.Column") { a.CachedLitOp = 12; a.CachedInt = ParseUtil.ParseInt(val, 0); return; }
-        if (p == "Grid.RowSpan") { a.CachedLitOp = 13; a.CachedInt = ParseUtil.ParseInt(val, 1); return; }
-        if (p == "Grid.ColumnSpan") { a.CachedLitOp = 14; a.CachedInt = ParseUtil.ParseInt(val, 1); return; }
-        if (p == "HorizontalAlignment") {
-            string ha = val.Trim();
-            a.CachedLitOp = 15;
-            a.CachedInt = ha == "Left" ? 1 : (ha == "Center" ? 2 : (ha == "Right" ? 3 : 0));
-            return;
-        }
-        if (p == "VerticalAlignment") {
-            string va = val.Trim();
-            a.CachedLitOp = 16;
-            a.CachedInt = va == "Top" ? 1 : (va == "Center" ? 2 : (va == "Bottom" ? 3 : 0));
-            return;
-        }
-        if (p == "Visibility") {
-            string vs = val.Trim();
-            a.CachedLitOp = 17;
-            a.CachedInt = vs == "Collapsed" ? 2 : (vs == "Hidden" ? 1 : 0);
-            return;
-        }
-        if (p == "Opacity") { a.CachedLitOp = 18; a.CachedFloat = ParseUtil.ParseFloat(val, 1.0f); return; }
-        if (p == "IsHitTestVisible") { a.CachedLitOp = 19; a.CachedInt = ParseUtil.ParseBool(val, true) ? 1 : 0; return; }
-        if (p == "Focusable") { a.CachedLitOp = 20; a.CachedInt = ParseUtil.ParseBool(val, false) ? 1 : 0; return; }
-        if (p == "IsTabStop") { a.CachedLitOp = 21; a.CachedInt = ParseUtil.ParseBool(val, true) ? 1 : 0; return; }
-        if (p == "IsEnabled") { a.CachedLitOp = 22; a.CachedInt = ParseUtil.ParseBool(val, true) ? 1 : 0; return; }
-        if (p == "RenderTransformOrigin") { a.CachedLitOp = 23; a.CachedBox = Point.Parse(val); return; }
-        if (p == "Text") { a.CachedLitOp = 24; a.CachedKey = val; return; }
+        return th;
     }
 
-    private static bool TryApplyCachedLitOp(UIElement el, XamlXmlAttr a) {
-        switch (a.CachedLitOp) {
-            case 1: el.Margin = a.CachedBox as Thickness; return true;
-            case 2: el.Padding = a.CachedBox as Thickness; return true;
-            case 3: el.BorderThickness = a.CachedBox as Thickness; return true;
-            case 4: el.CornerRadius = a.CachedBox as CornerRadius; return true;
-            case 5: el.Width = a.CachedFloat; return true;
-            case 6: el.Height = a.CachedFloat; return true;
-            case 7: el.MinWidth = a.CachedFloat; return true;
-            case 8: el.MinHeight = a.CachedFloat; return true;
-            case 9: el.MaxWidth = a.CachedFloat; return true;
-            case 10: el.MaxHeight = a.CachedFloat; return true;
-            case 11: UIElement.SetGridRow(el, a.CachedInt); return true;
-            case 12: UIElement.SetGridColumn(el, a.CachedInt); return true;
-            case 13: UIElement.SetGridRowSpan(el, a.CachedInt); return true;
-            case 14: UIElement.SetGridColumnSpan(el, a.CachedInt); return true;
-            case 15:
-                el.HorizontalAlignment = a.CachedInt == 1 ? HorizontalAlignment.Left
-                    : (a.CachedInt == 2 ? HorizontalAlignment.Center
-                    : (a.CachedInt == 3 ? HorizontalAlignment.Right : HorizontalAlignment.Stretch));
+    private static CornerRadius GetBamlCornerRadius(int sid, int aIdx, XamlBamlMemo memo) {
+        if (memo != null) {
+            memo.EnsureAttrBoxArrays();
+            if (aIdx >= 0 && aIdx < memo.AttrBoxes.Length && memo.AttrBoxes[aIdx] is CornerRadius) {
+                return memo.AttrBoxes[aIdx] as CornerRadius;
+            }
+        }
+        int f4Idx = Baml_AttrStrId(sid, aIdx, 4);
+        float tl = Baml_Float4Comp(sid, f4Idx, 0);
+        float tr = Baml_Float4Comp(sid, f4Idx, 1);
+        float br = Baml_Float4Comp(sid, f4Idx, 2);
+        float bl = Baml_Float4Comp(sid, f4Idx, 3);
+        CornerRadius cr = (tl == 0.0f && tr == 0.0f && br == 0.0f && bl == 0.0f)
+            ? CornerRadius.SharedZero()
+            : new CornerRadius(tl, tr, br, bl);
+        if (memo != null && aIdx >= 0 && aIdx < memo.AttrBoxes.Length) {
+            memo.AttrBoxes[aIdx] = cr;
+        }
+        return cr;
+    }
+
+    private static Point GetBamlPoint(int sid, int aIdx, XamlBamlMemo memo) {
+        if (memo != null) {
+            memo.EnsureAttrBoxArrays();
+            if (aIdx >= 0 && aIdx < memo.AttrBoxes.Length && memo.AttrBoxes[aIdx] is Point) {
+                return memo.AttrBoxes[aIdx] as Point;
+            }
+        }
+        int f4Idx = Baml_AttrStrId(sid, aIdx, 4);
+        float x = Baml_Float4Comp(sid, f4Idx, 0);
+        float y = Baml_Float4Comp(sid, f4Idx, 1);
+        Point pt = (x == 0.5f && y == 0.5f) ? Point.SharedCenter() : new Point(x, y);
+        if (memo != null && aIdx >= 0 && aIdx < memo.AttrBoxes.Length) {
+            memo.AttrBoxes[aIdx] = pt;
+        }
+        return pt;
+    }
+
+    private static SolidColorBrush GetBamlSolidBrush(int sid, int aIdx, XamlBamlMemo memo) {
+        if (memo != null) {
+            memo.EnsureAttrBoxArrays();
+            if (aIdx >= 0 && aIdx < memo.AttrBoxes.Length && memo.AttrBoxes[aIdx] is SolidColorBrush) {
+                return memo.AttrBoxes[aIdx] as SolidColorBrush;
+            }
+        }
+        uint rgba = Baml_AttrUInt(sid, aIdx);
+        SolidColorBrush br = MakeFastSolidBrush(rgba);
+        if (memo != null && aIdx >= 0 && aIdx < memo.AttrBoxes.Length) {
+            memo.AttrBoxes[aIdx] = br;
+        }
+        return br;
+    }
+
+    private static bool TryApplyBamlLitOp(
+        UIElement el, int sid, int aIdx, int litOp, bool hasInlineInt, int inlineInt, XamlBamlMemo memo) {
+        switch (litOp) {
+            case 1: el.Margin = GetBamlThickness(sid, aIdx, memo); return true;
+            case 2: el.Padding = GetBamlThickness(sid, aIdx, memo); return true;
+            case 3: el.BorderThickness = GetBamlThickness(sid, aIdx, memo); return true;
+            case 4: el.CornerRadius = GetBamlCornerRadius(sid, aIdx, memo); return true;
+            case 5: el.Width = Baml_AttrFloat(sid, aIdx); return true;
+            case 6: el.Height = Baml_AttrFloat(sid, aIdx); return true;
+            case 7: el.MinWidth = Baml_AttrFloat(sid, aIdx); return true;
+            case 8: el.MinHeight = Baml_AttrFloat(sid, aIdx); return true;
+            case 9: el.MaxWidth = Baml_AttrFloat(sid, aIdx); return true;
+            case 10: el.MaxHeight = Baml_AttrFloat(sid, aIdx); return true;
+            case 11: UIElement.SetGridRow(el, hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx)); return true;
+            case 12: UIElement.SetGridColumn(el, hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx)); return true;
+            case 13: UIElement.SetGridRowSpan(el, hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx)); return true;
+            case 14: UIElement.SetGridColumnSpan(el, hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx)); return true;
+            case 15: {
+                int ha = hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx);
+                el.HorizontalAlignment = ha == 1 ? HorizontalAlignment.Left
+                    : (ha == 2 ? HorizontalAlignment.Center
+                    : (ha == 3 ? HorizontalAlignment.Right : HorizontalAlignment.Stretch));
                 return true;
-            case 16:
-                el.VerticalAlignment = a.CachedInt == 1 ? VerticalAlignment.Top
-                    : (a.CachedInt == 2 ? VerticalAlignment.Center
-                    : (a.CachedInt == 3 ? VerticalAlignment.Bottom : VerticalAlignment.Stretch));
+            }
+            case 16: {
+                int va = hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx);
+                el.VerticalAlignment = va == 1 ? VerticalAlignment.Top
+                    : (va == 2 ? VerticalAlignment.Center
+                    : (va == 3 ? VerticalAlignment.Bottom : VerticalAlignment.Stretch));
                 return true;
-            case 17:
-                el.Visibility = a.CachedInt == 2 ? Visibility.Collapsed
-                    : (a.CachedInt == 1 ? Visibility.Hidden : Visibility.Visible);
+            }
+            case 17: {
+                int vs = hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx);
+                el.Visibility = vs == 2 ? Visibility.Collapsed
+                    : (vs == 1 ? Visibility.Hidden : Visibility.Visible);
                 return true;
-            case 18: el.Opacity = a.CachedFloat; return true;
-            case 19: el.IsHitTestVisible = (a.CachedInt != 0); return true;
-            case 20: el.Focusable = (a.CachedInt != 0); return true;
-            case 21: if (el is Control) { (el as Control).IsTabStop = (a.CachedInt != 0); return true; } return false;
-            case 22: el.IsEnabled = (a.CachedInt != 0); return true;
-            case 23: el.RenderTransformOrigin = a.CachedBox as Point; return true;
-            case 24: if (el is TextBlock) { (el as TextBlock).Text = a.CachedKey; return true; } return false;
+            }
+            case 18: el.Opacity = Baml_AttrFloat(sid, aIdx); return true;
+            case 19: el.IsHitTestVisible = ((hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx)) != 0); return true;
+            case 20: el.Focusable = ((hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx)) != 0); return true;
+            case 21: {
+                if (el is Control) {
+                    (el as Control).IsTabStop = ((hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx)) != 0);
+                    return true;
+                }
+                return false;
+            }
+            case 22: el.IsEnabled = ((hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx)) != 0); return true;
+            case 23: el.RenderTransformOrigin = GetBamlPoint(sid, aIdx, memo); return true;
+            case 24: {
+                if (el is TextBlock) {
+                    (el as TextBlock).Text = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 4), memo);
+                    return true;
+                }
+                return false;
+            }
+            case 25: {
+                if (!(el is Shape)) {
+                    el.Background = GetBamlSolidBrush(sid, aIdx, memo);
+                    return true;
+                }
+                return false;
+            }
+            case 26: el.BorderBrush = GetBamlSolidBrush(sid, aIdx, memo); return true;
+            case 27: {
+                if (el is Control) { (el as Control).Foreground = GetBamlSolidBrush(sid, aIdx, memo); return true; }
+                if (el is TextBlock) { (el as TextBlock).Foreground = GetBamlSolidBrush(sid, aIdx, memo); return true; }
+                return false;
+            }
+            case 28: {
+                if (el is Shape) { (el as Shape).Fill = GetBamlSolidBrush(sid, aIdx, memo); return true; }
+                return false;
+            }
+            case 29: {
+                if (el is Shape) { (el as Shape).Stroke = GetBamlSolidBrush(sid, aIdx, memo); return true; }
+                if (el is TextBlock) { (el as TextBlock).Stroke = GetBamlSolidBrush(sid, aIdx, memo); return true; }
+                return false;
+            }
+            case 30: {
+                if (el is Control) { (el as Control).FontSize = Baml_AttrFloat(sid, aIdx); return true; }
+                if (el is TextBlock) { (el as TextBlock).FontSize = Baml_AttrFloat(sid, aIdx); return true; }
+                return false;
+            }
+            case 31: {
+                if (el is Shape) { (el as Shape).StrokeThickness = Baml_AttrFloat(sid, aIdx); return true; }
+                if (el is TextBlock) { (el as TextBlock).StrokeThickness = Baml_AttrFloat(sid, aIdx); return true; }
+                return false;
+            }
+            case 32: UIElement.SetCanvasLeft(el, Baml_AttrFloat(sid, aIdx)); return true;
+            case 33: UIElement.SetCanvasTop(el, Baml_AttrFloat(sid, aIdx)); return true;
+            case 34: UIElement.SetZIndex(el, hasInlineInt ? inlineInt : Baml_AttrInt(sid, aIdx)); return true;
             default: return false;
         }
     }
 
-    private static void ApplyXmlAttr(UIElement el, XamlXmlAttr a, XamlBuildContext ctx, bool markLocal) {
-        if (el == null || a == null) { return; }
-        if (!a.CachedInit) {
-            a.CachedInit = true;
-            if (a.Name == null || a.Name.Length == 0 || IsIgnoredAttributeName(a.Name, "")) {
-                a.CachedExtMode = -1;
-                return;
-            }
-            if (a.Name == "x:Name" || a.Name == "Name") {
-                a.CachedExtMode = -2;
-                el.Name = a.Value;
-                if (el is UserControl || el is Page) { el._internalRootName = a.Value; }
-                return;
-            }
-            a.CachedPropName = XamlStr.StripOuterParens(a.Name);
-            a.IsDragDropProp = XamlStr.StartsWith(a.CachedPropName, "DragDrop.") || a.CachedPropName.Contains(":DragDrop.");
-            string normKey = NormalizeSetterProp(a.CachedPropName);
-            if (normKey != "Style" && normKey != "Name" &&
-                !XamlStr.StartsWith(normKey, "Grid.") &&
-                !XamlStr.StartsWith(normKey, "Canvas.") &&
-                !XamlStr.StartsWith(normKey, "DockPanel.")) {
-                a.CachedLocalKey = normKey;
-            }
-            a.IsToolTipProp = (normKey == "ToolTip" || normKey == "ToolTipService.ToolTip");
-            if (!XamlStr.LooksLikeMarkupExtension(a.Value)) {
-                a.CachedExtMode = 0;
-                InitCachedLitOp(a);
-            } else {
-                string kind = XamlStr.ExtractExtType(a.Value);
-                string body = XamlStr.ExtractExtBody(a.Value);
-                if (kind == "DynamicResource") {
-                    a.CachedExtMode = 1;
-                    a.CachedKey = NormalizeResourceKey(body);
-                } else if (kind == "TemplateBinding") {
-                    a.CachedExtMode = 2;
-                    a.CachedBinding = ParseBindingSpec(a.Value, null);
-                } else if (kind == "Binding" &&
-                           !body.Contains("StaticResource") &&
-                           !body.Contains("DynamicResource") &&
-                           !body.Contains("x:Static") &&
-                           !body.Contains("Static ")) {
-                    a.CachedExtMode = 2;
-                    a.CachedBinding = ParseBindingSpec(a.Value, null);
-                } else if (kind == "StaticResource") {
-                    a.CachedExtMode = 3;
-                    a.CachedKey = NormalizeResourceKey(body);
-                } else {
-                    a.CachedExtMode = 4;
-                }
-            }
-        }
-        if (a.CachedExtMode == -1) { return; }
-        if (a.CachedExtMode == -2) {
-            el.Name = a.Value;
-            if (el is UserControl || el is Page) { el._internalRootName = a.Value; }
+    private static void ApplyBamlAttr(
+        UIElement el, int sid, int aIdx, XamlBamlMemo memo, XamlBuildContext ctx, bool markLocal) {
+        int hdr = Baml_AttrHeader(sid, aIdx);
+        int extMode = (hdr % 8) - 2;
+        if (extMode == -1) { return; }
+        if (extMode == -2) {
+            string nm = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 1), memo);
+            el.Name = nm;
+            if (el is UserControl || el is Page) { el._internalRootName = nm; }
             return;
         }
-        if (a.CachedPropName.Length == 0) { return; }
-        if (a.IsDragDropProp) {
+
+        int litOp = (hdr / 8) % 64;
+        int attrFlags = (hdr / 512) % 4;
+        bool hasLocalKey = ((hdr / 2048) % 2) != 0;
+
+        if ((attrFlags % 2) != 0) {
             DragDrop.EnsureInstalled();
         }
-        if (markLocal && a.CachedLocalKey.Length > 0) {
-            el.MarkLocalProperty(a.CachedLocalKey);
-        }
-        if (a.IsToolTipProp) {
+        if (((attrFlags / 2) % 2) != 0) {
             ToolTipService.EnsureInstalled();
         }
-        if (a.CachedExtMode == 0) {
-            el.ClearResourceReference(a.CachedPropName);
-            if (a.CachedLitOp > 0 && TryApplyCachedLitOp(el, a)) {
+
+        if (extMode == 0 && litOp > 0) {
+            if (markLocal && hasLocalKey) {
+                EnsureLitOpPropNames();
+                string fastKey = litOp < _litOpPropNames.Length ? _litOpPropNames[litOp] : "";
+                if (fastKey.Length > 0) {
+                    el.MarkLocalProperty(fastKey);
+                } else {
+                    el.MarkLocalProperty(StreamStr(sid, Baml_AttrStrId(sid, aIdx, 3), memo));
+                }
+            }
+            if (HasDynRes(el)) {
+                el.ClearResourceReference(StreamStr(sid, Baml_AttrStrId(sid, aIdx, 2), memo));
+            }
+            bool hasInlineInt = ((hdr / 4096) % 2) != 0;
+            int inlineInt = hasInlineInt ? ((hdr / 8192) % 65536) : 0;
+            if (TryApplyBamlLitOp(el, sid, aIdx, litOp, hasInlineInt, inlineInt, memo)) {
                 return;
             }
-            ApplyLiteralProperty(el, a.CachedPropName, a.Value, ctx);
+            string fbProp = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 2), memo);
+            string fbVal = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 1), memo);
+            ApplyLiteralProperty(el, fbProp, fbVal, ctx);
             return;
         }
-        if (a.CachedExtMode == 1) {
-            el.SetResourceReference(a.CachedPropName, a.CachedKey);
+
+        string propName = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 2), memo);
+        if (propName.Length == 0) { return; }
+        if (markLocal && hasLocalKey) {
+            int localId = Baml_AttrStrId(sid, aIdx, 3);
+            int propId = Baml_AttrStrId(sid, aIdx, 2);
+            el.MarkLocalProperty(localId == propId ? propName : StreamStr(sid, localId, memo));
+        }
+
+        if (extMode == 0) {
+            if (HasDynRes(el)) { el.ClearResourceReference(propName); }
+            string val = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 1), memo);
+            ApplyLiteralProperty(el, propName, val, ctx);
             return;
         }
-        if (a.CachedExtMode == 2) {
-            el.ClearResourceReference(a.CachedPropName);
-            BindElementFromSpec(el, a.CachedPropName, a.CachedBinding, ctx);
+        if (extMode == 1) {
+            string dynKey = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 4), memo);
+            el.SetResourceReference(propName, dynKey);
             return;
         }
-        if (a.CachedExtMode == 3) {
-            el.ClearResourceReference(a.CachedPropName);
+        if (extMode == 2) {
+            if (HasDynRes(el)) { el.ClearResourceReference(propName); }
+            int bindIdx = Baml_AttrStrId(sid, aIdx, 4);
+            XamlParsedBinding pb = MaterializeBamlBinding(sid, bindIdx, memo);
+            BindElementFromSpec(el, propName, pb, ctx);
+            return;
+        }
+        if (extMode == 3) {
+            if (HasDynRes(el)) { el.ClearResourceReference(propName); }
+            string srKey = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 4), memo);
             DependencyObject resBox = null;
-            bool canCacheSr = ctx != null && ctx.Scopes.Length <= 1 && ResourceDictionary.CurrentAmbientDepth() <= 1;
+            bool canCacheSr = memo != null && ctx != null && ctx.Scopes.Length <= 1 && ResourceDictionary.CurrentAmbientDepth() <= 1;
             int mutEp = ResourceDictionary._globalMutationEpoch;
-            if (canCacheSr && a.CachedStaticResBox != null &&
-                a.CachedStaticResMutEpoch == mutEp &&
-                a.CachedStaticResFallback == ctx.FallbackResources) {
-                resBox = a.CachedStaticResBox;
-            } else {
-                resBox = ctx != null
-                    ? ctx.FindResourceBox(a.CachedKey, el)
-                    : el.FindResourceBox(a.CachedKey);
-                if (canCacheSr && resBox != null) {
-                    a.CachedStaticResBox = resBox;
-                    a.CachedStaticResFallback = ctx.FallbackResources;
-                    a.CachedStaticResMutEpoch = mutEp;
+            if (canCacheSr) {
+                memo.EnsureStaticResArrays();
+                if (aIdx >= 0 && aIdx < memo.AttrBoxes.Length &&
+                    memo.AttrBoxes[aIdx] != null &&
+                    memo.StaticResEpochs[aIdx] == mutEp &&
+                    memo.StaticResFallbacks[aIdx] == ctx.FallbackResources) {
+                    resBox = memo.AttrBoxes[aIdx];
+                }
+            }
+            if (resBox == null) {
+                resBox = ctx != null ? ctx.FindResourceBox(srKey, el) : el.FindResourceBox(srKey);
+                if (canCacheSr && resBox != null && aIdx >= 0 && aIdx < memo.AttrBoxes.Length) {
+                    memo.AttrBoxes[aIdx] = resBox;
+                    memo.StaticResFallbacks[aIdx] = ctx.FallbackResources;
+                    memo.StaticResEpochs[aIdx] = mutEp;
                 }
             }
             if (resBox != null) {
-                ApplyResolvedPropertyBox(el, a.CachedPropName, resBox, ctx);
+                ApplyResolvedPropertyBox(el, propName, resBox, ctx);
             }
             return;
         }
-        ApplyPropertyValueOrExt(el, a.Name, a.Value, ctx);
+
+        string rawName = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 0), memo);
+        string rawVal = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 1), memo);
+        ApplyPropertyValueOrExt(el, rawName, rawVal, ctx);
     }
 
     private static void ApplyPropertyValueOrExt(
@@ -1398,7 +1426,7 @@ public static class XamlReader {
                 el.SetResourceReference(propName, NormalizeResourceKey(body));
                 return;
             }
-            el.ClearResourceReference(propName);
+            if (HasDynRes(el)) { el.ClearResourceReference(propName); }
             if (kind == "Binding" || kind == "TemplateBinding") {
                 XamlParsedBinding pb = ParseBindingSpec(rawVal, ctx);
                 BindElementFromSpec(el, propName, pb, ctx);
@@ -1416,7 +1444,7 @@ public static class XamlReader {
             return;
         }
 
-        el.ClearResourceReference(propName);
+        if (HasDynRes(el)) { el.ClearResourceReference(propName); }
         ApplyLiteralProperty(el, propName, rawVal, ctx);
     }
 
@@ -1696,108 +1724,7 @@ public static class XamlReader {
         el.SetPropertyValue(propName, valBox);
     }
 
-    private static bool IsIgnoredAttributeName(string attrName, string tagName) {
-        if (attrName == "xmlns" || XamlStr.StartsWith(attrName, "xmlns:") ||
-            XamlStr.StartsWith(attrName, "mc:") || XamlStr.StartsWith(attrName, "d:") ||
-            attrName == "x:Class" || attrName == "x:Key" || attrName == "x:Shared" ||
-            attrName == "x:DataType" || attrName == "TargetType" || attrName == "DataType" ||
-            attrName == "BasedOn" || (attrName == "Source" && tagName == "ResourceDictionary")) {
-            return true;
-        }
-        if (attrName == "x:Name" || attrName == "Name") { return false; }
-        return attrName == "SnapsToDevicePixels" || attrName == "UseLayoutRounding";
-    }
-
-    private static Dictionary<string, int> _uiTagKindMap;
-
-    private static void EnsureUiTagKindMap() {
-        if (_uiTagKindMap != null) { return; }
-        var m = new Dictionary<string, int>();
-        m["Grid"] = 1;
-        m["StackPanel"] = 2;
-        m["VirtualizingStackPanel"] = 3;
-        m["TabPanel"] = 4;
-        m["ToolBarPanel"] = 5;
-        m["DockPanel"] = 6;
-        m["WrapPanel"] = 7;
-        m["ToolBarOverflowPanel"] = 8;
-        m["UniformGrid"] = 9;
-        m["VirtualizingUniformGrid"] = 89;
-        m["VirtualizingWrapGrid"] = 90;
-        m["Canvas"] = 10;
-        m["Panel"] = 11;
-        m["Border"] = 12;
-        m["Decorator"] = 13;
-        m["BoxShadow"] = 14;
-        m["Viewbox"] = 15;
-        m["ScrollViewer"] = 16;
-        m["ScrollContentPresenter"] = 17;
-        m["ContentControl"] = 18;
-        m["ContentPresenter"] = 19;
-        m["TransitionContentPresenter"] = 19;
-        m["Label"] = 20;
-        m["HeaderedContentControl"] = 21;
-        m["GroupBox"] = 22;
-        m["Expander"] = 23;
-        m["Separator"] = 24;
-        m["UserControl"] = 25;
-        m["Page"] = 26;
-        m["Window"] = 27;
-        m["TextBlock"] = 28;
-        m["RichText"] = 28;
-        m["TextBox"] = 29;
-        m["PasswordBox"] = 30;
-        m["Button"] = 31;
-        m["RepeatButton"] = 32;
-        m["ToggleButton"] = 33;
-        m["CheckBox"] = 34;
-        m["RadioButton"] = 35;
-        m["Hyperlink"] = 36;
-        m["Slider"] = 37;
-        m["ProgressBar"] = 38;
-        m["ScrollBar"] = 39;
-        m["Track"] = 40;
-        m["Thumb"] = 41;
-        m["TickBar"] = 42;
-        m["GridSplitter"] = 43;
-        m["ItemsControl"] = 44;
-        m["ItemsPresenter"] = 45;
-        m["ListBox"] = 46;
-        m["ListBoxItem"] = 47;
-        m["ListView"] = 48;
-        m["ListViewItem"] = 49;
-        m["ComboBox"] = 50;
-        m["ComboBoxItem"] = 51;
-        m["TabControl"] = 52;
-        m["TabItem"] = 53;
-        m["TreeView"] = 54;
-        m["TreeViewItem"] = 55;
-        m["Menu"] = 56;
-        m["MenuItem"] = 57;
-        m["ContextMenu"] = 58;
-        m["ToolBar"] = 59;
-        m["StatusBar"] = 60;
-        m["StatusBarItem"] = 61;
-        m["ToolTip"] = 62;
-        m["Popup"] = 63;
-        m["GridViewColumnHeader"] = 64;
-        m["GridViewHeaderRowPresenter"] = 65;
-        m["GridViewRowPresenter"] = 66;
-        m["Image"] = 67;
-        m["Rectangle"] = 68;
-        m["Ellipse"] = 69;
-        m["Line"] = 70;
-        m["Path"] = 71;
-        m["Geometry"] = 72;
-        m["Polygon"] = 73;
-        m["Polyline"] = 74;
-        m["CustomDrawElement"] = 75;
-        m["RiveControl"] = 76;
-        m["RiveInput"] = 77;
-        _uiTagKindMap = m;
-    }
-
-    private static UIElement CreateUIElementByKind(int kind, string localName) {
+    private static UIElement CreateUIElementByKind(int kind, int sid, int pc, XamlBamlMemo memo) {
         switch (kind) {
             case 1: return new Grid();
             case 2: return new StackPanel();
@@ -1879,6 +1806,10 @@ public static class XamlReader {
             case 76: return new RiveControl();
             case 77: return new RiveInput();
             default: {
+                string localName = NodeLocalName(sid, pc, memo);
+                if (localName == "LayoutScaler") { return new LayoutScaler(); }
+                if (localName == "RadialTicks") { return new RadialTicks(); }
+                if (localName == "RadialNeedle") { return new RadialNeedle(); }
                 DependencyObject dynFallback = XamlElementFactoryRegistry.TryCreate(localName);
                 if (dynFallback is UIElement) { return dynFallback as UIElement; }
                 return null;
@@ -1886,101 +1817,29 @@ public static class XamlReader {
         }
     }
 
-    private static UIElement CreateUIElementByTag(string localName) {
-        if (localName == null || localName.Length == 0) { return null; }
-        EnsureUiTagKindMap();
-        if (!_uiTagKindMap.ContainsKey(localName)) {
-            DependencyObject dynObj = XamlElementFactoryRegistry.TryCreate(localName);
-            if (dynObj is UIElement) { return dynObj as UIElement; }
-            return null;
-        }
-        return CreateUIElementByKind(_uiTagKindMap[localName], localName);
-    }
-
-    private static Dictionary<string, int> _nonVisTagKindMap;
-
-    private static void EnsureNonVisTagKindMap() {
-        if (_nonVisTagKindMap != null) { return; }
-        var m = new Dictionary<string, int>();
-        m["ResourceDictionary"] = 1;
-        m["Style"] = 2;
-        m["ControlTemplate"] = 3;
-        m["HierarchicalDataTemplate"] = 4;
-        m["DataTemplate"] = 5;
-        m["ItemsPanelTemplate"] = 6;
-        m["Storyboard"] = 7;
-        m["SolidColorBrush"] = 8;
-        m["LinearGradientBrush"] = 9;
-        m["RadialGradientBrush"] = 10;
-        m["ImageBrush"] = 11;
-        m["VisualBrush"] = 12;
-        m["BitmapImage"] = 13;
-        m["GradientStop"] = 14;
-        m["GradientStopCollection"] = 15;
-        m["Color"] = 16;
-        m["Double"] = 17;
-        m["sys:Double"] = 17;
-        m["String"] = 18;
-        m["sys:String"] = 18;
-        m["FontFamily"] = 18;
-        m["Boolean"] = 19;
-        m["sys:Boolean"] = 19;
-        m["Int32"] = 20;
-        m["sys:Int32"] = 20;
-        m["Thickness"] = 21;
-        m["CornerRadius"] = 22;
-        m["TranslateTransform"] = 23;
-        m["ScaleTransform"] = 23;
-        m["RotateTransform"] = 23;
-        m["SkewTransform"] = 23;
-        m["TransformGroup"] = 23;
-        m["CompositeTransform3D"] = 24;
-        m["PlaneProjection"] = 25;
-        m["BlurEffect"] = 26;
-        m["DropShadowEffect"] = 26;
-        m["BackdropBlurEffect"] = 26;
-        m["TintEffect"] = 26;
-        m["PixelateEffect"] = 26;
-        m["ChromaticAberrationEffect"] = 26;
-        m["DirectionalBlurEffect"] = 26;
-        m["SaturationEffect"] = 26;
-        m["BoolToVisibilityConverter"] = 27;
-        m["BooleanToVisibilityConverter"] = 27;
-        m["InverseBoolConverter"] = 28;
-        m["NullToVisibilityConverter"] = 29;
-        m["MathConverter"] = 30;
-        m["AlternationConverter"] = 31;
-        m["GridView"] = 32;
-        m["StaticResource"] = 33;
-        _nonVisTagKindMap = m;
-    }
-
-    private static DependencyObject BuildNonVisualObjectNode(XamlXmlNode node, XamlBuildContext ctx, UIElement contextHost) {
-        string tag = node.LocalName;
-        if (tag == null || tag.Length == 0) { return null; }
-        EnsureNonVisTagKindMap();
-        if (!_nonVisTagKindMap.ContainsKey(tag)) { return null; }
-        int kind = _nonVisTagKindMap[tag];
-        if (kind == 1) { return BuildResourceDictionaryNode(node, ctx); }
-        if (kind == 2) { return BuildStyleNode(node, ctx); }
-        if (kind == 3) { return BuildControlTemplateNode(node, ctx); }
-        if (kind == 4) { return BuildHierarchicalDataTemplateNode(node, ctx); }
-        if (kind == 5) { return BuildDataTemplateNode(node, ctx); }
-        if (kind == 6) { return BuildItemsPanelTemplateNode(node, ctx); }
-        if (kind == 7) { return BuildStoryboardNode(node, ctx); }
-        if (kind == 8) { return BuildSolidColorBrushNode(node, ctx); }
-        if (kind == 9) { return BuildLinearGradientBrushNode(node, ctx); }
-        if (kind == 10) { return BuildRadialGradientBrushNode(node, ctx); }
-        if (kind == 11) { return BuildImageBrushNode(node, ctx); }
-        if (kind == 12) { return BuildVisualBrushNode(node, ctx, contextHost); }
+    private static DependencyObject BuildNonVisualObjectNode(
+        int sid, int pc, int negKind, XamlBamlMemo memo, XamlBuildContext ctx, UIElement contextHost) {
+        int kind = -negKind;
+        if (kind == 1) { return BuildResourceDictionaryNode(sid, pc, memo, ctx); }
+        if (kind == 2) { return BuildStyleNode(sid, pc, memo, ctx); }
+        if (kind == 3) { return BuildControlTemplateNode(sid, pc, memo, ctx); }
+        if (kind == 4) { return BuildHierarchicalDataTemplateNode(sid, pc, memo, ctx); }
+        if (kind == 5) { return BuildDataTemplateNode(sid, pc, memo, ctx); }
+        if (kind == 6) { return BuildItemsPanelTemplateNode(sid, pc, memo, ctx); }
+        if (kind == 7) { return BuildStoryboardNode(sid, pc, memo, ctx); }
+        if (kind == 8) { return BuildSolidColorBrushNode(sid, pc, memo, ctx); }
+        if (kind == 9) { return BuildLinearGradientBrushNode(sid, pc, memo, ctx); }
+        if (kind == 10) { return BuildRadialGradientBrushNode(sid, pc, memo, ctx); }
+        if (kind == 11) { return BuildImageBrushNode(sid, pc, memo, ctx); }
+        if (kind == 12) { return BuildVisualBrushNode(sid, pc, memo, ctx, contextHost); }
         if (kind == 13) {
-            string uriSrc = node.GetAttr("UriSource");
-            if (uriSrc == null) { uriSrc = node.Text.Trim(); }
+            string uriSrc = NodeAttr(sid, pc, "UriSource", memo);
+            if (uriSrc == null) { uriSrc = NodeText(sid, pc, memo).Trim(); }
             string resolved = (ctx != null && ctx.BaseUri.Length > 0) ? XamlStr.ResolveUri(ctx.BaseUri, uriSrc) : uriSrc;
             return DependencyObject.BoxString(resolved);
         }
         if (kind == 14) {
-            string cAttr = node.GetAttr("Color");
+            string cAttr = NodeAttr(sid, pc, "Color", memo);
             string col = "#FF000000";
             if (cAttr != null) {
                 if (XamlStr.LooksLikeMarkupExtension(cAttr)) {
@@ -1992,7 +1851,7 @@ public static class XamlReader {
                     col = cAttr.Trim();
                 }
             }
-            string oAttr = node.GetAttr("Offset");
+            string oAttr = NodeAttr(sid, pc, "Offset", memo);
             float off = 0.0f;
             if (oAttr != null) {
                 if (XamlStr.LooksLikeMarkupExtension(oAttr)) {
@@ -2008,119 +1867,133 @@ public static class XamlReader {
         }
         if (kind == 15) {
             var gsc = new ArrayCollectionBox();
-            for (int i = 0; i < node.Children.Length; i += 1) {
-                DependencyObject sub = BuildNonVisualObjectNode(node.Children[i], ctx, contextHost);
-                if (sub != null) { gsc.AddBox(sub); }
+            int ch = pc + 1;
+            int endPc = Baml_NodeSubtreeEnd(sid, pc);
+            while (ch < endPc) {
+                int chHdr = Baml_NodeHeader(sid, ch);
+                int chKind = (chHdr % 2048) - 200;
+                if (chKind < 0 && chKind >= -33) {
+                    DependencyObject sub = BuildNonVisualObjectNode(sid, ch, chKind, memo, ctx, contextHost);
+                    if (sub != null) { gsc.AddBox(sub); }
+                }
+                ch = Baml_NodeSubtreeEnd(sid, ch);
             }
             return gsc;
         }
         if (kind == 16) {
-            string c = node.Text.Trim();
+            string c = NodeText(sid, pc, memo).Trim();
             if (c.Length == 0) { c = "#00000000"; }
             return DependencyObject.BoxString(ParseUtil.FormatArgbHex(ParseUtil.ParseColor(c)));
         }
         if (kind == 17) {
-            return DependencyObject.BoxFloat(ParseUtil.ParseFloat(node.Text.Trim(), 0.0f));
+            return DependencyObject.BoxFloat(ParseUtil.ParseFloat(NodeText(sid, pc, memo).Trim(), 0.0f));
         }
         if (kind == 18) {
-            return DependencyObject.BoxString(node.Text.Trim());
+            return DependencyObject.BoxString(NodeText(sid, pc, memo).Trim());
         }
         if (kind == 19) {
-            return DependencyObject.BoxBool(ParseUtil.ParseBool(node.Text.Trim(), false));
+            return DependencyObject.BoxBool(ParseUtil.ParseBool(NodeText(sid, pc, memo).Trim(), false));
         }
         if (kind == 20) {
-            return DependencyObject.BoxInt(ParseUtil.ParseInt(node.Text.Trim(), 0));
+            return DependencyObject.BoxInt(ParseUtil.ParseInt(NodeText(sid, pc, memo).Trim(), 0));
         }
         if (kind == 21) {
-            string ts = node.Text.Trim();
+            string ts = NodeText(sid, pc, memo).Trim();
             if (ts.Length == 0) {
-                string l = node.GetAttr("Left");
+                string l = NodeAttr(sid, pc, "Left", memo);
                 if (l != null) {
                     return new Thickness(
                         ParseUtil.ParseFloat(l, 0.0f),
-                        ParseUtil.ParseFloat(node.GetAttr("Top"), 0.0f),
-                        ParseUtil.ParseFloat(node.GetAttr("Right"), 0.0f),
-                        ParseUtil.ParseFloat(node.GetAttr("Bottom"), 0.0f));
+                        ParseUtil.ParseFloat(NodeAttr(sid, pc, "Top", memo), 0.0f),
+                        ParseUtil.ParseFloat(NodeAttr(sid, pc, "Right", memo), 0.0f),
+                        ParseUtil.ParseFloat(NodeAttr(sid, pc, "Bottom", memo), 0.0f));
                 }
             }
             return Thickness.Parse(ts);
         }
         if (kind == 22) {
-            return CornerRadius.Parse(node.Text.Trim());
+            return CornerRadius.Parse(NodeText(sid, pc, memo).Trim());
         }
         if (kind == 23) {
-            return BuildTransformNode(node, ctx);
+            return BuildTransformNode(sid, pc, memo, ctx);
         }
         if (kind == 24) {
-            return BuildCompositeTransform3DNode(node);
+            return BuildCompositeTransform3DNode(sid, pc, memo);
         }
         if (kind == 25) {
-            return BuildPlaneProjectionNode(node);
+            return BuildPlaneProjectionNode(sid, pc, memo);
         }
         if (kind == 26) {
-            return BuildEffectNode(node, ctx, contextHost);
+            return BuildEffectNode(sid, pc, memo, ctx, contextHost);
         }
-        if (kind == 27) {
-            return new BoolToVisibilityConverter();
-        }
+        if (kind == 27) { return new BoolToVisibilityConverter(); }
         if (kind == 28) { return new InverseBoolConverter(); }
         if (kind == 29) { return new NullToVisibilityConverter(); }
         if (kind == 30) {
             var mc = new MathConverter();
-            string expr = node.GetAttr("Expression");
+            string expr = NodeAttr(sid, pc, "Expression", memo);
             if (expr != null) { mc.Expression = expr; }
             return mc;
         }
         if (kind == 31) {
             var ac = new AlternationConverter();
-            for (int i = 0; i < node.Children.Length; i += 1) {
-                DependencyObject item = BuildObjectNode(node.Children[i], ctx, contextHost);
+            int ch = pc + 1;
+            int endPc = Baml_NodeSubtreeEnd(sid, pc);
+            while (ch < endPc) {
+                DependencyObject item = BuildObjectNode(sid, ch, memo, ctx, contextHost);
                 if (item != null) { ac.AddValue(item); }
+                ch = Baml_NodeSubtreeEnd(sid, ch);
             }
             return ac;
         }
         if (kind == 32) {
             var gv = new GridView();
-            string acr = node.GetAttr("AllowsColumnReorder");
+            string acr = NodeAttr(sid, pc, "AllowsColumnReorder", memo);
             if (acr != null) { gv.AllowsColumnReorder = ParseUtil.ParseBool(acr, true); }
-            string chsAttr = node.GetAttr("ColumnHeaderContainerStyle");
+            string chsAttr = NodeAttr(sid, pc, "ColumnHeaderContainerStyle", memo);
             if (chsAttr != null && XamlStr.LooksLikeMarkupExtension(chsAttr)) {
                 DependencyObject stBox = ResolveMarkupValue(chsAttr, ctx, contextHost);
                 if (stBox is Style) { gv.ColumnHeaderContainerStyle = stBox as Style; }
             }
-            string chtAttr = node.GetAttr("ColumnHeaderTemplate");
+            string chtAttr = NodeAttr(sid, pc, "ColumnHeaderTemplate", memo);
             if (chtAttr != null && XamlStr.LooksLikeMarkupExtension(chtAttr)) {
                 DependencyObject dtBox = ResolveMarkupValue(chtAttr, ctx, contextHost);
                 if (dtBox is DataTemplate) { gv.ColumnHeaderTemplate = dtBox as DataTemplate; }
             }
-            for (int i = 0; i < node.Children.Length; i += 1) {
-                XamlXmlNode ch = node.Children[i];
-                if (ch.LocalName == "GridViewColumn") {
-                    GridViewColumn col = BuildGridViewColumnNode(ch, ctx, contextHost);
+            int ch = pc + 1;
+            int endPc = Baml_NodeSubtreeEnd(sid, pc);
+            while (ch < endPc) {
+                string chLocal = NodeLocalName(sid, ch, memo);
+                if (chLocal == "GridViewColumn") {
+                    GridViewColumn col = BuildGridViewColumnNode(sid, ch, memo, ctx, contextHost);
                     if (col != null) { gv.AddColumn(col); }
-                } else if (ch.LocalName == "GridView.Columns") {
-                    for (int k = 0; k < ch.Children.Length; k += 1) {
-                        if (ch.Children[k].LocalName == "GridViewColumn") {
-                            GridViewColumn col = BuildGridViewColumnNode(ch.Children[k], ctx, contextHost);
+                } else if (chLocal == "GridView.Columns") {
+                    int sub = ch + 1;
+                    int subEnd = Baml_NodeSubtreeEnd(sid, ch);
+                    while (sub < subEnd) {
+                        if (NodeLocalName(sid, sub, memo) == "GridViewColumn") {
+                            GridViewColumn col = BuildGridViewColumnNode(sid, sub, memo, ctx, contextHost);
                             if (col != null) { gv.AddColumn(col); }
                         }
+                        sub = Baml_NodeSubtreeEnd(sid, sub);
                     }
                 }
+                ch = Baml_NodeSubtreeEnd(sid, ch);
             }
             return gv;
         }
         if (kind == 33) {
-            string rk = node.GetAttr("ResourceKey");
-            if (rk == null) { rk = node.Text.Trim(); }
+            string rk = NodeAttr(sid, pc, "ResourceKey", memo);
+            if (rk == null) { rk = NodeText(sid, pc, memo).Trim(); }
             return ctx != null ? ctx.FindResourceBox(NormalizeResourceKey(rk), contextHost) : null;
         }
         return null;
     }
 
-    private static GridViewColumn BuildGridViewColumnNode(XamlXmlNode ch, XamlBuildContext ctx, UIElement contextHost) {
-        if (ch == null) { return null; }
+    private static GridViewColumn BuildGridViewColumnNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx, UIElement contextHost) {
         var col = new GridViewColumn();
-        string hdr = ch.GetAttr("Header");
+        string hdr = NodeAttr(sid, pc, "Header", memo);
         if (hdr != null) {
             if (XamlStr.LooksLikeMarkupExtension(hdr)) {
                 col.Header = DependencyObject.UnboxString(ResolveMarkupValue(hdr, ctx, contextHost), hdr);
@@ -2128,199 +2001,187 @@ public static class XamlReader {
                 col.Header = hdr;
             }
         }
-        string w = ch.GetAttr("Width");
+        string w = NodeAttr(sid, pc, "Width", memo);
         if (w != null) { col.Width = ParseUtil.ParseFloat(w, 120.0f); }
-        string hcs = ch.GetAttr("HeaderContainerStyle");
+        string hcs = NodeAttr(sid, pc, "HeaderContainerStyle", memo);
         if (hcs != null && XamlStr.LooksLikeMarkupExtension(hcs)) {
             DependencyObject hcsBox = ResolveMarkupValue(hcs, ctx, contextHost);
             if (hcsBox is Style) { col.HeaderContainerStyle = hcsBox as Style; }
         }
-        string htpl = ch.GetAttr("HeaderTemplate");
+        string htpl = NodeAttr(sid, pc, "HeaderTemplate", memo);
         if (htpl != null && XamlStr.LooksLikeMarkupExtension(htpl)) {
             DependencyObject htBox = ResolveMarkupValue(htpl, ctx, contextHost);
             if (htBox is DataTemplate) { col.HeaderTemplate = htBox as DataTemplate; }
         }
-        string ctpl = ch.GetAttr("CellTemplate");
+        string ctpl = NodeAttr(sid, pc, "CellTemplate", memo);
         if (ctpl != null && XamlStr.LooksLikeMarkupExtension(ctpl)) {
             DependencyObject ctBox = ResolveMarkupValue(ctpl, ctx, contextHost);
             if (ctBox is DataTemplate) { col.CellTemplate = ctBox as DataTemplate; }
         }
-        string dmb = ch.GetAttr("DisplayMemberBinding");
+        string dmb = NodeAttr(sid, pc, "DisplayMemberBinding", memo);
         if (dmb != null && XamlStr.LooksLikeMarkupExtension(dmb)) {
             col.DisplayMemberBinding = ToBindingObject(ParseBindingSpec(dmb, ctx));
         }
-        for (int ci = 0; ci < ch.Children.Length; ci += 1) {
-            XamlXmlNode subCh = ch.Children[ci];
-            if (subCh.LocalName == "GridViewColumn.CellTemplate" && subCh.Children.Length > 0) {
-                DependencyObject ctObj = BuildObjectNode(subCh.Children[0], ctx, contextHost);
+        int subCh = pc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        while (subCh < endPc) {
+            string subLocal = NodeLocalName(sid, subCh, memo);
+            int subChildren = Baml_NodeChildCount(sid, subCh);
+            if (subLocal == "GridViewColumn.CellTemplate" && subChildren > 0) {
+                DependencyObject ctObj = BuildObjectNode(sid, subCh + 1, memo, ctx, contextHost);
                 if (ctObj is DataTemplate) { col.CellTemplate = ctObj as DataTemplate; }
-            } else if (subCh.LocalName == "GridViewColumn.HeaderContainerStyle" && subCh.Children.Length > 0) {
-                DependencyObject stObj = BuildObjectNode(subCh.Children[0], ctx, contextHost);
+            } else if (subLocal == "GridViewColumn.HeaderContainerStyle" && subChildren > 0) {
+                DependencyObject stObj = BuildObjectNode(sid, subCh + 1, memo, ctx, contextHost);
                 if (stObj is Style) { col.HeaderContainerStyle = stObj as Style; }
-            } else if (subCh.LocalName == "GridViewColumn.HeaderTemplate" && subCh.Children.Length > 0) {
-                DependencyObject htObj = BuildObjectNode(subCh.Children[0], ctx, contextHost);
+            } else if (subLocal == "GridViewColumn.HeaderTemplate" && subChildren > 0) {
+                DependencyObject htObj = BuildObjectNode(sid, subCh + 1, memo, ctx, contextHost);
                 if (htObj is DataTemplate) { col.HeaderTemplate = htObj as DataTemplate; }
-            } else if (subCh.LocalName == "GridViewColumn.Header") {
-                if (subCh.Text.Trim().Length > 0) { col.Header = subCh.Text.Trim(); }
+            } else if (subLocal == "GridViewColumn.Header") {
+                string htTxt = NodeText(sid, subCh, memo).Trim();
+                if (htTxt.Length > 0) { col.Header = htTxt; }
             }
+            subCh = Baml_NodeSubtreeEnd(sid, subCh);
         }
         return col;
     }
 
-    private static int ResolveCachedNodeTagKind(XamlXmlNode node) {
-        int tk = node.CachedTagKind;
-        if (tk != 0) { return tk; }
-        string tag = node.LocalName;
-        if (tag == null || tag.Length == 0) { node.CachedTagKind = 999; return 999; }
-        EnsureUiTagKindMap();
-        if (_uiTagKindMap.ContainsKey(tag)) {
-            tk = _uiTagKindMap[tag];
-            node.CachedTagKind = tk;
-            return tk;
-        }
-        EnsureNonVisTagKindMap();
-        if (_nonVisTagKindMap.ContainsKey(tag)) {
-            tk = -_nonVisTagKindMap[tag];
-            node.CachedTagKind = tk;
-            return tk;
-        }
-        node.CachedTagKind = 999;
-        return 999;
-    }
-
-    private static void InitCachedNodeFlags(XamlXmlNode node) {
-        int flags = 1;
-        if (node.RawName.Contains(".")) { flags = flags + 8; }
-        bool hasStyleSpec = false;
-        for (int i = 0; i < node.Attrs.Length; i += 1) {
-            if (node.Attrs[i].Name == "Style") {
-                hasStyleSpec = true;
-                break;
-            }
-        }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if ((flags % 4) < 2 && XamlStr.EndsWith(ch.LocalName, ".Resources")) {
-                flags = flags + 2;
-            }
-            if ((flags % 8) < 4 && XamlStr.EndsWith(ch.LocalName, ".Triggers") && !ch.RawName.Contains("Interaction.")) {
-                flags = flags + 4;
-            }
-            if (!hasStyleSpec && XamlStr.EndsWith(ch.LocalName, ".Style")) {
-                hasStyleSpec = true;
-            }
-            if (ch.CachedNodeFlags == 0) {
-                int cf = 1;
-                if (ch.RawName.Contains(".")) { cf = cf + 8; }
-                ch.CachedNodeFlags = cf;
-            }
-        }
-        if (hasStyleSpec) { flags = flags + 16; }
-        node.CachedNodeFlags = flags;
-    }
-
-    private static DependencyObject BuildObjectNode(XamlXmlNode node, XamlBuildContext ctx, UIElement contextHost) {
-        if (node == null) { return null; }
-        int tk = ResolveCachedNodeTagKind(node);
+    private static DependencyObject BuildObjectNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx, UIElement contextHost) {
+        int hdr = Baml_NodeHeader(sid, pc);
+        int tk = (hdr % 2048) - 200;
         if (tk < 0) {
-            return BuildNonVisualObjectNode(node, ctx, contextHost);
+            if (tk >= -33) {
+                return BuildNonVisualObjectNode(sid, pc, tk, memo, ctx, contextHost);
+            }
+            return null;
         }
-        UIElement el = tk < 999 ? CreateUIElementByKind(tk, node.LocalName) : CreateUIElementByTag(node.LocalName);
+        UIElement el = CreateUIElementByKind(tk, sid, pc, memo);
         if (el == null) { return null; }
         if (ctx != null && ctx.TemplatedParent != null) {
             el.SetTemplatedParentDirect(ctx.TemplatedParent);
         }
 
-        if ((node.CachedNodeFlags % 2) == 0 || node.Children.Length > 0 && node.Children[0].CachedNodeFlags == 0) {
-            InitCachedNodeFlags(node);
-        }
-        bool hasResChild = ((node.CachedNodeFlags / 2) % 2) != 0;
+        int nodeFlags = (hdr / 2048) % 512;
+        bool hasAttrs = ((hdr / 1048576) % 2) != 0;
+        bool hasChildren = ((hdr / 2097152) % 2) != 0;
+        bool hasText = ((hdr / 4194304) % 2) != 0;
+
+        bool hasResChild = ((nodeFlags / 2) % 2) != 0;
+        bool hasDefTriggers = ((nodeFlags / 4) % 2) != 0;
+        bool hasStyleSpec = ((nodeFlags / 8) % 2) != 0;
+        bool hasTextAttr = ((nodeFlags / 64) % 2) != 0;
+        bool hasDataAttr = ((nodeFlags / 128) % 2) != 0;
+        bool hasContentAttr = ((nodeFlags / 256) % 2) != 0;
+
+        int endPc = hasChildren ? Baml_NodeSubtreeEnd(sid, pc) : (pc + 1);
+        int pushedResCount = 0;
+
         if (hasResChild) {
-            for (int i = 0; i < node.Children.Length; i += 1) {
-                XamlXmlNode ch = node.Children[i];
-                if (XamlStr.EndsWith(ch.LocalName, ".Resources")) {
+            int rch = pc + 1;
+            while (rch < endPc) {
+                int rFlags = (Baml_NodeHeader(sid, rch) / 2048) % 512;
+                if (((rFlags / 16) % 2) != 0) {
                     ctx.PushScope(el.Resources);
-                    PopulateResourceDictionaryFromChildren(ch, el.Resources, ctx);
+                    pushedResCount += 1;
+                    PopulateResourceDictionaryFromChildren(sid, rch, memo, el.Resources, ctx);
                 }
+                rch = Baml_NodeSubtreeEnd(sid, rch);
             }
         }
 
-        bool markLocal = (el is Control) || (((node.CachedNodeFlags / 16) % 2) != 0) ||
-                         ResourceDictionary.MayHaveStyleKey(node.LocalName);
-        for (int i = 0; i < node.Attrs.Length; i += 1) {
-            XamlXmlAttr a = node.Attrs[i];
-            if (a.CachedExtMode == -1) { continue; }
-            if (!a.CachedInit && IsIgnoredAttributeName(a.Name, node.LocalName)) {
-                a.CachedInit = true;
-                a.CachedExtMode = -1;
-                continue;
+        if (hasAttrs) {
+            bool markLocal = (el is Control) || hasStyleSpec ||
+                             ResourceDictionary.MayHaveStyleKey(NodeLocalName(sid, pc, memo));
+            int firstAttr = Baml_NodeFirstAttr(sid, pc);
+            int attrCnt = Baml_NodeAttrCount(sid, pc);
+            int attrEnd = firstAttr + attrCnt;
+            for (int aIdx = firstAttr; aIdx < attrEnd; aIdx += 1) {
+                ApplyBamlAttr(el, sid, aIdx, memo, ctx, markLocal);
             }
-            ApplyXmlAttr(el, a, ctx, markLocal);
         }
 
-        bool isTb = el is TextBlock;
-        int childLen = node.Children.Length;
-        if (childLen > 0) {
+        bool isTb = (tk == 28) || (el is TextBlock);
+        if (hasChildren) {
             Inline[] textBlockInlines = null;
             bool[] textBlockSpaced = null;
             bool hasRealInlineTag = false;
             bool pendingInlineWs = false;
-            XamlXmlNode[] deferredTriggerNodes = null;
+            int[] deferredTriggerPcs = null;
 
-            for (int i = 0; i < childLen; i += 1) {
-                XamlXmlNode ch = node.Children[i];
-                if (hasResChild && XamlStr.EndsWith(ch.LocalName, ".Resources")) { continue; }
-                bool isPropElem = ((ch.CachedNodeFlags / 8) % 2) != 0 || (ch.CachedNodeFlags == 0 && ch.RawName.Contains("."));
-                if (isPropElem) {
-                    if (XamlStr.EndsWith(ch.LocalName, ".Triggers") && !ch.RawName.Contains("Interaction.")) {
-                        if (deferredTriggerNodes == null) { deferredTriggerNodes = new XamlXmlNode[0]; }
-                        deferredTriggerNodes.Push(ch);
+            int ch = pc + 1;
+            while (ch < endPc) {
+                int chHdr = Baml_NodeHeader(sid, ch);
+                int chKind = (chHdr % 2048) - 200;
+                int chFlags = (chHdr / 2048) % 512;
+                int nextCh = Baml_NodeSubtreeEnd(sid, ch);
+
+                if (hasResChild && (((chFlags / 16) % 2) != 0)) {
+                    ch = nextCh;
+                    continue;
+                }
+                if ((chFlags % 2) != 0) { // IsPropertyElement
+                    if (hasDefTriggers && (((chFlags / 32) % 2) != 0)) {
+                        if (deferredTriggerPcs == null) { deferredTriggerPcs = new int[0]; }
+                        deferredTriggerPcs.Push(ch);
+                        ch = nextCh;
                         continue;
                     }
-                    ApplyPropertyElement(el, ch, ctx);
+                    ApplyPropertyElement(el, sid, ch, memo, ctx);
+                    ch = nextCh;
                     continue;
                 }
                 if (isTb) {
-                    if (ch.LocalName == "#ws") {
+                    if (chKind == -101) { // #ws
                         if (textBlockInlines != null && textBlockInlines.Length > 0) { pendingInlineWs = true; }
+                        ch = nextCh;
                         continue;
                     }
-                    if (ch.LocalName == "#text") {
-                        if (ch.Text.Length > 0) {
+                    if (chKind == -100) { // #text
+                        string tSeg = NodeText(sid, ch, memo);
+                        if (tSeg.Length > 0) {
                             if (textBlockInlines == null) {
                                 textBlockInlines = new Inline[0];
                                 textBlockSpaced = new bool[0];
                             }
-                            textBlockInlines.Push(new Run(ch.Text));
+                            textBlockInlines.Push(new Run(tSeg));
                             textBlockSpaced.Push(textBlockInlines.Length > 1 && pendingInlineWs);
                         }
                         pendingInlineWs = false;
+                        ch = nextCh;
                         continue;
                     }
-                    if (ch.LocalName == "Run" || ch.LocalName == "LineBreak" ||
-                        ch.LocalName == "Bold" || ch.LocalName == "Italic" ||
-                        ch.LocalName == "Underline" || ch.LocalName == "Span" ||
-                        ch.LocalName == "Hyperlink") {
+                    string tbChLocal = (chKind == 36) ? "Hyperlink" : (chKind == 999 ? NodeLocalName(sid, ch, memo) : "");
+                    if (tbChLocal == "Run" || tbChLocal == "LineBreak" ||
+                        tbChLocal == "Bold" || tbChLocal == "Italic" ||
+                        tbChLocal == "Underline" || tbChLocal == "Span" ||
+                        tbChLocal == "Hyperlink") {
                         hasRealInlineTag = true;
                         if (textBlockInlines == null) {
                             textBlockInlines = new Inline[0];
                             textBlockSpaced = new bool[0];
                         }
                         pendingInlineWs = AppendInlineNode(
-                            ch, textBlockInlines, textBlockSpaced, pendingInlineWs,
+                            sid, ch, tbChLocal, memo, textBlockInlines, textBlockSpaced, pendingInlineWs,
                             null, null, null, el as TextBlock, ctx);
+                        ch = nextCh;
                         continue;
                     }
                 }
-                if (ch.LocalName == "#text" && el is ItemsControl) {
-                    if (ch.Text.Trim().Length > 0) {
-                        (el as ItemsControl).AddItem(ch.Text.Trim());
+                if (chKind == -100 && el is ItemsControl) {
+                    string itemTxt = NodeText(sid, ch, memo).Trim();
+                    if (itemTxt.Length > 0) {
+                        (el as ItemsControl).AddItem(itemTxt);
                     }
+                    ch = nextCh;
                     continue;
                 }
-                if (ch.LocalName == "#text" || ch.LocalName == "#ws") { continue; }
-                DependencyObject childObj = BuildObjectNode(ch, ctx, el);
+                if (chKind == -100 || chKind == -101) {
+                    ch = nextCh;
+                    continue;
+                }
+                DependencyObject childObj = BuildObjectNode(sid, ch, memo, ctx, el);
                 AttachChildObject(el, childObj);
+                ch = nextCh;
             }
 
             if (isTb) {
@@ -2338,49 +2199,48 @@ public static class XamlReader {
                             tb.AddInline(inl);
                         }
                     }
-                } else if (node.Text.Length > 0 && tb.Text.Length == 0 && node.GetAttr("Text") == null && node.GetAttr("noesis:RichText.Text") == null) {
-                    tb.Text = node.Text.Trim();
+                } else if (hasText && tb.Text.Length == 0 && !hasTextAttr) {
+                    tb.Text = NodeText(sid, pc, memo).Trim();
                 }
-            } else if (node.Text.Length > 0) {
-                if (el is Path && (el as Path).Data.Length == 0 && node.GetAttr("Data") == null) {
-                    (el as Path).Data = node.Text.Trim();
-                } else if (el is ContentControl && (el as ContentControl).ContentBox == null && node.GetAttr("Content") == null) {
-                    (el as ContentControl).SetContentBox(DependencyObject.BoxString(node.Text.Trim()));
-                } else if (el is TextBox && (el as TextBox).Text.Length == 0 && node.GetAttr("Text") == null) {
-                    (el as TextBox).Text = node.Text.Trim();
+            } else if (hasText) {
+                if (el is Path && (el as Path).Data.Length == 0 && !hasDataAttr) {
+                    (el as Path).Data = NodeText(sid, pc, memo).Trim();
+                } else if (el is ContentControl && (el as ContentControl).ContentBox == null && !hasContentAttr) {
+                    (el as ContentControl).SetContentBox(DependencyObject.BoxString(NodeText(sid, pc, memo).Trim()));
+                } else if (el is TextBox && (el as TextBox).Text.Length == 0 && !hasTextAttr) {
+                    (el as TextBox).Text = NodeText(sid, pc, memo).Trim();
                 }
             }
 
-            if (deferredTriggerNodes != null) {
-                for (int ti = 0; ti < deferredTriggerNodes.Length; ti += 1) {
-                    XamlXmlNode trigProp = deferredTriggerNodes[ti];
-                    for (int k = 0; k < trigProp.Children.Length; k += 1) {
-                        TriggerBase etrig = BuildTriggerNode(trigProp.Children[k], ctx);
+            if (deferredTriggerPcs != null) {
+                for (int ti = 0; ti < deferredTriggerPcs.Length; ti += 1) {
+                    int trigPropPc = deferredTriggerPcs[ti];
+                    int tCh = trigPropPc + 1;
+                    int tEnd = Baml_NodeSubtreeEnd(sid, trigPropPc);
+                    while (tCh < tEnd) {
+                        TriggerBase etrig = BuildTriggerNode(sid, tCh, memo, ctx);
                         if (etrig != null) {
                             etrig.Attach(el);
                         }
+                        tCh = Baml_NodeSubtreeEnd(sid, tCh);
                     }
                 }
             }
-            if (hasResChild) {
-                for (int i = 0; i < childLen; i += 1) {
-                    if (XamlStr.EndsWith(node.Children[i].LocalName, ".Resources")) {
-                        ctx.PopScope(el.Resources);
-                    }
-                }
+            for (int p = 0; p < pushedResCount; p += 1) {
+                ctx.PopScope(el.Resources);
             }
-        } else if (node.Text.Length > 0) {
+        } else if (hasText) {
             if (isTb) {
                 TextBlock tb = el as TextBlock;
-                if (tb.Text.Length == 0 && node.GetAttr("Text") == null && node.GetAttr("noesis:RichText.Text") == null) {
-                    tb.Text = node.Text.Trim();
+                if (tb.Text.Length == 0 && !hasTextAttr) {
+                    tb.Text = NodeText(sid, pc, memo).Trim();
                 }
-            } else if (el is Path && (el as Path).Data.Length == 0 && node.GetAttr("Data") == null) {
-                (el as Path).Data = node.Text.Trim();
-            } else if (el is ContentControl && (el as ContentControl).ContentBox == null && node.GetAttr("Content") == null) {
-                (el as ContentControl).SetContentBox(DependencyObject.BoxString(node.Text.Trim()));
-            } else if (el is TextBox && (el as TextBox).Text.Length == 0 && node.GetAttr("Text") == null) {
-                (el as TextBox).Text = node.Text.Trim();
+            } else if (el is Path && (el as Path).Data.Length == 0 && !hasDataAttr) {
+                (el as Path).Data = NodeText(sid, pc, memo).Trim();
+            } else if (el is ContentControl && (el as ContentControl).ContentBox == null && !hasContentAttr) {
+                (el as ContentControl).SetContentBox(DependencyObject.BoxString(NodeText(sid, pc, memo).Trim()));
+            } else if (el is TextBox && (el as TextBox).Text.Length == 0 && !hasTextAttr) {
+                (el as TextBox).Text = NodeText(sid, pc, memo).Trim();
             }
         }
         return el;
@@ -2442,10 +2302,10 @@ public static class XamlReader {
     }
 
     private static bool AppendInlineNode(
-        XamlXmlNode node, Inline[] list, bool[] spacedList, bool leadingSpace,
+        int sid, int pc, string tag, XamlBamlMemo memo,
+        Inline[] list, bool[] spacedList, bool leadingSpace,
         Inline inheritedStyle, string[] inhBindProps, XamlParsedBinding[] inhBindSpecs,
         TextBlock ownerTb, XamlBuildContext ctx) {
-        string tag = node.LocalName;
         if (tag == "LineBreak") {
             list.Push(new LineBreak());
             spacedList.Push(false);
@@ -2472,58 +2332,73 @@ public static class XamlReader {
         }
 
         bool hasExplicitTextAttr = false;
-        for (int i = 0; i < node.Attrs.Length; i += 1) {
-            XamlXmlAttr a = node.Attrs[i];
-            if (IsIgnoredAttributeName(a.Name, node.LocalName)) { continue; }
-            if (a.Name == "Text" || a.Name == "Foreground" || a.Name == "FontSize" ||
-                a.Name == "FontFamily" || a.Name == "FontWeight" || a.Name == "FontStyle" ||
-                a.Name == "TextDecorations") {
-                if (a.Name == "Text") { hasExplicitTextAttr = true; }
-                if (XamlStr.LooksLikeMarkupExtension(a.Value)) {
-                    string kind = XamlStr.ExtractExtType(a.Value);
+        int firstAttr = Baml_NodeFirstAttr(sid, pc);
+        int attrCnt = Baml_NodeAttrCount(sid, pc);
+        for (int i = 0; i < attrCnt; i += 1) {
+            int aIdx = firstAttr + i;
+            int aHdr = Baml_AttrHeader(sid, aIdx);
+            int extMode = (aHdr % 8) - 2;
+            if (extMode == -1) { continue; }
+            string aName = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 0), memo);
+            if (aName == "Text" || aName == "Foreground" || aName == "FontSize" ||
+                aName == "FontFamily" || aName == "FontWeight" || aName == "FontStyle" ||
+                aName == "TextDecorations") {
+                if (aName == "Text") { hasExplicitTextAttr = true; }
+                string aVal = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 1), memo);
+                if (XamlStr.LooksLikeMarkupExtension(aVal)) {
+                    string kind = XamlStr.ExtractExtType(aVal);
                     if (kind == "Binding") {
-                        XamlParsedBinding pb = ParseBindingSpec(a.Value, ctx);
-                        localBindProps.Push(a.Name);
+                        XamlParsedBinding pb = ParseBindingSpec(aVal, ctx);
+                        localBindProps.Push(aName);
                         localBindSpecs.Push(pb);
                     } else {
-                        DependencyObject box = ResolveMarkupValue(a.Value, ctx, ownerTb);
-                        styleHolder.SetPropertyValue(a.Name, box);
+                        DependencyObject box = ResolveMarkupValue(aVal, ctx, ownerTb);
+                        styleHolder.SetPropertyValue(aName, box);
                     }
                 } else {
-                    if (a.Name == "Foreground") { styleHolder.Foreground = new SolidColorBrush(a.Value); }
-                    else { styleHolder.SetPropertyValue(a.Name, DependencyObject.BoxString(a.Value)); }
+                    if (aName == "Foreground") { styleHolder.Foreground = new SolidColorBrush(aVal); }
+                    else { styleHolder.SetPropertyValue(aName, DependencyObject.BoxString(aVal)); }
                 }
             }
         }
 
-        if (node.Children.Length > 0 && tag != "Run") {
+        int childCnt = Baml_NodeChildCount(sid, pc);
+        if (childCnt > 0 && tag != "Run") {
             bool pendingWs = leadingSpace;
-            for (int i = 0; i < node.Children.Length; i += 1) {
-                XamlXmlNode ch = node.Children[i];
-                if (ch.LocalName == "#ws") {
+            int ch = pc + 1;
+            int endPc = Baml_NodeSubtreeEnd(sid, pc);
+            while (ch < endPc) {
+                int chKind = (Baml_NodeHeader(sid, ch) % 2048) - 200;
+                int nextCh = Baml_NodeSubtreeEnd(sid, ch);
+                if (chKind == -101) { // #ws
                     if (list.Length > 0) { pendingWs = true; }
+                    ch = nextCh;
                     continue;
                 }
-                if (ch.LocalName == "#text") {
-                    if (ch.Text.Length > 0) {
-                        var subRun = new Run(ch.Text);
+                if (chKind == -100) { // #text
+                    string subTxt = NodeText(sid, ch, memo);
+                    if (subTxt.Length > 0) {
+                        var subRun = new Run(subTxt);
                         CopyInlineStyle(styleHolder, subRun);
                         CopyInlineBindings(localBindProps, localBindSpecs, subRun);
                         list.Push(subRun);
                         spacedList.Push(list.Length > 1 && pendingWs);
                     }
                     pendingWs = false;
+                    ch = nextCh;
                     continue;
                 }
+                string subLocal = NodeLocalName(sid, ch, memo);
                 pendingWs = AppendInlineNode(
-                    ch, list, spacedList, pendingWs,
+                    sid, ch, subLocal, memo, list, spacedList, pendingWs,
                     styleHolder, localBindProps, localBindSpecs, ownerTb, ctx);
+                ch = nextCh;
             }
             return pendingWs;
         }
 
         if (!hasExplicitTextAttr) {
-            styleHolder.Text = node.Text;
+            styleHolder.Text = NodeText(sid, pc, memo);
         }
         CopyInlineBindings(localBindProps, localBindSpecs, styleHolder);
         list.Push(styleHolder);
@@ -2539,18 +2414,19 @@ public static class XamlReader {
         }
     }
 
-    private static XamlParsedBinding ParseBindingSpecFromElementNode(XamlXmlNode bNode, XamlBuildContext ctx) {
+    private static XamlParsedBinding ParseBindingSpecFromElementNode(
+        int sid, int bPc, XamlBamlMemo memo, XamlBuildContext ctx) {
         var pb = new XamlParsedBinding();
-        string pathAttr = bNode.GetAttr("Path");
+        string pathAttr = NodeAttr(sid, bPc, "Path", memo);
         if (pathAttr != null) { pb.Path = XamlStr.StripOuterParens(pathAttr); }
-        string elName = bNode.GetAttr("ElementName");
+        string elName = NodeAttr(sid, bPc, "ElementName", memo);
         if (elName != null) { pb.ElementName = elName; }
-        string modeAttr = bNode.GetAttr("Mode");
+        string modeAttr = NodeAttr(sid, bPc, "Mode", memo);
         if (modeAttr != null && modeAttr.Length > 0) { pb.HasExplicitMode = true; }
         if (modeAttr == "TwoWay") { pb.Mode = 1; }
         else if (modeAttr == "OneTime") { pb.Mode = 2; }
         else if (modeAttr == "OneWayToSource") { pb.Mode = 3; }
-        string convAttr = bNode.GetAttr("Converter");
+        string convAttr = NodeAttr(sid, bPc, "Converter", memo);
         if (convAttr != null) {
             if (XamlStr.LooksLikeMarkupExtension(convAttr)) {
                 DependencyObject cBox = ResolveMarkupValue(convAttr, ctx, null);
@@ -2565,32 +2441,34 @@ public static class XamlReader {
                 pb.ConverterKey = convAttr;
             }
         }
-        string cpAttr = bNode.GetAttr("ConverterParameter");
+        string cpAttr = NodeAttr(sid, bPc, "ConverterParameter", memo);
         if (cpAttr != null) { pb.ConverterParameter = cpAttr; }
-        string sfAttr = bNode.GetAttr("StringFormat");
+        string sfAttr = NodeAttr(sid, bPc, "StringFormat", memo);
         if (sfAttr != null) {
             if (XamlStr.StartsWith(sfAttr, "{}")) { sfAttr = sfAttr.Substring(2); }
             pb.StringFormat = sfAttr;
         }
-        string rsAttr = bNode.GetAttr("RelativeSource");
+        string rsAttr = NodeAttr(sid, bPc, "RelativeSource", memo);
         if (rsAttr != null) { ParseRelativeSourceClause(rsAttr, pb); }
         return pb;
     }
 
-    private static Binding ParseBindingElementNode(XamlXmlNode bNode, XamlBuildContext ctx) {
-        return ToBindingObject(ParseBindingSpecFromElementNode(bNode, ctx));
+    private static Binding ParseBindingElementNode(
+        int sid, int bPc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        return ToBindingObject(ParseBindingSpecFromElementNode(sid, bPc, memo, ctx));
     }
 
-    private static MultiBinding BuildMultiBindingNode(XamlXmlNode mbNode, XamlBuildContext ctx) {
+    private static MultiBinding BuildMultiBindingNode(
+        int sid, int mbPc, XamlBamlMemo memo, XamlBuildContext ctx) {
         var mb = new MultiBinding();
-        string sf = mbNode.GetAttr("StringFormat");
+        string sf = NodeAttr(sid, mbPc, "StringFormat", memo);
         if (sf != null) {
             if (XamlStr.StartsWith(sf, "{}")) { sf = sf.Substring(2); }
             mb.StringFormat = sf;
         }
-        string cp = mbNode.GetAttr("ConverterParameter");
+        string cp = NodeAttr(sid, mbPc, "ConverterParameter", memo);
         if (cp != null) { mb.ConverterParameter = cp; }
-        string convAttr = mbNode.GetAttr("Converter");
+        string convAttr = NodeAttr(sid, mbPc, "Converter", memo);
         if (convAttr != null && XamlStr.LooksLikeMarkupExtension(convAttr)) {
             DependencyObject cBox = ResolveMarkupValue(convAttr, ctx, null);
             if (cBox is IMultiValueConverter) { mb.Converter = cBox as IMultiValueConverter; }
@@ -2598,24 +2476,28 @@ public static class XamlReader {
                 mb.Converter = DependencyObject.Unbox(cBox) as IMultiValueConverter;
             }
         }
-        for (int i = 0; i < mbNode.Children.Length; i += 1) {
-            XamlXmlNode ch = mbNode.Children[i];
-            if (ch.LocalName == "MultiBinding.Converter" && ch.Children.Length > 0) {
-                DependencyObject cObj = BuildObjectNode(ch.Children[0], ctx, null);
+        int ch = mbPc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, mbPc);
+        while (ch < endPc) {
+            string chLocal = NodeLocalName(sid, ch, memo);
+            if (chLocal == "MultiBinding.Converter" && Baml_NodeChildCount(sid, ch) > 0) {
+                DependencyObject cObj = BuildObjectNode(sid, ch + 1, memo, ctx, null);
                 if (cObj is IMultiValueConverter) { mb.Converter = cObj as IMultiValueConverter; }
                 else if (cObj != null && DependencyObject.Unbox(cObj) is IMultiValueConverter) {
                     mb.Converter = DependencyObject.Unbox(cObj) as IMultiValueConverter;
                 }
-            } else if (ch.LocalName == "Binding") {
-                mb.AddBinding(ParseBindingElementNode(ch, ctx));
+            } else if (chLocal == "Binding") {
+                mb.AddBinding(ParseBindingElementNode(sid, ch, memo, ctx));
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
         return mb;
     }
 
-    private static void ApplyPropertyElement(UIElement el, XamlXmlNode propNode, XamlBuildContext ctx) {
-        string raw = propNode.RawName;
-        string local = propNode.LocalName;
+    private static void ApplyPropertyElement(
+        UIElement el, int sid, int propPc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        string raw = NodeRawName(sid, propPc, memo);
+        string local = NodeLocalName(sid, propPc, memo);
         int dot = XamlStr.LastIndexOfChar(local, ".");
         string propName = dot >= 0 ? local.Substring(dot + 1) : local;
         string cleanRawProp = XamlStr.StripOuterParens(raw);
@@ -2625,47 +2507,56 @@ public static class XamlReader {
             ? cleanRawProp
             : propName;
 
+        int endPc = Baml_NodeSubtreeEnd(sid, propPc);
+        int propChildCnt = Baml_NodeChildCount(sid, propPc);
+
         if (raw == "b:Interaction.Triggers" || raw == "Interaction.Triggers" || (propName == "Triggers" && raw.Contains("Interaction."))) {
-            for (int i = 0; i < propNode.Children.Length; i += 1) {
-                BehaviorTriggerBase trig = BuildBehaviorTriggerNode(propNode.Children[i], ctx, el);
+            int ch = propPc + 1;
+            while (ch < endPc) {
+                BehaviorTriggerBase trig = BuildBehaviorTriggerNode(sid, ch, memo, ctx, el);
                 if (trig != null) { Interaction.AddTrigger(el, trig); }
+                ch = Baml_NodeSubtreeEnd(sid, ch);
             }
             return;
         }
         if (raw == "b:Interaction.Behaviors" || raw == "Interaction.Behaviors" || (propName == "Behaviors" && raw.Contains("Interaction."))) {
-            for (int i = 0; i < propNode.Children.Length; i += 1) {
-                BehaviorBase beh = BuildBehaviorNode(propNode.Children[i], ctx, el);
+            int ch = propPc + 1;
+            while (ch < endPc) {
+                BehaviorBase beh = BuildBehaviorNode(sid, ch, memo, ctx, el);
                 if (beh != null) { Interaction.AddBehavior(el, beh); }
+                ch = Baml_NodeSubtreeEnd(sid, ch);
             }
             return;
         }
         if (propName == "VisualStateGroups" || local == "VisualStateManager.VisualStateGroups") {
-            var groups = BuildVisualStateGroupsList(propNode, ctx);
+            var groups = BuildVisualStateGroupsList(sid, propPc, memo, ctx);
             if (groups.Length > 0) {
                 VisualStateManager.SetVisualStateGroups(el, groups);
             }
             return;
         }
         if (propName == "Triggers") {
-            for (int i = 0; i < propNode.Children.Length; i += 1) {
-                TriggerBase tr = BuildTriggerNode(propNode.Children[i], ctx);
+            int ch = propPc + 1;
+            while (ch < endPc) {
+                TriggerBase tr = BuildTriggerNode(sid, ch, memo, ctx);
                 if (tr != null) { tr.Attach(el); }
+                ch = Baml_NodeSubtreeEnd(sid, ch);
             }
             return;
         }
         if (propName == "RowDefinitions" && el is Grid) {
             Grid g = el as Grid;
             RowDefinitionCollection rDefs = g.RowDefinitions;
-            for (int i = 0; i < propNode.Children.Length; i += 1) {
-                XamlXmlNode rd = propNode.Children[i];
-                if (rd.LocalName == "RowDefinition") {
-                    GridLength gl = ResolveGridLength(rd.GetAttr("Height"), ctx, el);
+            int rd = propPc + 1;
+            while (rd < endPc) {
+                if (NodeLocalName(sid, rd, memo) == "RowDefinition") {
+                    GridLength gl = ResolveGridLength(NodeAttr(sid, rd, "Height", memo), ctx, el);
                     var rDef = new RowDefinition(gl);
-                    string rName = rd.GetAttr("x:Name");
-                    if (rName == null) { rName = rd.GetAttr("Name"); }
-                    if (rName != null) { rDef.Name = rName; }
+                    string rName = NodeNameAttr(sid, rd, memo);
+                    if (rName.Length > 0) { rDef.Name = rName; }
                     rDefs.AddNoSync(rDef);
                 }
+                rd = Baml_NodeSubtreeEnd(sid, rd);
             }
             g.SyncGridTracks();
             return;
@@ -2673,28 +2564,28 @@ public static class XamlReader {
         if (propName == "ColumnDefinitions" && el is Grid) {
             Grid g = el as Grid;
             ColumnDefinitionCollection cDefs = g.ColumnDefinitions;
-            for (int i = 0; i < propNode.Children.Length; i += 1) {
-                XamlXmlNode cd = propNode.Children[i];
-                if (cd.LocalName == "ColumnDefinition") {
-                    GridLength gl = ResolveGridLength(cd.GetAttr("Width"), ctx, el);
+            int cd = propPc + 1;
+            while (cd < endPc) {
+                if (NodeLocalName(sid, cd, memo) == "ColumnDefinition") {
+                    GridLength gl = ResolveGridLength(NodeAttr(sid, cd, "Width", memo), ctx, el);
                     var cDef = new ColumnDefinition(gl);
-                    string cName = cd.GetAttr("x:Name");
-                    if (cName == null) { cName = cd.GetAttr("Name"); }
-                    if (cName != null) { cDef.Name = cName; }
+                    string cName = NodeNameAttr(sid, cd, memo);
+                    if (cName.Length > 0) { cDef.Name = cName; }
                     cDefs.AddNoSync(cDef);
                 }
+                cd = Baml_NodeSubtreeEnd(sid, cd);
             }
             g.SyncGridTracks();
             return;
         }
         if (propName == "InputBindings") {
-            for (int i = 0; i < propNode.Children.Length; i += 1) {
-                XamlXmlNode kbNode = propNode.Children[i];
-                if (kbNode.LocalName == "KeyBinding") {
-                    KeyCode kc = EnumConvert.ParseKeyCode(kbNode.GetAttr("Key"));
-                    int mods = KeyModifiers.Parse(kbNode.GetAttr("Modifiers"));
+            int kbPc = propPc + 1;
+            while (kbPc < endPc) {
+                if (NodeLocalName(sid, kbPc, memo) == "KeyBinding") {
+                    KeyCode kc = EnumConvert.ParseKeyCode(NodeAttr(sid, kbPc, "Key", memo));
+                    int mods = KeyModifiers.Parse(NodeAttr(sid, kbPc, "Modifiers", memo));
                     var kb = new KeyBinding(null, kc, mods);
-                    string cmdAttr = kbNode.GetAttr("Command");
+                    string cmdAttr = NodeAttr(sid, kbPc, "Command", memo);
                     if (cmdAttr != null) {
                         if (XamlStr.LooksLikeMarkupExtension(cmdAttr)) {
                             string kind = XamlStr.ExtractExtType(cmdAttr);
@@ -2710,148 +2601,159 @@ public static class XamlReader {
                     }
                     el.AddInputBinding(kb);
                 }
+                kbPc = Baml_NodeSubtreeEnd(sid, kbPc);
             }
             return;
         }
         if (propName == "CommandBindings") {
             return;
         }
-        if (propName == "DecreaseRepeatButton" && el is Track && propNode.Children.Length > 0) {
-            UIElement ch = BuildObjectNode(propNode.Children[0], ctx, el) as UIElement;
+        if (propName == "DecreaseRepeatButton" && el is Track && propChildCnt > 0) {
+            UIElement ch = BuildObjectNode(sid, propPc + 1, memo, ctx, el) as UIElement;
             if (ch != null) { (el as Track).DecreaseRepeatButton = ch; }
             return;
         }
-        if (propName == "IncreaseRepeatButton" && el is Track && propNode.Children.Length > 0) {
-            UIElement ch = BuildObjectNode(propNode.Children[0], ctx, el) as UIElement;
+        if (propName == "IncreaseRepeatButton" && el is Track && propChildCnt > 0) {
+            UIElement ch = BuildObjectNode(sid, propPc + 1, memo, ctx, el) as UIElement;
             if (ch != null) { (el as Track).IncreaseRepeatButton = ch; }
             return;
         }
-        if (propName == "Thumb" && el is Track && propNode.Children.Length > 0) {
-            UIElement ch = BuildObjectNode(propNode.Children[0], ctx, el) as UIElement;
+        if (propName == "Thumb" && el is Track && propChildCnt > 0) {
+            UIElement ch = BuildObjectNode(sid, propPc + 1, memo, ctx, el) as UIElement;
             if (ch is Thumb) { (el as Track).Thumb = ch as Thumb; }
             return;
         }
         if (propName == "Header") {
             DependencyObject hdrBox = null;
-            if (propNode.Children.Length == 1) {
-                hdrBox = BuildObjectNode(propNode.Children[0], ctx, el);
-            } else if (propNode.Children.Length > 1) {
+            if (propChildCnt == 1) {
+                hdrBox = BuildObjectNode(sid, propPc + 1, memo, ctx, el);
+            } else if (propChildCnt > 1) {
                 var sp = new StackPanel(Orientation.Vertical, 4.0f);
-                for (int i = 0; i < propNode.Children.Length; i += 1) {
-                    UIElement c = BuildObjectNode(propNode.Children[i], ctx, el) as UIElement;
+                int ch = propPc + 1;
+                while (ch < endPc) {
+                    UIElement c = BuildObjectNode(sid, ch, memo, ctx, el) as UIElement;
                     if (c != null) { sp.AddChild(c); }
+                    ch = Baml_NodeSubtreeEnd(sid, ch);
                 }
                 hdrBox = sp;
-            } else if (propNode.Text.Length > 0) {
-                hdrBox = DependencyObject.BoxString(propNode.Text.Trim());
+            } else {
+                string ht = NodeText(sid, propPc, memo).Trim();
+                if (ht.Length > 0) { hdrBox = DependencyObject.BoxString(ht); }
             }
             if (el is HeaderedContentControl) { (el as HeaderedContentControl).SetHeaderBox(hdrBox); }
             else if (el is HeaderedItemsControl) { (el as HeaderedItemsControl).SetHeaderBox(hdrBox); }
             return;
         }
-        if (propName == "Icon" && el is MenuItem && propNode.Children.Length > 0) {
-            DependencyObject ico = BuildObjectNode(propNode.Children[0], ctx, el);
+        if (propName == "Icon" && el is MenuItem && propChildCnt > 0) {
+            DependencyObject ico = BuildObjectNode(sid, propPc + 1, memo, ctx, el);
             (el as MenuItem).Icon = DependencyObject.Unbox(ico);
             return;
         }
-        if (propName == "ToolTip" && propNode.Children.Length > 0) {
+        if (propName == "ToolTip" && propChildCnt > 0) {
             ToolTipService.EnsureInstalled();
-            DependencyObject tt = BuildObjectNode(propNode.Children[0], ctx, el);
+            DependencyObject tt = BuildObjectNode(sid, propPc + 1, memo, ctx, el);
             el.ToolTipBox = tt;
             return;
         }
-        if (propName == "ContextMenu" && propNode.Children.Length > 0) {
-            DependencyObject cm = BuildObjectNode(propNode.Children[0], ctx, el);
+        if (propName == "ContextMenu" && propChildCnt > 0) {
+            DependencyObject cm = BuildObjectNode(sid, propPc + 1, memo, ctx, el);
             if (cm is ContextMenu) {
                 el.ContextMenu = cm as ContextMenu;
             }
             return;
         }
         if (propName == "Data" && el is Path) {
-            if (propNode.Text.Length > 0) {
-                (el as Path).Data = propNode.Text.Trim();
-            } else if (propNode.Children.Length > 0) {
-                string dAttr = propNode.Children[0].GetAttr("Figures");
+            string pTxt = NodeText(sid, propPc, memo).Trim();
+            if (pTxt.Length > 0) {
+                (el as Path).Data = pTxt;
+            } else if (propChildCnt > 0) {
+                string dAttr = NodeAttr(sid, propPc + 1, "Figures", memo);
                 if (dAttr != null && dAttr.Length > 0) { (el as Path).Data = dAttr; }
             }
             return;
         }
         if (propName == "Inputs" && el is RiveControl) {
-            for (int i = 0; i < propNode.Children.Length; i += 1) {
-                DependencyObject ch = BuildObjectNode(propNode.Children[i], ctx, el);
-                if (ch is RiveInput) { (el as RiveControl).AddInput(ch as RiveInput); }
+            int ch = propPc + 1;
+            while (ch < endPc) {
+                DependencyObject rCh = BuildObjectNode(sid, ch, memo, ctx, el);
+                if (rCh is RiveInput) { (el as RiveControl).AddInput(rCh as RiveInput); }
+                ch = Baml_NodeSubtreeEnd(sid, ch);
             }
             return;
         }
         el.MarkLocalProperty(NormalizeSetterProp(effectiveProp));
-        el.ClearResourceReference(effectiveProp);
-        if (propNode.Children.Length == 1) {
-            XamlXmlNode childXml = propNode.Children[0];
-            if (childXml.LocalName == "MultiBinding") {
-                BindingEngine.BindMultiBinding(el, effectiveProp, BuildMultiBindingNode(childXml, ctx));
+        if (HasDynRes(el)) { el.ClearResourceReference(effectiveProp); }
+        if (propChildCnt == 1) {
+            int childPc = propPc + 1;
+            string childLocal = NodeLocalName(sid, childPc, memo);
+            if (childLocal == "MultiBinding") {
+                BindingEngine.BindMultiBinding(el, effectiveProp, BuildMultiBindingNode(sid, childPc, memo, ctx));
                 return;
             }
-            if (childXml.LocalName == "Binding") {
-                BindElementFromSpec(el, effectiveProp, ParseBindingSpecFromElementNode(childXml, ctx), ctx);
+            if (childLocal == "Binding") {
+                BindElementFromSpec(el, effectiveProp, ParseBindingSpecFromElementNode(sid, childPc, memo, ctx), ctx);
                 return;
             }
-            DependencyObject valBox = BuildObjectNode(childXml, ctx, el);
+            DependencyObject valBox = BuildObjectNode(sid, childPc, memo, ctx, el);
             ApplyResolvedPropertyBox(el, effectiveProp, valBox, ctx);
-            if (childXml.LocalName == "CompositeTransform3D") {
-                BindPlasmaAttrIfExt(el, "Transform3D.RotationX", childXml.GetAttr("RotationX"), ctx);
-                BindPlasmaAttrIfExt(el, "Transform3D.RotationY", childXml.GetAttr("RotationY"), ctx);
-                BindPlasmaAttrIfExt(el, "Transform3D.RotationZ", childXml.GetAttr("RotationZ"), ctx);
-                BindPlasmaAttrIfExt(el, "Transform3D.TranslateX", childXml.GetAttr("TranslateX"), ctx);
-                BindPlasmaAttrIfExt(el, "Transform3D.TranslateY", childXml.GetAttr("TranslateY"), ctx);
-                BindPlasmaAttrIfExt(el, "Transform3D.TranslateZ", childXml.GetAttr("TranslateZ"), ctx);
-                BindPlasmaAttrIfExt(el, "Transform3D.ScaleX", childXml.GetAttr("ScaleX"), ctx);
-                BindPlasmaAttrIfExt(el, "Transform3D.ScaleY", childXml.GetAttr("ScaleY"), ctx);
-                BindPlasmaAttrIfExt(el, "Transform3D.ScaleZ", childXml.GetAttr("ScaleZ"), ctx);
-                BindPlasmaAttrIfExt(el, "Transform3D.CenterX", childXml.GetAttr("CenterX"), ctx);
-                BindPlasmaAttrIfExt(el, "Transform3D.CenterY", childXml.GetAttr("CenterY"), ctx);
-                BindPlasmaAttrIfExt(el, "Transform3D.CenterZ", childXml.GetAttr("CenterZ"), ctx);
-            } else if ((childXml.LocalName == "LinearGradientBrush" || childXml.LocalName == "RadialGradientBrush") &&
+            if (childLocal == "CompositeTransform3D") {
+                BindPlasmaAttrIfExt(el, "Transform3D.RotationX", NodeAttr(sid, childPc, "RotationX", memo), ctx);
+                BindPlasmaAttrIfExt(el, "Transform3D.RotationY", NodeAttr(sid, childPc, "RotationY", memo), ctx);
+                BindPlasmaAttrIfExt(el, "Transform3D.RotationZ", NodeAttr(sid, childPc, "RotationZ", memo), ctx);
+                BindPlasmaAttrIfExt(el, "Transform3D.TranslateX", NodeAttr(sid, childPc, "TranslateX", memo), ctx);
+                BindPlasmaAttrIfExt(el, "Transform3D.TranslateY", NodeAttr(sid, childPc, "TranslateY", memo), ctx);
+                BindPlasmaAttrIfExt(el, "Transform3D.TranslateZ", NodeAttr(sid, childPc, "TranslateZ", memo), ctx);
+                BindPlasmaAttrIfExt(el, "Transform3D.ScaleX", NodeAttr(sid, childPc, "ScaleX", memo), ctx);
+                BindPlasmaAttrIfExt(el, "Transform3D.ScaleY", NodeAttr(sid, childPc, "ScaleY", memo), ctx);
+                BindPlasmaAttrIfExt(el, "Transform3D.ScaleZ", NodeAttr(sid, childPc, "ScaleZ", memo), ctx);
+                BindPlasmaAttrIfExt(el, "Transform3D.CenterX", NodeAttr(sid, childPc, "CenterX", memo), ctx);
+                BindPlasmaAttrIfExt(el, "Transform3D.CenterY", NodeAttr(sid, childPc, "CenterY", memo), ctx);
+                BindPlasmaAttrIfExt(el, "Transform3D.CenterZ", NodeAttr(sid, childPc, "CenterZ", memo), ctx);
+            } else if ((childLocal == "LinearGradientBrush" || childLocal == "RadialGradientBrush") &&
                        (propName == "Fill" || propName == "Stroke" || propName == "Background")) {
-                BindGradientStopsIfExt(el, propName, childXml, ctx);
-            } else if (childXml.LocalName == "SolidColorBrush" && IsBrushPropertyName(effectiveProp)) {
-                string colAttr = childXml.GetAttr("Color");
+                BindGradientStopsIfExt(el, propName, sid, childPc, memo, ctx);
+            } else if (childLocal == "SolidColorBrush" && IsBrushPropertyName(effectiveProp)) {
+                string colAttr = NodeAttr(sid, childPc, "Color", memo);
                 if (colAttr != null && XamlStr.LooksLikeMarkupExtension(colAttr)) {
                     string cKind = XamlStr.ExtractExtType(colAttr);
                     if (cKind == "Binding" || cKind == "TemplateBinding") {
                         BindElementFromSpec(el, propName + ".Color", ParseBindingSpec(colAttr, ctx), ctx);
                     }
                 }
-            } else if (childXml.LocalName == "ImageBrush" && (propName == "Fill" || propName == "Background")) {
-                string srcAttr = childXml.GetAttr("ImageSource");
+            } else if (childLocal == "ImageBrush" && (propName == "Fill" || propName == "Background")) {
+                string srcAttr = NodeAttr(sid, childPc, "ImageSource", memo);
                 if (srcAttr != null && XamlStr.LooksLikeMarkupExtension(srcAttr)) {
                     string sKind = XamlStr.ExtractExtType(srcAttr);
                     if (sKind == "Binding" || sKind == "TemplateBinding") {
                         BindElementFromSpec(el, propName + ".ImageSource", ParseBindingSpec(srcAttr, ctx), ctx);
                     }
                 }
-                for (int si = 0; si < childXml.Children.Length; si += 1) {
-                    XamlXmlNode shProp = childXml.Children[si];
-                    if (XamlStr.EndsWith(shProp.LocalName, ".Shader") && shProp.Children.Length > 0 &&
-                        shProp.Children[0].LocalName == "PlasmaBrush") {
-                        XamlXmlNode sh = shProp.Children[0];
-                        string shName = sh.GetAttr("x:Name");
-                        if (shName == null || shName.Length == 0) { shName = sh.GetAttr("Name"); }
-                        if (shName != null && shName.Length > 0 && el._internalRootName.Length == 0) {
-                            el._internalRootName = shName.Trim();
-                            if (el.Name.Length == 0) { el.Name = shName.Trim(); }
+                int shProp = childPc + 1;
+                int childEnd = Baml_NodeSubtreeEnd(sid, childPc);
+                while (shProp < childEnd) {
+                    if (XamlStr.EndsWith(NodeLocalName(sid, shProp, memo), ".Shader") && Baml_NodeChildCount(sid, shProp) > 0) {
+                        int sh = shProp + 1;
+                        if (NodeLocalName(sid, sh, memo) == "PlasmaBrush") {
+                            string shName = NodeNameAttr(sid, sh, memo).Trim();
+                            if (shName.Length > 0 && el._internalRootName.Length == 0) {
+                                el._internalRootName = shName;
+                                if (el.Name.Length == 0) { el.Name = shName; }
+                            }
+                            BindPlasmaAttrIfExt(el, propName + ".PlasmaSeed", NodeAttr(sid, sh, "Seed", memo), ctx);
+                            BindPlasmaAttrIfExt(el, propName + ".PlasmaColor", NodeAttr(sid, sh, "Color", memo), ctx);
+                            BindPlasmaAttrIfExt(el, propName + ".PlasmaTime", NodeAttr(sid, sh, "Time", memo), ctx);
+                            BindPlasmaAttrIfExt(el, propName + ".PlasmaScaleX", NodeAttr(sid, sh, "ScaleX", memo), ctx);
+                            BindPlasmaAttrIfExt(el, propName + ".PlasmaScaleY", NodeAttr(sid, sh, "ScaleY", memo), ctx);
                         }
-                        BindPlasmaAttrIfExt(el, propName + ".PlasmaSeed", sh.GetAttr("Seed"), ctx);
-                        BindPlasmaAttrIfExt(el, propName + ".PlasmaColor", sh.GetAttr("Color"), ctx);
-                        BindPlasmaAttrIfExt(el, propName + ".PlasmaTime", sh.GetAttr("Time"), ctx);
-                        BindPlasmaAttrIfExt(el, propName + ".PlasmaScaleX", sh.GetAttr("ScaleX"), ctx);
-                        BindPlasmaAttrIfExt(el, propName + ".PlasmaScaleY", sh.GetAttr("ScaleY"), ctx);
                     }
+                    shProp = Baml_NodeSubtreeEnd(sid, shProp);
                 }
             }
             return;
         }
-        if (propNode.Text.Length > 0) {
-            ApplyPropertyValueOrExt(el, effectiveProp, propNode.Text.Trim(), ctx);
+        string rawPropTxt = NodeText(sid, propPc, memo).Trim();
+        if (rawPropTxt.Length > 0) {
+            ApplyPropertyValueOrExt(el, effectiveProp, rawPropTxt, ctx);
         }
     }
 
@@ -2868,24 +2770,30 @@ public static class XamlReader {
     }
 
     // ---- ResourceDictionaries & MergedDictionaries ----
-    private static ResourceDictionary BuildResourceDictionaryNode(XamlXmlNode root, XamlBuildContext ctx) {
+    private static ResourceDictionary BuildResourceDictionaryNode(
+        int sid, int rootPc, XamlBamlMemo memo, XamlBuildContext ctx) {
         var rd = new ResourceDictionary();
         ctx.PushScope(rd);
-        PopulateResourceDictionaryFromChildren(root, rd, ctx);
+        PopulateResourceDictionaryFromChildren(sid, rootPc, memo, rd, ctx);
         ctx.PopScope(rd);
         return rd;
     }
 
     private static void PopulateResourceDictionaryFromChildren(
-        XamlXmlNode containerNode, ResourceDictionary rd, XamlBuildContext ctx) {
-        if (containerNode == null || rd == null) { return; }
-        for (int i = 0; i < containerNode.Children.Length; i += 1) {
-            XamlXmlNode ch = containerNode.Children[i];
-            if (ch.LocalName == "ResourceDictionary.MergedDictionaries") {
-                for (int m = 0; m < ch.Children.Length; m += 1) {
-                    XamlXmlNode mNode = ch.Children[m];
-                    if (mNode.LocalName == "ResourceDictionary") {
-                        string srcAttr = mNode.GetAttr("Source");
+        int sid, int containerPc, XamlBamlMemo memo, ResourceDictionary rd, XamlBuildContext ctx) {
+        if (sid <= 0 || rd == null) { return; }
+        int ch = containerPc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, containerPc);
+        while (ch < endPc) {
+            int chKind = (Baml_NodeHeader(sid, ch) % 2048) - 200;
+            int nextCh = Baml_NodeSubtreeEnd(sid, ch);
+            string chLocal = chKind == -1 ? "ResourceDictionary" : NodeLocalName(sid, ch, memo);
+            if (chLocal == "ResourceDictionary.MergedDictionaries") {
+                int mPc = ch + 1;
+                while (mPc < nextCh) {
+                    int mKind = (Baml_NodeHeader(sid, mPc) % 2048) - 200;
+                    if (mKind == -1 || NodeLocalName(sid, mPc, memo) == "ResourceDictionary") {
+                        string srcAttr = NodeAttr(sid, mPc, "Source", memo);
                         if (srcAttr != null && srcAttr.Trim().Length > 0) {
                             string resolvedUri = XamlStr.ResolveUri(ctx.BaseUri, srcAttr);
                             ResourceDictionary cachedSub = ctx.Scopes.Length <= 2 ? TryGetCachedExtDict(resolvedUri) : null;
@@ -2901,13 +2809,14 @@ public static class XamlReader {
                                     text = Host_ReadTextAsset(resolvedUri);
                                 }
                                 if (text != null && text.Trim().Length > 0) {
-                                    XamlXmlNode subRoot = XamlDomParser.ParseDocument(text);
-                                    if (subRoot != null) {
+                                    int subSid = Baml_CompileTransient(text);
+                                    if (subSid > 0) {
                                         var subCtx = new XamlBuildContext(ctx.FallbackResources, resolvedUri);
                                         for (int s = 0; s < ctx.Scopes.Length; s += 1) {
                                             subCtx.PushScope(ctx.Scopes[s]);
                                         }
-                                        ResourceDictionary subDict = BuildResourceDictionaryNode(subRoot, subCtx);
+                                        ResourceDictionary subDict = BuildResourceDictionaryNode(subSid, 0, null, subCtx);
+                                        int _rel = Baml_ReleaseStream(subSid);
                                         if (ctx.Scopes.Length <= 2 && subDict != null) {
                                             StoreCachedExtDict(resolvedUri, subDict);
                                         }
@@ -2916,20 +2825,23 @@ public static class XamlReader {
                                 }
                             }
                         } else {
-                            ResourceDictionary inlineDict = BuildResourceDictionaryNode(mNode, ctx);
+                            ResourceDictionary inlineDict = BuildResourceDictionaryNode(sid, mPc, memo, ctx);
                             rd.Merge(inlineDict);
                         }
                     }
+                    mPc = Baml_NodeSubtreeEnd(sid, mPc);
                 }
+                ch = nextCh;
                 continue;
             }
-            if (ch.LocalName == "ResourceDictionary") {
-                ResourceDictionary subInline = BuildResourceDictionaryNode(ch, ctx);
+            if (chKind == -1 || chLocal == "ResourceDictionary") {
+                ResourceDictionary subInline = BuildResourceDictionaryNode(sid, ch, memo, ctx);
                 rd.Merge(subInline);
+                ch = nextCh;
                 continue;
             }
-            string key = NormalizeResourceKey(ch.GetKeyAttr());
-            DependencyObject val = BuildObjectNode(ch, ctx, null);
+            string key = NormalizeResourceKey(NodeKeyAttr(sid, ch, memo));
+            DependencyObject val = BuildObjectNode(sid, ch, memo, ctx, null);
             if (key.Length == 0) {
                 if (val is Style) {
                     key = (val as Style).TargetType;
@@ -2940,12 +2852,14 @@ public static class XamlReader {
             if (key.Length > 0 && val != null) {
                 rd.SetBox(key, val);
             }
+            ch = nextCh;
         }
     }
 
     // ---- Brushes & Transforms & Effects ----
-    private static SolidColorBrush BuildSolidColorBrushNode(XamlXmlNode node, XamlBuildContext ctx) {
-        string colAttr = node.GetAttr("Color");
+    private static SolidColorBrush BuildSolidColorBrushNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        string colAttr = NodeAttr(sid, pc, "Color", memo);
         string col = "#00000000";
         if (colAttr != null) {
             if (XamlStr.LooksLikeMarkupExtension(colAttr)) {
@@ -2957,13 +2871,12 @@ public static class XamlReader {
             } else {
                 col = colAttr.Trim();
             }
-        } else if (node.Text != null && node.Text.Trim().Length > 0) {
-            col = node.Text.Trim();
         } else {
-            col = "#FF000000";
+            string txt = NodeText(sid, pc, memo).Trim();
+            col = txt.Length > 0 ? txt : "#FF000000";
         }
         var br = new SolidColorBrush(col);
-        string opAttr = node.GetAttr("Opacity");
+        string opAttr = NodeAttr(sid, pc, "Opacity", memo);
         if (opAttr != null) {
             if (XamlStr.LooksLikeMarkupExtension(opAttr)) {
                 br.Opacity = DependencyObject.UnboxFloat(ResolveMarkupValue(opAttr, ctx, null), 1.0f);
@@ -2974,50 +2887,56 @@ public static class XamlReader {
         return br;
     }
 
-    private static void BindGradientStopsRecursive(UIElement el, string propPrefix, XamlXmlNode containerNode, int[] slotCounter, XamlBuildContext ctx) {
-        for (int i = 0; i < containerNode.Children.Length; i += 1) {
-            XamlXmlNode ch = containerNode.Children[i];
-            if (ch.LocalName == "GradientStop") {
+    private static void BindGradientStopsRecursive(
+        UIElement el, string propPrefix, int sid, int containerPc, XamlBamlMemo memo, int[] slotCounter, XamlBuildContext ctx) {
+        int ch = containerPc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, containerPc);
+        while (ch < endPc) {
+            string chLocal = NodeLocalName(sid, ch, memo);
+            if (chLocal == "GradientStop") {
                 int idx = slotCounter[0];
                 slotCounter[0] = idx + 1;
-                string cAttr = ch.GetAttr("Color");
+                string cAttr = NodeAttr(sid, ch, "Color", memo);
                 if (cAttr != null && XamlStr.LooksLikeMarkupExtension(cAttr)) {
                     string ck = XamlStr.ExtractExtType(cAttr);
                     if (ck == "Binding" || ck == "TemplateBinding") {
                         BindElementFromSpec(el, propPrefix + ".Stop" + idx + "Color", ParseBindingSpec(cAttr, ctx), ctx);
                     }
                 }
-                string oAttr = ch.GetAttr("Offset");
+                string oAttr = NodeAttr(sid, ch, "Offset", memo);
                 if (oAttr != null && XamlStr.LooksLikeMarkupExtension(oAttr)) {
                     string ok = XamlStr.ExtractExtType(oAttr);
                     if (ok == "Binding" || ok == "TemplateBinding") {
                         BindElementFromSpec(el, propPrefix + ".Stop" + idx + "Offset", ParseBindingSpec(oAttr, ctx), ctx);
                     }
                 }
-            } else if (ch.LocalName == "GradientStopCollection" || XamlStr.EndsWith(ch.LocalName, ".GradientStops")) {
-                BindGradientStopsRecursive(el, propPrefix, ch, slotCounter, ctx);
+            } else if (chLocal == "GradientStopCollection" || XamlStr.EndsWith(chLocal, ".GradientStops")) {
+                BindGradientStopsRecursive(el, propPrefix, sid, ch, memo, slotCounter, ctx);
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
     }
 
-    private static void BindGradientStopsIfExt(UIElement el, string propPrefix, XamlXmlNode brushNode, XamlBuildContext ctx) {
-        if (el == null || brushNode == null) { return; }
+    private static void BindGradientStopsIfExt(
+        UIElement el, string propPrefix, int sid, int brushPc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        if (el == null || sid <= 0) { return; }
         var counter = new int[1];
         counter[0] = 0;
-        BindGradientStopsRecursive(el, propPrefix, brushNode, counter, ctx);
-        for (int i = 0; i < brushNode.Children.Length; i += 1) {
-            XamlXmlNode ch = brushNode.Children[i];
-            if (XamlStr.EndsWith(ch.LocalName, ".RelativeTransform") && ch.Children.Length > 0) {
-                XamlXmlNode tr = ch.Children[0];
-                if (tr.LocalName == "TranslateTransform") {
-                    string xa = tr.GetAttr("X");
+        BindGradientStopsRecursive(el, propPrefix, sid, brushPc, memo, counter, ctx);
+        int ch = brushPc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, brushPc);
+        while (ch < endPc) {
+            if (XamlStr.EndsWith(NodeLocalName(sid, ch, memo), ".RelativeTransform") && Baml_NodeChildCount(sid, ch) > 0) {
+                int tr = ch + 1;
+                if (NodeLocalName(sid, tr, memo) == "TranslateTransform") {
+                    string xa = NodeAttr(sid, tr, "X", memo);
                     if (xa != null && XamlStr.LooksLikeMarkupExtension(xa)) {
                         string xk = XamlStr.ExtractExtType(xa);
                         if (xk == "Binding" || xk == "TemplateBinding") {
                             BindElementFromSpec(el, propPrefix + ".RelativeTransform.X", ParseBindingSpec(xa, ctx), ctx);
                         }
                     }
-                    string ya = tr.GetAttr("Y");
+                    string ya = NodeAttr(sid, tr, "Y", memo);
                     if (ya != null && XamlStr.LooksLikeMarkupExtension(ya)) {
                         string yk = XamlStr.ExtractExtType(ya);
                         if (yk == "Binding" || yk == "TemplateBinding") {
@@ -3026,15 +2945,19 @@ public static class XamlReader {
                     }
                 }
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
     }
 
-    private static void ParseGradientStopsInto(GradientBrush gb, XamlXmlNode node, XamlBuildContext ctx) {
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (ch.LocalName == "GradientStop") {
-                string cAttr = ch.GetAttr("Color");
-                string oAttr = ch.GetAttr("Offset");
+    private static void ParseGradientStopsInto(
+        GradientBrush gb, int sid, int nodePc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        int ch = nodePc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, nodePc);
+        while (ch < endPc) {
+            string chLocal = NodeLocalName(sid, ch, memo);
+            if (chLocal == "GradientStop") {
+                string cAttr = NodeAttr(sid, ch, "Color", memo);
+                string oAttr = NodeAttr(sid, ch, "Offset", memo);
                 string col = "#FF000000";
                 if (cAttr != null) {
                     if (XamlStr.LooksLikeMarkupExtension(cAttr)) {
@@ -3058,73 +2981,79 @@ public static class XamlReader {
                     }
                 }
                 gb.AddStop(col, off);
-            } else if (ch.LocalName == "GradientStopCollection" || XamlStr.EndsWith(ch.LocalName, ".GradientStops")) {
-                ParseGradientStopsInto(gb, ch, ctx);
+            } else if (chLocal == "GradientStopCollection" || XamlStr.EndsWith(chLocal, ".GradientStops")) {
+                ParseGradientStopsInto(gb, sid, ch, memo, ctx);
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
     }
 
-    private static void ApplyCommonGradientAttrs(GradientBrush gb, XamlXmlNode node) {
-        string op = node.GetAttr("Opacity");
+    private static void ApplyCommonGradientAttrs(GradientBrush gb, int sid, int pc, XamlBamlMemo memo) {
+        string op = NodeAttr(sid, pc, "Opacity", memo);
         if (op != null) { gb.Opacity = ParseUtil.ParseFloat(op, 1.0f); }
-        string sm = node.GetAttr("SpreadMethod");
+        string sm = NodeAttr(sid, pc, "SpreadMethod", memo);
         if (sm != null) {
             string sml = sm.Trim().ToLower();
             gb.SpreadMethod = sml == "reflect" ? 1 : (sml == "repeat" ? 2 : 0);
         }
-        string mm = node.GetAttr("MappingMode");
+        string mm = NodeAttr(sid, pc, "MappingMode", memo);
         if (mm != null) {
             gb.MappingMode = mm.Trim().ToLower() == "absolute" ? 1 : 0;
         }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (XamlStr.EndsWith(ch.LocalName, ".RelativeTransform") && ch.Children.Length > 0) {
-                XamlXmlNode tr = ch.Children[0];
-                if (tr.LocalName == "TranslateTransform") {
-                    string xa = tr.GetAttr("X");
+        int ch = pc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        while (ch < endPc) {
+            if (XamlStr.EndsWith(NodeLocalName(sid, ch, memo), ".RelativeTransform") && Baml_NodeChildCount(sid, ch) > 0) {
+                int tr = ch + 1;
+                if (NodeLocalName(sid, tr, memo) == "TranslateTransform") {
+                    string xa = NodeAttr(sid, tr, "X", memo);
                     if (xa != null && !XamlStr.LooksLikeMarkupExtension(xa)) {
                         gb.RelativeTranslateX = ParseUtil.ParseFloat(xa, 0.0f);
                     }
-                    string ya = tr.GetAttr("Y");
+                    string ya = NodeAttr(sid, tr, "Y", memo);
                     if (ya != null && !XamlStr.LooksLikeMarkupExtension(ya)) {
                         gb.RelativeTranslateY = ParseUtil.ParseFloat(ya, 0.0f);
                     }
                 }
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
     }
 
-    private static LinearGradientBrush BuildLinearGradientBrushNode(XamlXmlNode node, XamlBuildContext ctx) {
+    private static LinearGradientBrush BuildLinearGradientBrushNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
         Point sp = new Point(0.0f, 0.0f);
         Point ep = new Point(1.0f, 1.0f);
-        string spAttr = node.GetAttr("StartPoint");
+        string spAttr = NodeAttr(sid, pc, "StartPoint", memo);
         if (spAttr != null) { sp = Point.Parse(spAttr); }
-        string epAttr = node.GetAttr("EndPoint");
+        string epAttr = NodeAttr(sid, pc, "EndPoint", memo);
         if (epAttr != null) { ep = Point.Parse(epAttr); }
         var lgb = new LinearGradientBrush(sp, ep);
-        ApplyCommonGradientAttrs(lgb, node);
-        ParseGradientStopsInto(lgb, node, ctx);
+        ApplyCommonGradientAttrs(lgb, sid, pc, memo);
+        ParseGradientStopsInto(lgb, sid, pc, memo, ctx);
         return lgb;
     }
 
-    private static RadialGradientBrush BuildRadialGradientBrushNode(XamlXmlNode node, XamlBuildContext ctx) {
+    private static RadialGradientBrush BuildRadialGradientBrushNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
         Point ctr = new Point(0.5f, 0.5f);
         Point org = new Point(0.5f, 0.5f);
-        string ctrAttr = node.GetAttr("Center");
+        string ctrAttr = NodeAttr(sid, pc, "Center", memo);
         if (ctrAttr != null) { ctr = Point.Parse(ctrAttr); }
-        string orgAttr = node.GetAttr("GradientOrigin");
+        string orgAttr = NodeAttr(sid, pc, "GradientOrigin", memo);
         if (orgAttr != null) { org = Point.Parse(orgAttr); } else { org = ctr; }
-        float rx = ParseUtil.ParseFloat(node.GetAttr("RadiusX"), 0.5f);
-        float ry = ParseUtil.ParseFloat(node.GetAttr("RadiusY"), 0.5f);
+        float rx = ParseUtil.ParseFloat(NodeAttr(sid, pc, "RadiusX", memo), 0.5f);
+        float ry = ParseUtil.ParseFloat(NodeAttr(sid, pc, "RadiusY", memo), 0.5f);
         var rgb = new RadialGradientBrush(ctr.X, ctr.Y, org.X, org.Y, rx, ry);
-        ApplyCommonGradientAttrs(rgb, node);
-        ParseGradientStopsInto(rgb, node, ctx);
+        ApplyCommonGradientAttrs(rgb, sid, pc, memo);
+        ParseGradientStopsInto(rgb, sid, pc, memo, ctx);
         return rgb;
     }
 
-    private static VisualBrush BuildVisualBrushNode(XamlXmlNode node, XamlBuildContext ctx, UIElement contextHost) {
+    private static VisualBrush BuildVisualBrushNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx, UIElement contextHost) {
         var vb = new VisualBrush();
-        string st = node.GetAttr("Stretch");
+        string st = NodeAttr(sid, pc, "Stretch", memo);
         if (st != null) {
             string sl = st.Trim();
             if (sl == "None") { vb.Stretch = Stretch.None; }
@@ -3132,21 +3061,21 @@ public static class XamlReader {
             else if (sl == "UniformToFill") { vb.Stretch = Stretch.UniformToFill; }
             else { vb.Stretch = Stretch.Uniform; }
         }
-        string tm = node.GetAttr("TileMode");
+        string tm = NodeAttr(sid, pc, "TileMode", memo);
         if (tm != null && tm.Trim().Length > 0) { vb.TileMode = tm.Trim(); }
-        string vbx = node.GetAttr("Viewbox");
+        string vbx = NodeAttr(sid, pc, "Viewbox", memo);
         if (vbx != null) { vb.Viewbox = vbx; }
-        string vp = node.GetAttr("Viewport");
+        string vp = NodeAttr(sid, pc, "Viewport", memo);
         if (vp != null) { vb.Viewport = vp; }
-        string vpu = node.GetAttr("ViewportUnits");
+        string vpu = NodeAttr(sid, pc, "ViewportUnits", memo);
         if (vpu != null) { vb.ViewportUnits = vpu; }
-        string ax = node.GetAttr("AlignmentX");
+        string ax = NodeAttr(sid, pc, "AlignmentX", memo);
         if (ax != null) { vb.AlignmentX = ax; }
-        string ay = node.GetAttr("AlignmentY");
+        string ay = NodeAttr(sid, pc, "AlignmentY", memo);
         if (ay != null) { vb.AlignmentY = ay; }
-        string op = node.GetAttr("Opacity");
+        string op = NodeAttr(sid, pc, "Opacity", memo);
         if (op != null) { vb.Opacity = ParseUtil.ParseFloat(op, 1.0f); }
-        string visAttr = node.GetAttr("Visual");
+        string visAttr = NodeAttr(sid, pc, "Visual", memo);
         if (visAttr != null && XamlStr.LooksLikeMarkupExtension(visAttr)) {
             string vKind = XamlStr.ExtractExtType(visAttr);
             if (vKind == "Binding") {
@@ -3160,42 +3089,46 @@ public static class XamlReader {
                 if (resolved is UIElement) { vb.Visual = resolved as UIElement; }
             }
         }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (XamlStr.EndsWith(ch.LocalName, ".Visual") && ch.Children.Length > 0) {
-                UIElement childVis = BuildObjectNode(ch.Children[0], ctx, contextHost) as UIElement;
+        int ch = pc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        while (ch < endPc) {
+            if (XamlStr.EndsWith(NodeLocalName(sid, ch, memo), ".Visual") && Baml_NodeChildCount(sid, ch) > 0) {
+                UIElement childVis = BuildObjectNode(sid, ch + 1, memo, ctx, contextHost) as UIElement;
                 if (childVis != null) { vb.Visual = childVis; }
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
         return vb;
     }
 
-    private static Brush BuildImageBrushNode(XamlXmlNode node, XamlBuildContext ctx) {
-        string src = node.GetAttr("ImageSource");
+    private static Brush BuildImageBrushNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        string src = NodeAttr(sid, pc, "ImageSource", memo);
         if (src == null) { src = ""; }
         string resolvedSrc = (src.Length > 0 && !XamlStr.LooksLikeMarkupExtension(src) && ctx != null && ctx.BaseUri.Length > 0)
             ? XamlStr.ResolveUri(ctx.BaseUri, src)
             : src;
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (XamlStr.EndsWith(ch.LocalName, ".Shader") && ch.Children.Length > 0) {
-                XamlXmlNode sh = ch.Children[0];
-                string shaderKind = sh.LocalName;
+        int ch = pc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        while (ch < endPc) {
+            if (XamlStr.EndsWith(NodeLocalName(sid, ch, memo), ".Shader") && Baml_NodeChildCount(sid, ch) > 0) {
+                int sh = ch + 1;
+                string shaderKind = NodeLocalName(sid, sh, memo);
                 if (shaderKind == "PlasmaBrush") {
-                    float sx = ParseUtil.ParseFloat(sh.GetAttr("ScaleX"), 64.0f);
-                    float sy = ParseUtil.ParseFloat(sh.GetAttr("ScaleY"), 64.0f);
-                    float tm = ParseUtil.ParseFloat(sh.GetAttr("Time"), 0.0f);
-                    string seedAttr = sh.GetAttr("Seed");
+                    float sx = ParseUtil.ParseFloat(NodeAttr(sid, sh, "ScaleX", memo), 64.0f);
+                    float sy = ParseUtil.ParseFloat(NodeAttr(sid, sh, "ScaleY", memo), 64.0f);
+                    float tm = ParseUtil.ParseFloat(NodeAttr(sid, sh, "Time", memo), 0.0f);
+                    string seedAttr = NodeAttr(sid, sh, "Seed", memo);
                     float seed = (seedAttr != null && !XamlStr.LooksLikeMarkupExtension(seedAttr))
                         ? ParseUtil.ParseFloat(seedAttr, 100.0f) : 100.0f;
-                    string colAttr = sh.GetAttr("Color");
+                    string colAttr = NodeAttr(sid, sh, "Color", memo);
                     string col = "#FF01BCFF";
                     if (colAttr != null && colAttr.Length > 0 && !XamlStr.LooksLikeMarkupExtension(colAttr)) {
                         col = ParseUtil.FormatArgbHex(ParseUtil.ParseColor(colAttr));
                     }
                     float vw = 240.0f;
                     float vh = 160.0f;
-                    string vpAttr = node.GetAttr("Viewport");
+                    string vpAttr = NodeAttr(sid, pc, "Viewport", memo);
                     if (vpAttr != null && vpAttr.Trim().Length > 0) {
                         string[] parts = vpAttr.Trim().Replace(",", " ").Split(" ");
                         var nums = new float[0];
@@ -3209,7 +3142,7 @@ public static class XamlReader {
                         }
                     }
                     var pib = new ImageBrush("shader://plasma");
-                    string pst = node.GetAttr("Stretch");
+                    string pst = NodeAttr(sid, pc, "Stretch", memo);
                     if (pst != null) {
                         string sl = pst.Trim();
                         if (sl == "None") { pib.Stretch = Stretch.None; }
@@ -3217,22 +3150,22 @@ public static class XamlReader {
                         else if (sl == "UniformToFill") { pib.Stretch = Stretch.UniformToFill; }
                         else { pib.Stretch = Stretch.Uniform; }
                     }
-                    string ptm = node.GetAttr("TileMode");
+                    string ptm = NodeAttr(sid, pc, "TileMode", memo);
                     if (ptm != null && ptm.Trim().Length > 0) { pib.TileMode = ptm.Trim(); }
-                    string pvb = node.GetAttr("Viewbox");
+                    string pvb = NodeAttr(sid, pc, "Viewbox", memo);
                     if (pvb != null) { pib.Viewbox = pvb; }
                     if (vpAttr != null) { pib.Viewport = vpAttr; }
-                    string pvpu = node.GetAttr("ViewportUnits");
+                    string pvpu = NodeAttr(sid, pc, "ViewportUnits", memo);
                     if (pvpu != null) { pib.ViewportUnits = pvpu; }
-                    string pop = node.GetAttr("Opacity");
+                    string pop = NodeAttr(sid, pc, "Opacity", memo);
                     if (pop != null) { pib.Opacity = ParseUtil.ParseFloat(pop, 1.0f); }
                     pib.EnablePlasmaShader(sx, sy, tm, seed, col, vw, vh);
                     return pib;
                 }
                 if (shaderKind == "ConicGradientBrush") {
                     var cg = new ConicGradientBrush();
-                    ApplyCommonGradientAttrs(cg, node);
-                    ParseGradientStopsInto(cg, sh, ctx);
+                    ApplyCommonGradientAttrs(cg, sid, pc, memo);
+                    ParseGradientStopsInto(cg, sid, sh, memo, ctx);
                     if (cg.StopCount() == 0) {
                         cg.AddStop("#FFFF0000", 0.0f);
                         cg.AddStop("#FFFFFF00", 0.25f);
@@ -3248,13 +3181,13 @@ public static class XamlReader {
                         fb.AddStop("#FF64748B", 0.0f);
                         fb.AddStop("#FF94A3B8", 0.5f);
                         fb.AddStop("#FFCBD5E1", 1.0f);
-                        string sopFb = node.GetAttr("Opacity");
+                        string sopFb = NodeAttr(sid, pc, "Opacity", memo);
                         if (sopFb != null) { fb.Opacity = ParseUtil.ParseFloat(sopFb, 1.0f); }
                         return fb;
                     }
-                    float satFactor = ParseUtil.ParseFloat(sh.GetAttr("Saturation"), 1.0f);
+                    float satFactor = ParseUtil.ParseFloat(NodeAttr(sid, sh, "Saturation", memo), 1.0f);
                     var sib = new ImageBrush("shader://saturation?sat=" + satFactor + "&src=" + resolvedSrc);
-                    string sst = node.GetAttr("Stretch");
+                    string sst = NodeAttr(sid, pc, "Stretch", memo);
                     if (sst != null) {
                         string sl = sst.Trim();
                         if (sl == "None") { sib.Stretch = Stretch.None; }
@@ -3262,22 +3195,23 @@ public static class XamlReader {
                         else if (sl == "UniformToFill") { sib.Stretch = Stretch.UniformToFill; }
                         else { sib.Stretch = Stretch.Uniform; }
                     }
-                    string stm = node.GetAttr("TileMode");
+                    string stm = NodeAttr(sid, pc, "TileMode", memo);
                     if (stm != null && stm.Trim().Length > 0) { sib.TileMode = stm.Trim(); }
-                    string svb = node.GetAttr("Viewbox");
+                    string svb = NodeAttr(sid, pc, "Viewbox", memo);
                     if (svb != null) { sib.Viewbox = svb; }
-                    string svp = node.GetAttr("Viewport");
+                    string svp = NodeAttr(sid, pc, "Viewport", memo);
                     if (svp != null) { sib.Viewport = svp; }
-                    string svpu = node.GetAttr("ViewportUnits");
+                    string svpu = NodeAttr(sid, pc, "ViewportUnits", memo);
                     if (svpu != null) { sib.ViewportUnits = svpu; }
-                    string sop = node.GetAttr("Opacity");
+                    string sop = NodeAttr(sid, pc, "Opacity", memo);
                     if (sop != null) { sib.Opacity = ParseUtil.ParseFloat(sop, 1.0f); }
                     return sib;
                 }
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
         var ib = new ImageBrush(resolvedSrc);
-        string st = node.GetAttr("Stretch");
+        string st = NodeAttr(sid, pc, "Stretch", memo);
         if (st != null) {
             string sl = st.Trim();
             if (sl == "None") { ib.Stretch = Stretch.None; }
@@ -3285,124 +3219,135 @@ public static class XamlReader {
             else if (sl == "UniformToFill") { ib.Stretch = Stretch.UniformToFill; }
             else { ib.Stretch = Stretch.Uniform; }
         }
-        string tmMode = node.GetAttr("TileMode");
+        string tmMode = NodeAttr(sid, pc, "TileMode", memo);
         if (tmMode != null && tmMode.Trim().Length > 0) { ib.TileMode = tmMode.Trim(); }
-        string vb = node.GetAttr("Viewbox");
+        string vb = NodeAttr(sid, pc, "Viewbox", memo);
         if (vb != null) { ib.Viewbox = vb; }
-        string vp2 = node.GetAttr("Viewport");
+        string vp2 = NodeAttr(sid, pc, "Viewport", memo);
         if (vp2 != null) { ib.Viewport = vp2; }
-        string vpu2 = node.GetAttr("ViewportUnits");
+        string vpu2 = NodeAttr(sid, pc, "ViewportUnits", memo);
         if (vpu2 != null) { ib.ViewportUnits = vpu2; }
-        string op = node.GetAttr("Opacity");
+        string op = NodeAttr(sid, pc, "Opacity", memo);
         if (op != null) { ib.Opacity = ParseUtil.ParseFloat(op, 1.0f); }
         return ib;
     }
 
-    private static void AttachTransformExtraAttrs(Transform tr, XamlXmlNode node, XamlBuildContext ctx) {
-        if (tr == null || node == null) { return; }
-        for (int i = 0; i < node.Attrs.Length; i += 1) {
-            XamlXmlAttr a = node.Attrs[i];
-            if (a.Name.Contains(".")) {
-                DependencyObject valBox = XamlStr.LooksLikeMarkupExtension(a.Value)
-                    ? ResolveMarkupValue(a.Value, ctx, null)
-                    : CoerceLiteralForProperty(a.Name, a.Value);
-                tr.SetAttachedValue(a.Name, valBox);
-                string stripped = XamlStr.StripPrefix(a.Name);
-                if (stripped != a.Name) { tr.SetAttachedValue(stripped, valBox); }
+    private static void AttachTransformExtraAttrs(
+        Transform tr, int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        if (tr == null) { return; }
+        int firstAttr = Baml_NodeFirstAttr(sid, pc);
+        int attrCnt = Baml_NodeAttrCount(sid, pc);
+        for (int i = 0; i < attrCnt; i += 1) {
+            int aIdx = firstAttr + i;
+            string aName = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 0), memo);
+            if (aName.Contains(".")) {
+                string aVal = StreamStr(sid, Baml_AttrStrId(sid, aIdx, 1), memo);
+                DependencyObject valBox = XamlStr.LooksLikeMarkupExtension(aVal)
+                    ? ResolveMarkupValue(aVal, ctx, null)
+                    : CoerceLiteralForProperty(aName, aVal);
+                tr.SetAttachedValue(aName, valBox);
+                string stripped = XamlStr.StripPrefix(aName);
+                if (stripped != aName) { tr.SetAttachedValue(stripped, valBox); }
             }
         }
     }
 
-    private static Transform BuildTransformNode(XamlXmlNode node, XamlBuildContext ctx) {
-        string tag = node.LocalName;
+    private static Transform BuildTransformNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        string tag = NodeLocalName(sid, pc, memo);
         Transform res = null;
         if (tag == "TranslateTransform") {
             res = new TranslateTransform(
-                ParseUtil.ParseFloat(node.GetAttr("X"), 0.0f),
-                ParseUtil.ParseFloat(node.GetAttr("Y"), 0.0f));
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "X", memo), 0.0f),
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "Y", memo), 0.0f));
         } else if (tag == "ScaleTransform") {
             res = new ScaleTransform(
-                ParseUtil.ParseFloat(node.GetAttr("ScaleX"), 1.0f),
-                ParseUtil.ParseFloat(node.GetAttr("ScaleY"), 1.0f),
-                ParseUtil.ParseFloat(node.GetAttr("CenterX"), 0.0f),
-                ParseUtil.ParseFloat(node.GetAttr("CenterY"), 0.0f));
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "ScaleX", memo), 1.0f),
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "ScaleY", memo), 1.0f),
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "CenterX", memo), 0.0f),
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "CenterY", memo), 0.0f));
         } else if (tag == "RotateTransform") {
             res = new RotateTransform(
-                ParseUtil.ParseFloat(node.GetAttr("Angle"), 0.0f),
-                ParseUtil.ParseFloat(node.GetAttr("CenterX"), 0.0f),
-                ParseUtil.ParseFloat(node.GetAttr("CenterY"), 0.0f));
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "Angle", memo), 0.0f),
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "CenterX", memo), 0.0f),
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "CenterY", memo), 0.0f));
         } else if (tag == "SkewTransform") {
             res = new SkewTransform(
-                ParseUtil.ParseFloat(node.GetAttr("AngleX"), 0.0f),
-                ParseUtil.ParseFloat(node.GetAttr("AngleY"), 0.0f),
-                ParseUtil.ParseFloat(node.GetAttr("CenterX"), 0.0f),
-                ParseUtil.ParseFloat(node.GetAttr("CenterY"), 0.0f));
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "AngleX", memo), 0.0f),
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "AngleY", memo), 0.0f),
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "CenterX", memo), 0.0f),
+                ParseUtil.ParseFloat(NodeAttr(sid, pc, "CenterY", memo), 0.0f));
         } else {
             var tg = new TransformGroup();
-            for (int i = 0; i < node.Children.Length; i += 1) {
-                Transform sub = BuildTransformNode(node.Children[i], ctx);
+            int ch = pc + 1;
+            int endPc = Baml_NodeSubtreeEnd(sid, pc);
+            while (ch < endPc) {
+                Transform sub = BuildTransformNode(sid, ch, memo, ctx);
                 if (sub != null) { tg.Add(sub); }
+                ch = Baml_NodeSubtreeEnd(sid, ch);
             }
             res = tg;
         }
-        AttachTransformExtraAttrs(res, node, ctx);
+        AttachTransformExtraAttrs(res, sid, pc, memo, ctx);
         return res;
     }
 
-    private static CompositeTransform3D BuildCompositeTransform3DNode(XamlXmlNode node) {
+    private static CompositeTransform3D BuildCompositeTransform3DNode(int sid, int pc, XamlBamlMemo memo) {
         var t3 = new CompositeTransform3D();
-        string rx = node.GetAttr("RotationX");
+        if (Baml_NodeAttrCount(sid, pc) == 0) { return t3; }
+        string rx = NodeAttr(sid, pc, "RotationX", memo);
         if (rx != null && !XamlStr.LooksLikeMarkupExtension(rx)) { t3.RotationX = ParseUtil.ParseFloat(rx, 0.0f); }
-        string ry = node.GetAttr("RotationY");
+        string ry = NodeAttr(sid, pc, "RotationY", memo);
         if (ry != null && !XamlStr.LooksLikeMarkupExtension(ry)) { t3.RotationY = ParseUtil.ParseFloat(ry, 0.0f); }
-        string rz = node.GetAttr("RotationZ");
+        string rz = NodeAttr(sid, pc, "RotationZ", memo);
         if (rz != null && !XamlStr.LooksLikeMarkupExtension(rz)) { t3.RotationZ = ParseUtil.ParseFloat(rz, 0.0f); }
-        string tx = node.GetAttr("TranslateX");
+        string tx = NodeAttr(sid, pc, "TranslateX", memo);
         if (tx != null && !XamlStr.LooksLikeMarkupExtension(tx)) { t3.TranslateX = ParseUtil.ParseFloat(tx, 0.0f); }
-        string ty = node.GetAttr("TranslateY");
+        string ty = NodeAttr(sid, pc, "TranslateY", memo);
         if (ty != null && !XamlStr.LooksLikeMarkupExtension(ty)) { t3.TranslateY = ParseUtil.ParseFloat(ty, 0.0f); }
-        string tz = node.GetAttr("TranslateZ");
+        string tz = NodeAttr(sid, pc, "TranslateZ", memo);
         if (tz != null && !XamlStr.LooksLikeMarkupExtension(tz)) { t3.TranslateZ = ParseUtil.ParseFloat(tz, 0.0f); }
-        string sx = node.GetAttr("ScaleX");
+        string sx = NodeAttr(sid, pc, "ScaleX", memo);
         if (sx != null && !XamlStr.LooksLikeMarkupExtension(sx)) { t3.ScaleX = ParseUtil.ParseFloat(sx, 1.0f); }
-        string sy = node.GetAttr("ScaleY");
+        string sy = NodeAttr(sid, pc, "ScaleY", memo);
         if (sy != null && !XamlStr.LooksLikeMarkupExtension(sy)) { t3.ScaleY = ParseUtil.ParseFloat(sy, 1.0f); }
-        string sz = node.GetAttr("ScaleZ");
+        string sz = NodeAttr(sid, pc, "ScaleZ", memo);
         if (sz != null && !XamlStr.LooksLikeMarkupExtension(sz)) { t3.ScaleZ = ParseUtil.ParseFloat(sz, 1.0f); }
-        string cx = node.GetAttr("CenterX");
+        string cx = NodeAttr(sid, pc, "CenterX", memo);
         if (cx != null && !XamlStr.LooksLikeMarkupExtension(cx)) { t3.CenterX = ParseUtil.ParseFloat(cx, 0.0f); }
-        string cy = node.GetAttr("CenterY");
+        string cy = NodeAttr(sid, pc, "CenterY", memo);
         if (cy != null && !XamlStr.LooksLikeMarkupExtension(cy)) { t3.CenterY = ParseUtil.ParseFloat(cy, 0.0f); }
-        string cz = node.GetAttr("CenterZ");
+        string cz = NodeAttr(sid, pc, "CenterZ", memo);
         if (cz != null && !XamlStr.LooksLikeMarkupExtension(cz)) { t3.CenterZ = ParseUtil.ParseFloat(cz, 0.0f); }
         return t3;
     }
 
-    private static PlaneProjection BuildPlaneProjectionNode(XamlXmlNode node) {
+    private static PlaneProjection BuildPlaneProjectionNode(int sid, int pc, XamlBamlMemo memo) {
         var pp = new PlaneProjection();
-        string rx = node.GetAttr("RotationX");
+        if (Baml_NodeAttrCount(sid, pc) == 0) { return pp; }
+        string rx = NodeAttr(sid, pc, "RotationX", memo);
         if (rx != null && !XamlStr.LooksLikeMarkupExtension(rx)) { pp.RotationX = ParseUtil.ParseFloat(rx, 0.0f); }
-        string ry = node.GetAttr("RotationY");
+        string ry = NodeAttr(sid, pc, "RotationY", memo);
         if (ry != null && !XamlStr.LooksLikeMarkupExtension(ry)) { pp.RotationY = ParseUtil.ParseFloat(ry, 0.0f); }
-        string rz = node.GetAttr("RotationZ");
+        string rz = NodeAttr(sid, pc, "RotationZ", memo);
         if (rz != null && !XamlStr.LooksLikeMarkupExtension(rz)) { pp.RotationZ = ParseUtil.ParseFloat(rz, 0.0f); }
-        string lx = node.GetAttr("LocalOffsetX");
+        string lx = NodeAttr(sid, pc, "LocalOffsetX", memo);
         if (lx != null && !XamlStr.LooksLikeMarkupExtension(lx)) { pp.LocalOffsetX = ParseUtil.ParseFloat(lx, 0.0f); }
-        string ly = node.GetAttr("LocalOffsetY");
+        string ly = NodeAttr(sid, pc, "LocalOffsetY", memo);
         if (ly != null && !XamlStr.LooksLikeMarkupExtension(ly)) { pp.LocalOffsetY = ParseUtil.ParseFloat(ly, 0.0f); }
-        string lz = node.GetAttr("LocalOffsetZ");
+        string lz = NodeAttr(sid, pc, "LocalOffsetZ", memo);
         if (lz != null && !XamlStr.LooksLikeMarkupExtension(lz)) { pp.LocalOffsetZ = ParseUtil.ParseFloat(lz, 0.0f); }
-        string gx = node.GetAttr("GlobalOffsetX");
+        string gx = NodeAttr(sid, pc, "GlobalOffsetX", memo);
         if (gx != null && !XamlStr.LooksLikeMarkupExtension(gx)) { pp.GlobalOffsetX = ParseUtil.ParseFloat(gx, 0.0f); }
-        string gy = node.GetAttr("GlobalOffsetY");
+        string gy = NodeAttr(sid, pc, "GlobalOffsetY", memo);
         if (gy != null && !XamlStr.LooksLikeMarkupExtension(gy)) { pp.GlobalOffsetY = ParseUtil.ParseFloat(gy, 0.0f); }
-        string gz = node.GetAttr("GlobalOffsetZ");
+        string gz = NodeAttr(sid, pc, "GlobalOffsetZ", memo);
         if (gz != null && !XamlStr.LooksLikeMarkupExtension(gz)) { pp.GlobalOffsetZ = ParseUtil.ParseFloat(gz, 0.0f); }
-        string cx = node.GetAttr("CenterOfRotationX");
+        string cx = NodeAttr(sid, pc, "CenterOfRotationX", memo);
         if (cx != null && !XamlStr.LooksLikeMarkupExtension(cx)) { pp.CenterOfRotationX = ParseUtil.ParseFloat(cx, 0.5f); }
-        string cy = node.GetAttr("CenterOfRotationY");
+        string cy = NodeAttr(sid, pc, "CenterOfRotationY", memo);
         if (cy != null && !XamlStr.LooksLikeMarkupExtension(cy)) { pp.CenterOfRotationY = ParseUtil.ParseFloat(cy, 0.5f); }
-        string cz = node.GetAttr("CenterOfRotationZ");
+        string cz = NodeAttr(sid, pc, "CenterOfRotationZ", memo);
         if (cz != null && !XamlStr.LooksLikeMarkupExtension(cz)) { pp.CenterOfRotationZ = ParseUtil.ParseFloat(cz, 0.0f); }
         return pp;
     }
@@ -3448,56 +3393,57 @@ public static class XamlReader {
         }
     }
 
-    private static Effect BuildEffectNode(XamlXmlNode node, XamlBuildContext ctx, UIElement contextHost) {
-        string tag = node.LocalName;
+    private static Effect BuildEffectNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx, UIElement contextHost) {
+        string tag = NodeLocalName(sid, pc, memo);
         if (tag == "BlurEffect") {
             var b = new BlurEffect();
-            ApplyOrBindEffectFloat(b, "Radius", node.GetAttr("Radius"), 8.0f, ctx, contextHost);
+            ApplyOrBindEffectFloat(b, "Radius", NodeAttr(sid, pc, "Radius", memo), 8.0f, ctx, contextHost);
             return b;
         }
         if (tag == "BackdropBlurEffect") {
             var bb = new BackdropBlurEffect(16.0f);
-            ApplyOrBindEffectFloat(bb, "Radius", node.GetAttr("Radius"), 16.0f, ctx, contextHost);
+            ApplyOrBindEffectFloat(bb, "Radius", NodeAttr(sid, pc, "Radius", memo), 16.0f, ctx, contextHost);
             return bb;
         }
         if (tag == "DropShadowEffect") {
             var ds = new DropShadowEffect(5.0f, 5.0f, 315.0f, "#FF000000", 1.0f);
-            ApplyOrBindEffectFloat(ds, "BlurRadius", node.GetAttr("BlurRadius"), 5.0f, ctx, contextHost);
-            ApplyOrBindEffectFloat(ds, "ShadowDepth", node.GetAttr("ShadowDepth"), 5.0f, ctx, contextHost);
-            ApplyOrBindEffectFloat(ds, "Direction", node.GetAttr("Direction"), 315.0f, ctx, contextHost);
-            ApplyOrBindEffectFloat(ds, "Opacity", node.GetAttr("Opacity"), 1.0f, ctx, contextHost);
-            ApplyOrBindEffectColor(ds, node.GetAttr("Color"), "#FF000000", ctx, contextHost);
+            ApplyOrBindEffectFloat(ds, "BlurRadius", NodeAttr(sid, pc, "BlurRadius", memo), 5.0f, ctx, contextHost);
+            ApplyOrBindEffectFloat(ds, "ShadowDepth", NodeAttr(sid, pc, "ShadowDepth", memo), 5.0f, ctx, contextHost);
+            ApplyOrBindEffectFloat(ds, "Direction", NodeAttr(sid, pc, "Direction", memo), 315.0f, ctx, contextHost);
+            ApplyOrBindEffectFloat(ds, "Opacity", NodeAttr(sid, pc, "Opacity", memo), 1.0f, ctx, contextHost);
+            ApplyOrBindEffectColor(ds, NodeAttr(sid, pc, "Color", memo), "#FF000000", ctx, contextHost);
             return ds;
         }
         if (tag == "TintEffect") {
             var te = new TintEffect("#FF2266FF", 0.5f);
-            ApplyOrBindEffectColor(te, node.GetAttr("Color"), "#FF2266FF", ctx, contextHost);
-            ApplyOrBindEffectFloat(te, "Opacity", node.GetAttr("Opacity"), 0.5f, ctx, contextHost);
+            ApplyOrBindEffectColor(te, NodeAttr(sid, pc, "Color", memo), "#FF2266FF", ctx, contextHost);
+            ApplyOrBindEffectFloat(te, "Opacity", NodeAttr(sid, pc, "Opacity", memo), 0.5f, ctx, contextHost);
             return te;
         }
         if (tag == "PixelateEffect") {
             var pe = new PixelateEffect(6.0f);
-            string sz = node.GetAttr("Size");
-            if (sz == null) { sz = node.GetAttr("PixelSize"); }
+            string sz = NodeAttr(sid, pc, "Size", memo);
+            if (sz == null) { sz = NodeAttr(sid, pc, "PixelSize", memo); }
             ApplyOrBindEffectFloat(pe, "Size", sz, 6.0f, ctx, contextHost);
             return pe;
         }
         if (tag == "ChromaticAberrationEffect") {
             var cae = new ChromaticAberrationEffect(3.0f);
-            ApplyOrBindEffectFloat(cae, "Intensity", node.GetAttr("Intensity"), 3.0f, ctx, contextHost);
+            ApplyOrBindEffectFloat(cae, "Intensity", NodeAttr(sid, pc, "Intensity", memo), 3.0f, ctx, contextHost);
             return cae;
         }
         if (tag == "DirectionalBlurEffect") {
             var dbe = new DirectionalBlurEffect(8.0f, 0.0f);
-            string ang = node.GetAttr("Angle");
-            if (ang == null) { ang = node.GetAttr("Direction"); }
-            ApplyOrBindEffectFloat(dbe, "Radius", node.GetAttr("Radius"), 8.0f, ctx, contextHost);
+            string ang = NodeAttr(sid, pc, "Angle", memo);
+            if (ang == null) { ang = NodeAttr(sid, pc, "Direction", memo); }
+            ApplyOrBindEffectFloat(dbe, "Radius", NodeAttr(sid, pc, "Radius", memo), 8.0f, ctx, contextHost);
             ApplyOrBindEffectFloat(dbe, "Angle", ang, 0.0f, ctx, contextHost);
             return dbe;
         }
         if (tag == "SaturationEffect") {
             var se = new SaturationEffect(1.0f);
-            ApplyOrBindEffectFloat(se, "Factor", node.GetAttr("Factor"), 1.0f, ctx, contextHost);
+            ApplyOrBindEffectFloat(se, "Factor", NodeAttr(sid, pc, "Factor", memo), 1.0f, ctx, contextHost);
             return se;
         }
         return null;
@@ -3527,15 +3473,16 @@ public static class XamlReader {
         return p;
     }
 
-    private static Setter BuildSetterNode(XamlXmlNode node, XamlBuildContext ctx) {
-        string prop = NormalizeSetterProp(node.GetAttr("Property"));
+    private static Setter BuildSetterNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        string prop = NormalizeSetterProp(NodeAttr(sid, pc, "Property", memo));
         if (prop.Length == 0) { return null; }
         if (XamlStr.StartsWith(prop, "DragDrop.")) { DragDrop.EnsureInstalled(); }
         if (prop == "ToolTip" || prop == "ToolTipService.ToolTip") { ToolTipService.EnsureInstalled(); }
-        string targetName = node.GetAttr("TargetName");
+        string targetName = NodeAttr(sid, pc, "TargetName", memo);
         if (targetName == null) { targetName = ""; }
 
-        string valAttr = node.GetAttr("Value");
+        string valAttr = NodeAttr(sid, pc, "Value", memo);
         if (valAttr != null) {
             if (XamlStr.LooksLikeMarkupExtension(valAttr)) {
                 string kind = XamlStr.ExtractExtType(valAttr);
@@ -3565,24 +3512,28 @@ public static class XamlReader {
             return Setter.FromBox(prop, CoerceLiteralForProperty(prop, valAttr), targetName);
         }
 
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (ch.LocalName == "Setter.Value" && ch.Children.Length > 0) {
-                DependencyObject valBox = BuildObjectNode(ch.Children[0], ctx, null);
+        int ch = pc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        while (ch < endPc) {
+            if (NodeLocalName(sid, ch, memo) == "Setter.Value" && Baml_NodeChildCount(sid, ch) > 0) {
+                DependencyObject valBox = BuildObjectNode(sid, ch + 1, memo, ctx, null);
                 return Setter.FromBox(prop, valBox, targetName);
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
         return null;
     }
 
-    private static TriggerBase BuildTriggerNode(XamlXmlNode node, XamlBuildContext ctx) {
-        string tag = node.LocalName;
+    private static TriggerBase BuildTriggerNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        string tag = NodeLocalName(sid, pc, memo);
         TriggerBase trig = null;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
 
         if (tag == "Trigger") {
-            string prop = NormalizeSetterProp(node.GetAttr("Property"));
-            string val = node.GetAttr("Value");
-            string srcName = node.GetAttr("SourceName");
+            string prop = NormalizeSetterProp(NodeAttr(sid, pc, "Property", memo));
+            string val = NodeAttr(sid, pc, "Value", memo);
+            string srcName = NodeAttr(sid, pc, "SourceName", memo);
             DependencyObject valBox = val != null
                 ? (XamlStr.LooksLikeMarkupExtension(val) ? ResolveMarkupValue(val, ctx, null) : DependencyObject.BoxString(val))
                 : DependencyObject.BoxBool(true);
@@ -3590,8 +3541,8 @@ public static class XamlReader {
             if (srcName != null) { tr.SourceName = srcName; }
             trig = tr;
         } else if (tag == "DataTrigger") {
-            string bindAttr = node.GetAttr("Binding");
-            string val = node.GetAttr("Value");
+            string bindAttr = NodeAttr(sid, pc, "Binding", memo);
+            string val = NodeAttr(sid, pc, "Value", memo);
             DependencyObject valBox = val != null
                 ? (XamlStr.LooksLikeMarkupExtension(val) ? ResolveMarkupValue(val, ctx, null) : DependencyObject.BoxString(val))
                 : DependencyObject.BoxBool(true);
@@ -3603,99 +3554,118 @@ public static class XamlReader {
                 dt.RelativeSourceMode = pb.RelativeSourceMode;
                 dt.RelativeSourceAncestorType = pb.AncestorType;
             }
-            for (int i = 0; i < node.Children.Length; i += 1) {
-                XamlXmlNode ch = node.Children[i];
-                if (ch.LocalName == "DataTrigger.Binding" && ch.Children.Length > 0) {
-                    XamlXmlNode bChild = ch.Children[0];
-                    if (bChild.LocalName == "MultiBinding") {
-                        dt.SetMultiBinding(BuildMultiBindingNode(bChild, ctx));
-                    } else if (bChild.LocalName == "Binding") {
-                        dt.SetDynamicBinding(ParseBindingElementNode(bChild, ctx));
+            int ch = pc + 1;
+            while (ch < endPc) {
+                if (NodeLocalName(sid, ch, memo) == "DataTrigger.Binding" && Baml_NodeChildCount(sid, ch) > 0) {
+                    int bChild = ch + 1;
+                    string bLocal = NodeLocalName(sid, bChild, memo);
+                    if (bLocal == "MultiBinding") {
+                        dt.SetMultiBinding(BuildMultiBindingNode(sid, bChild, memo, ctx));
+                    } else if (bLocal == "Binding") {
+                        dt.SetDynamicBinding(ParseBindingElementNode(sid, bChild, memo, ctx));
                     }
                 }
+                ch = Baml_NodeSubtreeEnd(sid, ch);
             }
             trig = dt;
         } else if (tag == "MultiTrigger" || tag == "MultiDataTrigger") {
             var mdt = new MultiDataTrigger();
             bool isPropertyMulti = tag == "MultiTrigger";
-            for (int i = 0; i < node.Children.Length; i += 1) {
-                XamlXmlNode ch = node.Children[i];
-                if (XamlStr.EndsWith(ch.LocalName, ".Conditions")) {
-                    for (int c = 0; c < ch.Children.Length; c += 1) {
-                        XamlXmlNode cond = ch.Children[c];
-                        if (cond.LocalName == "Condition") {
-                            string cv = cond.GetAttr("Value");
+            int ch = pc + 1;
+            while (ch < endPc) {
+                if (XamlStr.EndsWith(NodeLocalName(sid, ch, memo), ".Conditions")) {
+                    int cond = ch + 1;
+                    int cEnd = Baml_NodeSubtreeEnd(sid, ch);
+                    while (cond < cEnd) {
+                        if (NodeLocalName(sid, cond, memo) == "Condition") {
+                            string cv = NodeAttr(sid, cond, "Value", memo);
                             DependencyObject cvBox = cv != null
                                 ? (XamlStr.LooksLikeMarkupExtension(cv) ? ResolveMarkupValue(cv, ctx, null) : DependencyObject.BoxString(cv))
                                 : DependencyObject.BoxBool(true);
                             if (isPropertyMulti) {
-                                string cp = NormalizeSetterProp(cond.GetAttr("Property"));
-                                string sn = cond.GetAttr("SourceName");
+                                string cp = NormalizeSetterProp(NodeAttr(sid, cond, "Property", memo));
+                                string sn = NodeAttr(sid, cond, "SourceName", memo);
                                 mdt.AddCondition(cp, cvBox, sn == null ? "" : sn, "Self", "");
                             } else {
-                                string cb = cond.GetAttr("Binding");
+                                string cb = NodeAttr(sid, cond, "Binding", memo);
                                 if (cb != null && XamlStr.LooksLikeMarkupExtension(cb)) {
                                     XamlParsedBinding pb = ParseBindingSpec(cb, ctx);
                                     mdt.AddCondition(pb.Path, cvBox, pb.ElementName, pb.RelativeSourceMode, pb.AncestorType);
                                 }
                             }
                         }
+                        cond = Baml_NodeSubtreeEnd(sid, cond);
                     }
                 }
+                ch = Baml_NodeSubtreeEnd(sid, ch);
             }
             trig = mdt;
         } else if (tag == "EventTrigger") {
-            string evName = node.GetAttr("RoutedEvent");
+            string evName = NodeAttr(sid, pc, "RoutedEvent", memo);
             var et = new EventTrigger(evName == null ? "Loaded" : XamlStr.StripPrefix(evName));
-            string sn = node.GetAttr("SourceName");
+            string sn = NodeAttr(sid, pc, "SourceName", memo);
             if (sn != null) { et.SourceName = sn; }
-            for (int i = 0; i < node.Children.Length; i += 1) {
-                XamlXmlNode ch = node.Children[i];
-                if (ch.LocalName == "BeginStoryboard") {
-                    AttachBeginStoryboardAction(ch, et, true, ctx);
-                } else if (XamlStr.EndsWith(ch.LocalName, ".Actions")) {
-                    for (int a = 0; a < ch.Children.Length; a += 1) {
-                        if (ch.Children[a].LocalName == "BeginStoryboard") {
-                            AttachBeginStoryboardAction(ch.Children[a], et, true, ctx);
+            int ch = pc + 1;
+            while (ch < endPc) {
+                string chLocal = NodeLocalName(sid, ch, memo);
+                if (chLocal == "BeginStoryboard") {
+                    AttachBeginStoryboardAction(sid, ch, memo, et, true, ctx);
+                } else if (XamlStr.EndsWith(chLocal, ".Actions")) {
+                    int a = ch + 1;
+                    int aEnd = Baml_NodeSubtreeEnd(sid, ch);
+                    while (a < aEnd) {
+                        if (NodeLocalName(sid, a, memo) == "BeginStoryboard") {
+                            AttachBeginStoryboardAction(sid, a, memo, et, true, ctx);
                         }
+                        a = Baml_NodeSubtreeEnd(sid, a);
                     }
                 }
+                ch = Baml_NodeSubtreeEnd(sid, ch);
             }
             return et;
         }
 
         if (trig == null) { return null; }
 
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (ch.LocalName == "Setter") {
-                Setter s = BuildSetterNode(ch, ctx);
+        int sCh = pc + 1;
+        while (sCh < endPc) {
+            string sLocal = NodeLocalName(sid, sCh, memo);
+            int sEnd = Baml_NodeSubtreeEnd(sid, sCh);
+            if (sLocal == "Setter") {
+                Setter s = BuildSetterNode(sid, sCh, memo, ctx);
                 if (s != null) { trig.AddSetter(s); }
-            } else if (XamlStr.EndsWith(ch.LocalName, ".Setters")) {
-                for (int k = 0; k < ch.Children.Length; k += 1) {
-                    Setter s = BuildSetterNode(ch.Children[k], ctx);
+            } else if (XamlStr.EndsWith(sLocal, ".Setters")) {
+                int k = sCh + 1;
+                while (k < sEnd) {
+                    Setter s = BuildSetterNode(sid, k, memo, ctx);
                     if (s != null) { trig.AddSetter(s); }
+                    k = Baml_NodeSubtreeEnd(sid, k);
                 }
-            } else if (XamlStr.EndsWith(ch.LocalName, ".EnterActions")) {
-                for (int k = 0; k < ch.Children.Length; k += 1) {
-                    if (ch.Children[k].LocalName == "BeginStoryboard") {
-                        AttachBeginStoryboardAction(ch.Children[k], trig, true, ctx);
+            } else if (XamlStr.EndsWith(sLocal, ".EnterActions")) {
+                int k = sCh + 1;
+                while (k < sEnd) {
+                    if (NodeLocalName(sid, k, memo) == "BeginStoryboard") {
+                        AttachBeginStoryboardAction(sid, k, memo, trig, true, ctx);
                     }
+                    k = Baml_NodeSubtreeEnd(sid, k);
                 }
-            } else if (XamlStr.EndsWith(ch.LocalName, ".ExitActions")) {
-                for (int k = 0; k < ch.Children.Length; k += 1) {
-                    if (ch.Children[k].LocalName == "BeginStoryboard") {
-                        AttachBeginStoryboardAction(ch.Children[k], trig, false, ctx);
+            } else if (XamlStr.EndsWith(sLocal, ".ExitActions")) {
+                int k = sCh + 1;
+                while (k < sEnd) {
+                    if (NodeLocalName(sid, k, memo) == "BeginStoryboard") {
+                        AttachBeginStoryboardAction(sid, k, memo, trig, false, ctx);
                     }
+                    k = Baml_NodeSubtreeEnd(sid, k);
                 }
             }
+            sCh = sEnd;
         }
         return trig;
     }
 
     private static void AttachBeginStoryboardAction(
-        XamlXmlNode beginNode, TriggerBase trig, bool isEnter, XamlBuildContext ctx) {
-        string sbAttr = beginNode.GetAttr("Storyboard");
+        int sid, int beginPc, XamlBamlMemo memo, TriggerBase trig, bool isEnter, XamlBuildContext ctx) {
+        string sbAttr = NodeAttr(sid, beginPc, "Storyboard", memo);
         if (sbAttr != null && XamlStr.LooksLikeMarkupExtension(sbAttr)) {
             string kind = XamlStr.ExtractExtType(sbAttr);
             string body = XamlStr.ExtractExtBody(sbAttr);
@@ -3712,54 +3682,77 @@ public static class XamlReader {
                 return;
             }
         }
-        for (int i = 0; i < beginNode.Children.Length; i += 1) {
-            if (beginNode.Children[i].LocalName == "Storyboard") {
-                Storyboard sb = BuildStoryboardNode(beginNode.Children[i], ctx);
+        int ch = beginPc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, beginPc);
+        while (ch < endPc) {
+            if (NodeLocalName(sid, ch, memo) == "Storyboard") {
+                Storyboard sb = BuildStoryboardNode(sid, ch, memo, ctx);
                 if (sb != null) {
                     if (isEnter) { trig.AddEnterAction(sb); }
                     else { trig.AddExitAction(sb); }
                 }
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
     }
 
-    private static Style BuildStyleNode(XamlXmlNode node, XamlBuildContext ctx) {
-        string tt = UnwrapTypeSpec(node.GetAttr("TargetType"));
+    private static Style BuildStyleNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        string tt = UnwrapTypeSpec(NodeAttr(sid, pc, "TargetType", memo));
         Style basedOn = null;
-        string boAttr = node.GetAttr("BasedOn");
+        string boAttr = NodeAttr(sid, pc, "BasedOn", memo);
         if (boAttr != null && XamlStr.LooksLikeMarkupExtension(boAttr)) {
             DependencyObject boBox = ResolveMarkupValue(boAttr, ctx, null);
             if (boBox is Style) { basedOn = boBox as Style; }
         }
         var st = new Style(tt, basedOn);
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (ch.LocalName == "Style.Resources") {
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        int pushedRes = 0;
+
+        int ch = pc + 1;
+        while (ch < endPc) {
+            if (NodeLocalName(sid, ch, memo) == "Style.Resources") {
                 ctx.PushScope(st.Resources);
-                PopulateResourceDictionaryFromChildren(ch, st.Resources, ctx);
+                pushedRes += 1;
+                PopulateResourceDictionaryFromChildren(sid, ch, memo, st.Resources, ctx);
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (ch.LocalName == "Setter") {
-                Setter s = BuildSetterNode(ch, ctx);
+
+        ch = pc + 1;
+        while (ch < endPc) {
+            string chLocal = NodeLocalName(sid, ch, memo);
+            int chEnd = Baml_NodeSubtreeEnd(sid, ch);
+            if (chLocal == "Setter") {
+                Setter s = BuildSetterNode(sid, ch, memo, ctx);
                 if (s != null) { st.AddSetter(s); }
-            } else if (ch.LocalName == "Style.Setters") {
-                for (int k = 0; k < ch.Children.Length; k += 1) {
-                    Setter s = BuildSetterNode(ch.Children[k], ctx);
+            } else if (chLocal == "Style.Setters") {
+                int k = ch + 1;
+                while (k < chEnd) {
+                    Setter s = BuildSetterNode(sid, k, memo, ctx);
                     if (s != null) { st.AddSetter(s); }
+                    k = Baml_NodeSubtreeEnd(sid, k);
                 }
-            } else if (ch.LocalName == "Style.Triggers") {
-                for (int k = 0; k < ch.Children.Length; k += 1) {
-                    TriggerBase tr = BuildTriggerNode(ch.Children[k], ctx);
+            } else if (chLocal == "Style.Triggers") {
+                int k = ch + 1;
+                while (k < chEnd) {
+                    TriggerBase tr = BuildTriggerNode(sid, k, memo, ctx);
                     if (tr != null) { st.AddTrigger(tr); }
+                    k = Baml_NodeSubtreeEnd(sid, k);
+                }
+            } else if (chLocal == "StyleInteraction.Triggers") {
+                int k = ch + 1;
+                while (k < chEnd) {
+                    BehaviorTriggerBase btr = BuildBehaviorTriggerNode(sid, k, memo, ctx, null);
+                    if (btr != null) { st.AddBehaviorTrigger(btr); }
+                    k = Baml_NodeSubtreeEnd(sid, k);
                 }
             }
+            ch = chEnd;
         }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            if (node.Children[i].LocalName == "Style.Resources") {
-                ctx.PopScope(st.Resources);
-            }
+
+        for (int p = 0; p < pushedRes; p += 1) {
+            ctx.PopScope(st.Resources);
         }
         return st;
     }
@@ -3772,12 +3765,12 @@ public static class XamlReader {
         return snap;
     }
 
-    internal static UIElement InstantiateTemplateRoot(
-        XamlXmlNode visualNode, XamlBuildContext baseCtx, UIElement templatedParent,
+    internal static UIElement InstantiateTemplateStream(
+        int tplStreamId, XamlBamlMemo tplMemo, XamlBuildContext baseCtx, UIElement templatedParent,
         object dataContext, ResourceDictionary templateRes,
         VisualStateGroup[] vsgList) {
         XamlBuildContext tplCtx = baseCtx.ForkForTemplate(templatedParent, templateRes);
-        DependencyObject obj = BuildObjectNode(visualNode, tplCtx, templatedParent);
+        DependencyObject obj = BuildObjectNode(tplStreamId, 0, tplMemo, tplCtx, templatedParent);
         UIElement root = obj as UIElement;
         if (root != null) {
             if (templatedParent != null && root.TemplatedParent != templatedParent) {
@@ -3816,160 +3809,222 @@ public static class XamlReader {
         }
     }
 
-    private static ControlTemplate BuildControlTemplateNode(XamlXmlNode node, XamlBuildContext ctx) {
-        string tt = UnwrapTypeSpec(node.GetAttr("TargetType"));
+    private static ControlTemplate BuildControlTemplateNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        string tt = UnwrapTypeSpec(NodeAttr(sid, pc, "TargetType", memo));
         var ct = new ControlTemplate();
         ct.TargetType = tt;
 
-        XamlXmlNode visualChild = null;
+        int visualChildPc = -1;
         VisualStateGroup[] vsg = new VisualStateGroup[0];
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        int pushedRes = 0;
 
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (ch.LocalName == "ControlTemplate.Resources") {
+        int ch = pc + 1;
+        while (ch < endPc) {
+            if (NodeLocalName(sid, ch, memo) == "ControlTemplate.Resources") {
                 ctx.PushScope(ct.Resources);
-                PopulateResourceDictionaryFromChildren(ch, ct.Resources, ctx);
+                pushedRes += 1;
+                PopulateResourceDictionaryFromChildren(sid, ch, memo, ct.Resources, ctx);
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (ch.LocalName == "ControlTemplate.Resources") { continue; }
-            if (ch.LocalName == "ControlTemplate.Triggers") {
-                for (int t = 0; t < ch.Children.Length; t += 1) {
-                    TriggerBase tr = BuildTriggerNode(ch.Children[t], ctx);
-                    if (tr != null) { ct.AddTrigger(tr); }
-                }
+
+        ch = pc + 1;
+        while (ch < endPc) {
+            int chFlags = (Baml_NodeHeader(sid, ch) / 2048) % 512;
+            bool isProp = (chFlags % 2) != 0;
+            string chLocal = isProp ? NodeLocalName(sid, ch, memo) : "";
+            int chEnd = Baml_NodeSubtreeEnd(sid, ch);
+            if (chLocal == "ControlTemplate.Resources") {
+                ch = chEnd;
                 continue;
             }
-            if (!ch.RawName.Contains(".") && visualChild == null) {
-                visualChild = ch;
+            if (chLocal == "ControlTemplate.Triggers") {
+                int t = ch + 1;
+                while (t < chEnd) {
+                    TriggerBase tr = BuildTriggerNode(sid, t, memo, ctx);
+                    if (tr != null) { ct.AddTrigger(tr); }
+                    t = Baml_NodeSubtreeEnd(sid, t);
+                }
+                ch = chEnd;
+                continue;
             }
-        }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            if (node.Children[i].LocalName == "ControlTemplate.Resources") {
-                ctx.PopScope(ct.Resources);
-            }
-        }
-
-            if (visualChild != null) {
-            for (int i = 0; i < visualChild.Children.Length; i += 1) {
-                if (visualChild.Children[i].LocalName == "VisualStateManager.VisualStateGroups") {
-                    vsg = BuildVisualStateGroupsList(visualChild.Children[i], ctx);
-                    break;
+            if (!isProp && visualChildPc < 0) {
+                int chKind = (Baml_NodeHeader(sid, ch) % 2048) - 200;
+                if (chKind > -100) {
+                    visualChildPc = ch;
                 }
             }
+            ch = chEnd;
+        }
+
+        for (int p = 0; p < pushedRes; p += 1) {
+            ctx.PopScope(ct.Resources);
+        }
+
+        if (visualChildPc >= 0) {
+            int vCh = visualChildPc + 1;
+            int vEnd = Baml_NodeSubtreeEnd(sid, visualChildPc);
+            while (vCh < vEnd) {
+                int vFlags = (Baml_NodeHeader(sid, vCh) / 2048) % 512;
+                if ((vFlags % 2) != 0 && NodeLocalName(sid, vCh, memo) == "VisualStateManager.VisualStateGroups") {
+                    vsg = BuildVisualStateGroupsList(sid, vCh, memo, ctx);
+                    break;
+                }
+                vCh = Baml_NodeSubtreeEnd(sid, vCh);
+            }
             ct._knownVsmState = vsg.Length > 0 ? 1 : 0;
-            var capturedVisual = visualChild;
-            var capturedScopes = SnapshotScopes(ctx);
-            var capturedBaseUri = ctx.BaseUri;
-            var capturedFallback = ctx.FallbackResources;
-            var capturedRes = ct.RawResourcesOrNull();
-            var capturedVsg = vsg;
-            ct.Factory = (Control owner) => {
-                var c = new XamlBuildContext(capturedFallback, capturedBaseUri);
-                c.Scopes = capturedScopes;
-                UIElement tpEl = owner;
-                object noDc = null;
-                return XamlReader.InstantiateTemplateRoot(capturedVisual, c, tpEl, noDc, capturedRes, capturedVsg);
-            };
+            int tplStreamId = Baml_SliceSubtree(sid, visualChildPc);
+            if (tplStreamId > 0) {
+                var tplMemo = new XamlBamlMemo(tplStreamId);
+                var capturedScopes = SnapshotScopes(ctx);
+                var capturedBaseUri = ctx.BaseUri;
+                var capturedFallback = ctx.FallbackResources;
+                var capturedRes = ct.RawResourcesOrNull();
+                var capturedVsg = vsg;
+                ct.Factory = (Control owner) => {
+                    var c = new XamlBuildContext(capturedFallback, capturedBaseUri);
+                    c.Scopes = capturedScopes;
+                    UIElement tpEl = owner;
+                    object noDc = null;
+                    return XamlReader.InstantiateTemplateStream(tplStreamId, tplMemo, c, tpEl, noDc, capturedRes, capturedVsg);
+                };
+            }
         }
         return ct;
     }
 
-    private static DataTemplate BuildDataTemplateNode(XamlXmlNode node, XamlBuildContext ctx) {
+    private static DataTemplate BuildDataTemplateNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
         var dt = new DataTemplate();
-        dt.DataType = UnwrapTypeSpec(node.GetAttr("DataType"));
-        PopulateDataTemplateCommon(dt, node, ctx);
+        dt.DataType = UnwrapTypeSpec(NodeAttr(sid, pc, "DataType", memo));
+        PopulateDataTemplateCommon(dt, sid, pc, memo, ctx);
         return dt;
     }
 
-    private static HierarchicalDataTemplate BuildHierarchicalDataTemplateNode(XamlXmlNode node, XamlBuildContext ctx) {
+    private static HierarchicalDataTemplate BuildHierarchicalDataTemplateNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
         var hdt = new HierarchicalDataTemplate();
-        hdt.DataType = UnwrapTypeSpec(node.GetAttr("DataType"));
-        string itemsSrc = node.GetAttr("ItemsSource");
-        if (itemsSrc != null) {
-            if (XamlStr.LooksLikeMarkupExtension(itemsSrc)) {
-                hdt.ItemsSourcePath = ParseBindingSpec(itemsSrc, ctx).Path;
-            } else {
-                hdt.ItemsSourcePath = itemsSrc.Trim();
-            }
+        hdt.DataType = UnwrapTypeSpec(NodeAttr(sid, pc, "DataType", memo));
+        string isAttr = NodeAttr(sid, pc, "ItemsSource", memo);
+        if (isAttr != null && XamlStr.LooksLikeMarkupExtension(isAttr)) {
+            XamlParsedBinding isPb = ParseBindingSpec(isAttr, ctx);
+            hdt.ItemsSourcePath = isPb.Path;
         }
-        string itemTplAttr = node.GetAttr("ItemTemplate");
-        if (itemTplAttr != null && XamlStr.LooksLikeMarkupExtension(itemTplAttr)) {
-            string kind = XamlStr.ExtractExtType(itemTplAttr);
-            string body = XamlStr.ExtractExtBody(itemTplAttr);
+        string itAttr = NodeAttr(sid, pc, "ItemTemplate", memo);
+        if (itAttr != null && XamlStr.LooksLikeMarkupExtension(itAttr)) {
+            string kind = XamlStr.ExtractExtType(itAttr);
+            string body = XamlStr.ExtractExtBody(itAttr);
             if (kind == "StaticResource") {
                 hdt.ItemTemplateKey = body.Trim();
                 DependencyObject resolved = ctx.FindResourceBox(hdt.ItemTemplateKey, null);
                 if (resolved is DataTemplate) { hdt.ItemTemplate = resolved as DataTemplate; }
             }
         }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (ch.LocalName == "HierarchicalDataTemplate.ItemTemplate" && ch.Children.Length > 0) {
-                DependencyObject subDt = BuildObjectNode(ch.Children[0], ctx, null);
+        int ch = pc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        while (ch < endPc) {
+            if (NodeLocalName(sid, ch, memo) == "HierarchicalDataTemplate.ItemTemplate" && Baml_NodeChildCount(sid, ch) > 0) {
+                DependencyObject subDt = BuildObjectNode(sid, ch + 1, memo, ctx, null);
                 if (subDt is DataTemplate) { hdt.ItemTemplate = subDt as DataTemplate; }
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
-        PopulateDataTemplateCommon(hdt, node, ctx);
+        PopulateDataTemplateCommon(hdt, sid, pc, memo, ctx);
         return hdt;
     }
 
-    private static void PopulateDataTemplateCommon(DataTemplate dt, XamlXmlNode node, XamlBuildContext ctx) {
-        XamlXmlNode visualChild = null;
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (XamlStr.EndsWith(ch.LocalName, ".Resources")) {
+    private static void PopulateDataTemplateCommon(
+        DataTemplate dt, int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        int visualChildPc = -1;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        int pushedRes = 0;
+
+        int ch = pc + 1;
+        while (ch < endPc) {
+            int chFlags = (Baml_NodeHeader(sid, ch) / 2048) % 512;
+            if (((chFlags / 16) % 2) != 0) {
                 ctx.PushScope(dt.Resources);
-                PopulateResourceDictionaryFromChildren(ch, dt.Resources, ctx);
+                pushedRes += 1;
+                PopulateResourceDictionaryFromChildren(sid, ch, memo, dt.Resources, ctx);
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (XamlStr.EndsWith(ch.LocalName, ".Resources") ||
-                XamlStr.EndsWith(ch.LocalName, ".ItemTemplate")) { continue; }
-            if (XamlStr.EndsWith(ch.LocalName, ".Triggers")) {
-                for (int t = 0; t < ch.Children.Length; t += 1) {
-                    TriggerBase tr = BuildTriggerNode(ch.Children[t], ctx);
-                    if (tr != null) { dt.AddTrigger(tr); }
+
+        ch = pc + 1;
+        while (ch < endPc) {
+            int chHdr = Baml_NodeHeader(sid, ch);
+            int chKind = (chHdr % 2048) - 200;
+            int chFlags = (chHdr / 2048) % 512;
+            bool isProp = (chFlags % 2) != 0;
+            int chEnd = Baml_NodeSubtreeEnd(sid, ch);
+            if (isProp) {
+                string chLocal = NodeLocalName(sid, ch, memo);
+                if (XamlStr.EndsWith(chLocal, ".Resources") ||
+                    XamlStr.EndsWith(chLocal, ".ItemTemplate")) {
+                    ch = chEnd;
+                    continue;
                 }
+                if (XamlStr.EndsWith(chLocal, ".Triggers")) {
+                    int t = ch + 1;
+                    while (t < chEnd) {
+                        TriggerBase tr = BuildTriggerNode(sid, t, memo, ctx);
+                        if (tr != null) { dt.AddTrigger(tr); }
+                        t = Baml_NodeSubtreeEnd(sid, t);
+                    }
+                }
+                ch = chEnd;
                 continue;
             }
-            if (!ch.RawName.Contains(".") && visualChild == null) {
-                visualChild = ch;
+            if (visualChildPc < 0 && chKind > -100) {
+                visualChildPc = ch;
             }
+            ch = chEnd;
         }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            if (XamlStr.EndsWith(node.Children[i].LocalName, ".Resources")) {
-                ctx.PopScope(dt.Resources);
+
+        for (int p = 0; p < pushedRes; p += 1) {
+            ctx.PopScope(dt.Resources);
+        }
+
+        if (visualChildPc >= 0) {
+            int tplStreamId = Baml_SliceSubtree(sid, visualChildPc);
+            if (tplStreamId > 0) {
+                var tplMemo = new XamlBamlMemo(tplStreamId);
+                var capturedScopes = SnapshotScopes(ctx);
+                var capturedBaseUri = ctx.BaseUri;
+                var capturedFallback = ctx.FallbackResources;
+                var capturedRes = dt.RawResourcesOrNull();
+                dt.Factory = (object dc) => {
+                    var c = new XamlBuildContext(capturedFallback, capturedBaseUri);
+                    c.Scopes = capturedScopes;
+                    UIElement noTp = null;
+                    VisualStateGroup[] noVsg = null;
+                    return XamlReader.InstantiateTemplateStream(tplStreamId, tplMemo, c, noTp, dc, capturedRes, noVsg);
+                };
             }
-        }
-        if (visualChild != null) {
-            var capturedVisual = visualChild;
-            var capturedScopes = SnapshotScopes(ctx);
-            var capturedBaseUri = ctx.BaseUri;
-            var capturedFallback = ctx.FallbackResources;
-            var capturedRes = dt.RawResourcesOrNull();
-            dt.Factory = (object dc) => {
-                var c = new XamlBuildContext(capturedFallback, capturedBaseUri);
-                c.Scopes = capturedScopes;
-                UIElement noTp = null;
-                VisualStateGroup[] noVsg = null;
-                return XamlReader.InstantiateTemplateRoot(capturedVisual, c, noTp, dc, capturedRes, noVsg);
-            };
         }
     }
 
-    private static ItemsPanelTemplate BuildItemsPanelTemplateNode(XamlXmlNode node, XamlBuildContext ctx) {
-        XamlXmlNode panelNode = null;
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            if (!node.Children[i].RawName.Contains(".")) {
-                panelNode = node.Children[i];
+    private static ItemsPanelTemplate BuildItemsPanelTemplateNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        int panelPc = -1;
+        int ch = pc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        while (ch < endPc) {
+            int chHdr = Baml_NodeHeader(sid, ch);
+            int chKind = (chHdr % 2048) - 200;
+            int chFlags = (chHdr / 2048) % 512;
+            if ((chFlags % 2) == 0 && chKind > -100) {
+                panelPc = ch;
                 break;
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
-        if (panelNode == null) { return new ItemsPanelTemplate(); }
-        var capturedVisual = panelNode;
+        if (panelPc < 0) { return new ItemsPanelTemplate(); }
+        int tplStreamId = Baml_SliceSubtree(sid, panelPc);
+        if (tplStreamId <= 0) { return new ItemsPanelTemplate(); }
+        var tplMemo = new XamlBamlMemo(tplStreamId);
         var capturedScopes = SnapshotScopes(ctx);
         var capturedBaseUri = ctx.BaseUri;
         var capturedFallback = ctx.FallbackResources;
@@ -3980,14 +4035,14 @@ public static class XamlReader {
             object noDc = null;
             ResourceDictionary noRes = null;
             VisualStateGroup[] noVsg = null;
-            return XamlReader.InstantiateTemplateRoot(capturedVisual, c, noTp, noDc, noRes, noVsg) as Panel;
+            return XamlReader.InstantiateTemplateStream(tplStreamId, tplMemo, c, noTp, noDc, noRes, noVsg) as Panel;
         });
     }
 
     // ---- VisualStates & Storyboards ----
-    private static EasingFunctionKind ParseEasingKind(XamlXmlNode easeNode, EasingFunctionKind fallback) {
-        if (easeNode == null) { return fallback; }
-        string t = easeNode.LocalName;
+    private static EasingFunctionKind ParseEasingKind(int sid, int easePc, XamlBamlMemo memo, EasingFunctionKind fallback) {
+        if (easePc < 0) { return fallback; }
+        string t = NodeLocalName(sid, easePc, memo);
         if (t == "QuadraticEase") { return EasingFunctionKind.Quadratic; }
         if (t == "CubicEase" || t == "PowerEase") { return EasingFunctionKind.Cubic; }
         if (t == "QuarticEase") { return EasingFunctionKind.Quartic; }
@@ -4001,185 +4056,210 @@ public static class XamlReader {
         return fallback;
     }
 
-    private static EasingMode ParseEasingMode(XamlXmlNode easeNode, EasingMode fallback) {
-        if (easeNode == null) { return fallback; }
-        string m = easeNode.GetAttr("EasingMode");
+    private static EasingMode ParseEasingMode(int sid, int easePc, XamlBamlMemo memo, EasingMode fallback) {
+        if (easePc < 0) { return fallback; }
+        string m = NodeAttr(sid, easePc, "EasingMode", memo);
         if (m == "EaseIn") { return EasingMode.EaseIn; }
         if (m == "EaseInOut") { return EasingMode.EaseInOut; }
         if (m == "EaseOut") { return EasingMode.EaseOut; }
         return fallback;
     }
 
-    private static float ParseEasingParam0(XamlXmlNode easeNode) {
-        if (easeNode == null) { return 0.0f; }
-        string t = easeNode.LocalName;
+    private static float ParseEasingParam0(int sid, int easePc, XamlBamlMemo memo) {
+        if (easePc < 0) { return 0.0f; }
+        string t = NodeLocalName(sid, easePc, memo);
         string attrName = "";
         if (t == "BounceEase") { attrName = "Bounces"; }
         else if (t == "ElasticEase") { attrName = "Oscillations"; }
         else if (t == "BackEase") { attrName = "Amplitude"; }
         else if (t == "ExponentialEase") { attrName = "Exponent"; }
         if (attrName.Length == 0) { return 0.0f; }
-        string v = easeNode.GetAttr(attrName);
+        string v = NodeAttr(sid, easePc, attrName, memo);
         return v != null ? ParseUtil.ParseFloat(v, 0.0f) : 0.0f;
     }
 
-    private static float ParseEasingParam1(XamlXmlNode easeNode) {
-        if (easeNode == null) { return 0.0f; }
-        string t = easeNode.LocalName;
+    private static float ParseEasingParam1(int sid, int easePc, XamlBamlMemo memo) {
+        if (easePc < 0) { return 0.0f; }
+        string t = NodeLocalName(sid, easePc, memo);
         string attrName = "";
         if (t == "BounceEase") { attrName = "Bounciness"; }
         else if (t == "ElasticEase") { attrName = "Springiness"; }
         if (attrName.Length == 0) { return 0.0f; }
-        string v = easeNode.GetAttr(attrName);
+        string v = NodeAttr(sid, easePc, attrName, memo);
         return v != null ? ParseUtil.ParseFloat(v, 0.0f) : 0.0f;
     }
 
-    private static int ParseEasingParamMask(XamlXmlNode easeNode) {
-        if (easeNode == null) { return 0; }
-        string t = easeNode.LocalName;
+    private static int ParseEasingParamMask(int sid, int easePc, XamlBamlMemo memo) {
+        if (easePc < 0) { return 0; }
+        string t = NodeLocalName(sid, easePc, memo);
         int mask = 0;
         if (t == "BounceEase") {
-            if (easeNode.GetAttr("Bounces") != null) { mask = mask + 1; }
-            if (easeNode.GetAttr("Bounciness") != null) { mask = mask + 2; }
+            if (NodeAttr(sid, easePc, "Bounces", memo) != null) { mask = mask + 1; }
+            if (NodeAttr(sid, easePc, "Bounciness", memo) != null) { mask = mask + 2; }
         } else if (t == "ElasticEase") {
-            if (easeNode.GetAttr("Oscillations") != null) { mask = mask + 1; }
-            if (easeNode.GetAttr("Springiness") != null) { mask = mask + 2; }
+            if (NodeAttr(sid, easePc, "Oscillations", memo) != null) { mask = mask + 1; }
+            if (NodeAttr(sid, easePc, "Springiness", memo) != null) { mask = mask + 2; }
         } else if (t == "BackEase") {
-            if (easeNode.GetAttr("Amplitude") != null) { mask = mask + 1; }
+            if (NodeAttr(sid, easePc, "Amplitude", memo) != null) { mask = mask + 1; }
         } else if (t == "ExponentialEase") {
-            if (easeNode.GetAttr("Exponent") != null) { mask = mask + 1; }
+            if (NodeAttr(sid, easePc, "Exponent", memo) != null) { mask = mask + 1; }
         }
         return mask;
     }
 
-    private static VisualStateGroup[] BuildVisualStateGroupsList(XamlXmlNode vsgContainer, XamlBuildContext ctx) {
+    private static VisualStateGroup[] BuildVisualStateGroupsList(
+        int sid, int vsgContainerPc, XamlBamlMemo memo, XamlBuildContext ctx) {
         var groups = new VisualStateGroup[0];
-        for (int i = 0; i < vsgContainer.Children.Length; i += 1) {
-            XamlXmlNode gNode = vsgContainer.Children[i];
-            if (gNode.LocalName != "VisualStateGroup") { continue; }
+        int gPc = vsgContainerPc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, vsgContainerPc);
+        while (gPc < endPc) {
+            int gEnd = Baml_NodeSubtreeEnd(sid, gPc);
+            if (NodeLocalName(sid, gPc, memo) != "VisualStateGroup") {
+                gPc = gEnd;
+                continue;
+            }
             var vsg = new VisualStateGroup();
-            string gName = gNode.GetNameAttr();
+            string gName = NodeNameAttr(sid, gPc, memo);
             if (gName.Length > 0) { vsg.Name = gName; }
-            for (int c = 0; c < gNode.Children.Length; c += 1) {
-                XamlXmlNode ch = gNode.Children[c];
-                if (ch.LocalName == "VisualState") {
-                    var vs = new VisualState(ch.GetNameAttr());
-                    for (int sc = 0; sc < ch.Children.Length; sc += 1) {
-                        if (ch.Children[sc].LocalName == "Storyboard") {
-                            vs.Storyboard = BuildStoryboardNode(ch.Children[sc], ctx);
+            int ch = gPc + 1;
+            while (ch < gEnd) {
+                string chLocal = NodeLocalName(sid, ch, memo);
+                int chEnd = Baml_NodeSubtreeEnd(sid, ch);
+                if (chLocal == "VisualState") {
+                    var vs = new VisualState(NodeNameAttr(sid, ch, memo));
+                    int sc = ch + 1;
+                    while (sc < chEnd) {
+                        if (NodeLocalName(sid, sc, memo) == "Storyboard") {
+                            vs.Storyboard = BuildStoryboardNode(sid, sc, memo, ctx);
                         }
+                        sc = Baml_NodeSubtreeEnd(sid, sc);
                     }
                     vsg.AddState(vs);
-                } else if (ch.LocalName == "VisualStateGroup.Transitions") {
-                    for (int tr = 0; tr < ch.Children.Length; tr += 1) {
-                        XamlXmlNode tNode = ch.Children[tr];
-                        if (tNode.LocalName == "VisualTransition") {
+                } else if (chLocal == "VisualStateGroup.Transitions") {
+                    int tPc = ch + 1;
+                    while (tPc < chEnd) {
+                        int tEnd = Baml_NodeSubtreeEnd(sid, tPc);
+                        if (NodeLocalName(sid, tPc, memo) == "VisualTransition") {
                             var vt = new VisualTransition();
-                            string fr = tNode.GetAttr("From");
-                            string to = tNode.GetAttr("To");
-                            string dur = tNode.GetAttr("GeneratedDuration");
+                            string fr = NodeAttr(sid, tPc, "From", memo);
+                            string to = NodeAttr(sid, tPc, "To", memo);
+                            string dur = NodeAttr(sid, tPc, "GeneratedDuration", memo);
                             if (fr != null) { vt.From = fr; }
                             if (to != null) { vt.To = to; }
                             if (dur != null) { vt.GeneratedDurationSec = XamlStr.ParseDurationSec(dur, 0.0f); }
-                            for (int tc = 0; tc < tNode.Children.Length; tc += 1) {
-                                XamlXmlNode tch = tNode.Children[tc];
-                                if (tch.LocalName == "Storyboard") {
-                                    vt.Storyboard = BuildStoryboardNode(tch, ctx);
-                                } else if (tch.LocalName == "VisualTransition.GeneratedEasingFunction" && tch.Children.Length > 0) {
-                                    vt.EasingKind = ParseEasingKind(tch.Children[0], EasingFunctionKind.Linear);
-                                    vt.EasingMode = ParseEasingMode(tch.Children[0], EasingMode.EaseOut);
-                                    int vtMask = ParseEasingParamMask(tch.Children[0]);
+                            int tch = tPc + 1;
+                            while (tch < tEnd) {
+                                string tLocal = NodeLocalName(sid, tch, memo);
+                                if (tLocal == "Storyboard") {
+                                    vt.Storyboard = BuildStoryboardNode(sid, tch, memo, ctx);
+                                } else if (tLocal == "VisualTransition.GeneratedEasingFunction" && Baml_NodeChildCount(sid, tch) > 0) {
+                                    int easePc = tch + 1;
+                                    vt.EasingKind = ParseEasingKind(sid, easePc, memo, EasingFunctionKind.Linear);
+                                    vt.EasingMode = ParseEasingMode(sid, easePc, memo, EasingMode.EaseOut);
+                                    int vtMask = ParseEasingParamMask(sid, easePc, memo);
                                     if (vtMask != 0) {
-                                        vt.SetEasingParams(ParseEasingParam0(tch.Children[0]), ParseEasingParam1(tch.Children[0]), vtMask);
+                                        vt.SetEasingParams(ParseEasingParam0(sid, easePc, memo), ParseEasingParam1(sid, easePc, memo), vtMask);
                                     }
                                 }
+                                tch = Baml_NodeSubtreeEnd(sid, tch);
                             }
                             vsg.AddTransition(vt);
                         }
+                        tPc = tEnd;
                     }
                 }
+                ch = chEnd;
             }
             groups.Push(vsg);
+            gPc = gEnd;
         }
         return groups;
     }
 
-    private static Storyboard BuildStoryboardNode(XamlXmlNode node, XamlBuildContext ctx) {
+    private static Storyboard BuildStoryboardNode(
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
         var sb = new Storyboard();
-        string tn = node.GetAttr("Storyboard.TargetName");
+        string tn = NodeAttr(sid, pc, "Storyboard.TargetName", memo);
         if (tn != null) { sb.TargetName = tn; }
-        string sr = node.GetAttr("SpeedRatio");
+        string sr = NodeAttr(sid, pc, "SpeedRatio", memo);
         if (sr != null) { sb.SpeedRatio = ParseUtil.ParseFloat(sr, 1.0f); }
-        string sbBt = node.GetAttr("BeginTime");
+        string sbBt = NodeAttr(sid, pc, "BeginTime", memo);
         if (sbBt != null) { sb.BeginTimeSec = XamlStr.ParseDurationSec(sbBt, 0.0f); }
-        string sbDur = node.GetAttr("Duration");
+        string sbDur = NodeAttr(sid, pc, "Duration", memo);
         if (sbDur != null) { sb.ExplicitDurationSec = XamlStr.ParseDurationSec(sbDur, 0.0f); }
-        string rb = node.GetAttr("RepeatBehavior");
+        string rb = NodeAttr(sid, pc, "RepeatBehavior", memo);
         if (rb != null && rb.Trim().ToLower() == "forever") { sb.RepeatForever = true; }
 
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            string tag = ch.LocalName;
-            string animTn = ch.GetAttr("Storyboard.TargetName");
+        int ch = pc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        while (ch < endPc) {
+            int chEnd = Baml_NodeSubtreeEnd(sid, ch);
+            string tag = NodeLocalName(sid, ch, memo);
+            string animTn = NodeAttr(sid, ch, "Storyboard.TargetName", memo);
             if (animTn == null) { animTn = sb.TargetName; }
-            string animTp = XamlStr.NormalizeAnimTargetProp(ch.GetAttr("Storyboard.TargetProperty"));
+            string animTp = XamlStr.NormalizeAnimTargetProp(NodeAttr(sid, ch, "Storyboard.TargetProperty", memo));
 
             if (tag == "DoubleAnimation") {
                 var da = new DoubleAnimation();
                 da.TargetName = animTn;
                 da.TargetProperty = animTp.Length > 0 ? animTp : "Opacity";
-                string fAttr = ch.GetAttr("From");
+                string fAttr = NodeAttr(sid, ch, "From", memo);
                 if (fAttr != null) { da.FromFloat = ParseUtil.ParseFloat(fAttr, 0.0f); da.HasFrom = true; }
-                string tAttr = ch.GetAttr("To");
+                string tAttr = NodeAttr(sid, ch, "To", memo);
                 if (tAttr != null) { da.ToFloat = ParseUtil.ParseFloat(tAttr, 1.0f); da.HasTo = true; }
                 else { da.HasTo = false; }
-                da.DurationSec = XamlStr.ParseDurationSec(ch.GetAttr("Duration"), 0.25f);
-                da.DelaySec = XamlStr.ParseDurationSec(ch.GetAttr("BeginTime"), 0.0f);
-                da.AutoReverse = ParseUtil.ParseBool(ch.GetAttr("AutoReverse"), false);
-                da.RepeatCount = XamlStr.ParseRepeatCount(ch.GetAttr("RepeatBehavior"));
-                for (int e = 0; e < ch.Children.Length; e += 1) {
-                    if (XamlStr.EndsWith(ch.Children[e].LocalName, ".EasingFunction") && ch.Children[e].Children.Length > 0) {
-                        da.EasingKind = ParseEasingKind(ch.Children[e].Children[0], da.EasingKind);
-                        da.EasingMode = ParseEasingMode(ch.Children[e].Children[0], da.EasingMode);
-                        da.EaseParam0 = ParseEasingParam0(ch.Children[e].Children[0]);
-                        da.EaseParam1 = ParseEasingParam1(ch.Children[e].Children[0]);
-                        da.EaseParamMask = ParseEasingParamMask(ch.Children[e].Children[0]);
+                da.DurationSec = XamlStr.ParseDurationSec(NodeAttr(sid, ch, "Duration", memo), 0.25f);
+                da.DelaySec = XamlStr.ParseDurationSec(NodeAttr(sid, ch, "BeginTime", memo), 0.0f);
+                da.AutoReverse = ParseUtil.ParseBool(NodeAttr(sid, ch, "AutoReverse", memo), false);
+                da.RepeatCount = XamlStr.ParseRepeatCount(NodeAttr(sid, ch, "RepeatBehavior", memo));
+                int e = ch + 1;
+                while (e < chEnd) {
+                    if (XamlStr.EndsWith(NodeLocalName(sid, e, memo), ".EasingFunction") && Baml_NodeChildCount(sid, e) > 0) {
+                        int easePc = e + 1;
+                        da.EasingKind = ParseEasingKind(sid, easePc, memo, da.EasingKind);
+                        da.EasingMode = ParseEasingMode(sid, easePc, memo, da.EasingMode);
+                        da.EaseParam0 = ParseEasingParam0(sid, easePc, memo);
+                        da.EaseParam1 = ParseEasingParam1(sid, easePc, memo);
+                        da.EaseParamMask = ParseEasingParamMask(sid, easePc, memo);
                     }
+                    e = Baml_NodeSubtreeEnd(sid, e);
                 }
                 sb.Add(da);
             } else if (tag == "ColorAnimation") {
                 var ca = new ColorAnimation();
                 ca.TargetName = animTn;
                 ca.TargetProperty = animTp;
-                string fAttr = ch.GetAttr("From");
+                string fAttr = NodeAttr(sid, ch, "From", memo);
                 if (fAttr != null) {
                     ca.HasFrom = true;
                     ca.FromColor = XamlStr.LooksLikeMarkupExtension(fAttr)
                         ? DependencyObject.UnboxString(ResolveMarkupValue(fAttr, ctx, null), "#00000000")
                         : fAttr.Trim();
                 }
-                string tAttr = ch.GetAttr("To");
+                string tAttr = NodeAttr(sid, ch, "To", memo);
                 if (tAttr != null) {
                     ca.ToColor = XamlStr.LooksLikeMarkupExtension(tAttr)
                         ? DependencyObject.UnboxString(ResolveMarkupValue(tAttr, ctx, null), "#FFFFFFFF")
                         : tAttr.Trim();
                 }
-                ca.DurationSec = XamlStr.ParseDurationSec(ch.GetAttr("Duration"), 0.25f);
-                ca.DelaySec = XamlStr.ParseDurationSec(ch.GetAttr("BeginTime"), 0.0f);
-                ca.AutoReverse = ParseUtil.ParseBool(ch.GetAttr("AutoReverse"), false);
-                ca.RepeatCount = XamlStr.ParseRepeatCount(ch.GetAttr("RepeatBehavior"));
+                ca.DurationSec = XamlStr.ParseDurationSec(NodeAttr(sid, ch, "Duration", memo), 0.25f);
+                ca.DelaySec = XamlStr.ParseDurationSec(NodeAttr(sid, ch, "BeginTime", memo), 0.0f);
+                ca.AutoReverse = ParseUtil.ParseBool(NodeAttr(sid, ch, "AutoReverse", memo), false);
+                ca.RepeatCount = XamlStr.ParseRepeatCount(NodeAttr(sid, ch, "RepeatBehavior", memo));
                 sb.Add(ca);
             } else if (tag == "DoubleAnimationUsingKeyFrames") {
                 var dakf = new DoubleAnimationUsingKeyFrames();
                 dakf.TargetName = animTn;
                 dakf.TargetProperty = animTp.Length > 0 ? animTp : "Opacity";
-                dakf.DelaySec = XamlStr.ParseDurationSec(ch.GetAttr("BeginTime"), 0.0f);
-                dakf.AutoReverse = ParseUtil.ParseBool(ch.GetAttr("AutoReverse"), false);
-                dakf.RepeatCount = XamlStr.ParseRepeatCount(ch.GetAttr("RepeatBehavior"));
-                for (int k = 0; k < ch.Children.Length; k += 1) {
-                    XamlXmlNode kf = ch.Children[k];
-                    float kt = XamlStr.ParseKeyTimeSec(kf.GetAttr("KeyTime"));
-                    string valAttr = kf.GetAttr("Value");
+                dakf.DelaySec = XamlStr.ParseDurationSec(NodeAttr(sid, ch, "BeginTime", memo), 0.0f);
+                dakf.AutoReverse = ParseUtil.ParseBool(NodeAttr(sid, ch, "AutoReverse", memo), false);
+                dakf.RepeatCount = XamlStr.ParseRepeatCount(NodeAttr(sid, ch, "RepeatBehavior", memo));
+                int kf = ch + 1;
+                while (kf < chEnd) {
+                    int kfEnd = Baml_NodeSubtreeEnd(sid, kf);
+                    string kfLocal = NodeLocalName(sid, kf, memo);
+                    float kt = XamlStr.ParseKeyTimeSec(NodeAttr(sid, kf, "KeyTime", memo));
+                    string valAttr = NodeAttr(sid, kf, "Value", memo);
                     float kv = 0.0f;
                     Binding valBind = null;
                     if (valAttr != null) {
@@ -4199,18 +4279,21 @@ public static class XamlReader {
                     float kfP0 = 0.0f;
                     float kfP1 = 0.0f;
                     int kfMask = 0;
-                    for (int e = 0; e < kf.Children.Length; e += 1) {
-                        if (XamlStr.EndsWith(kf.Children[e].LocalName, ".EasingFunction") && kf.Children[e].Children.Length > 0) {
-                            ek = ParseEasingKind(kf.Children[e].Children[0], ek);
-                            em = ParseEasingMode(kf.Children[e].Children[0], em);
-                            kfP0 = ParseEasingParam0(kf.Children[e].Children[0]);
-                            kfP1 = ParseEasingParam1(kf.Children[e].Children[0]);
-                            kfMask = ParseEasingParamMask(kf.Children[e].Children[0]);
+                    int e = kf + 1;
+                    while (e < kfEnd) {
+                        if (XamlStr.EndsWith(NodeLocalName(sid, e, memo), ".EasingFunction") && Baml_NodeChildCount(sid, e) > 0) {
+                            int easePc = e + 1;
+                            ek = ParseEasingKind(sid, easePc, memo, ek);
+                            em = ParseEasingMode(sid, easePc, memo, em);
+                            kfP0 = ParseEasingParam0(sid, easePc, memo);
+                            kfP1 = ParseEasingParam1(sid, easePc, memo);
+                            kfMask = ParseEasingParamMask(sid, easePc, memo);
                         }
+                        e = Baml_NodeSubtreeEnd(sid, e);
                     }
-                    if (kf.LocalName == "SplineDoubleKeyFrame") {
+                    if (kfLocal == "SplineDoubleKeyFrame") {
                         ek = EasingFunctionKind.Spline;
-                        string ksAttr = kf.GetAttr("KeySpline");
+                        string ksAttr = NodeAttr(sid, kf, "KeySpline", memo);
                         if (ksAttr != null && ksAttr.Trim().Length > 0) {
                             string[] ksParts = ksAttr.Trim().Replace(",", " ").Split(" ");
                             var ksNums = new float[0];
@@ -4230,26 +4313,30 @@ public static class XamlReader {
                         }
                     }
                     var edkf = new EasingDoubleKeyFrame(kv, kt, ek, em);
-                    edkf.IsDiscrete = (kf.LocalName == "DiscreteDoubleKeyFrame");
+                    edkf.IsDiscrete = (kfLocal == "DiscreteDoubleKeyFrame");
                     edkf.EaseParam0 = kfP0;
                     edkf.EaseParam1 = kfP1;
                     edkf.EaseParamMask = kfMask;
                     if (valBind != null) { edkf.ValueBinding = valBind; }
                     dakf.AddKeyFrame(edkf);
+                    kf = kfEnd;
                 }
                 sb.Add(dakf);
             } else if (tag == "ColorAnimationUsingKeyFrames") {
                 string prevCol = "";
                 float prevTime = 0.0f;
-                for (int k = 0; k < ch.Children.Length; k += 1) {
-                    XamlXmlNode kf = ch.Children[k];
-                    float kt = XamlStr.ParseKeyTimeSec(kf.GetAttr("KeyTime"));
-                    string valAttr = kf.GetAttr("Value");
+                int kfCount = Baml_NodeChildCount(sid, ch);
+                int kfIdx = 0;
+                int kf = ch + 1;
+                while (kf < chEnd) {
+                    int kfEnd = Baml_NodeSubtreeEnd(sid, kf);
+                    float kt = XamlStr.ParseKeyTimeSec(NodeAttr(sid, kf, "KeyTime", memo));
+                    string valAttr = NodeAttr(sid, kf, "Value", memo);
                     string col = valAttr == null ? "#FF000000" : (XamlStr.LooksLikeMarkupExtension(valAttr)
                         ? DependencyObject.UnboxString(ResolveMarkupValue(valAttr, ctx, null), "#FF000000")
                         : valAttr.Trim());
-                    if (k == 0 && kt <= 0.0005f) {
-                        if (ch.Children.Length == 1) {
+                    if (kfIdx == 0 && kt <= 0.0005f) {
+                        if (kfCount == 1) {
                             var caZero = new ColorAnimation();
                             caZero.TargetName = animTn;
                             caZero.TargetProperty = animTp;
@@ -4261,6 +4348,8 @@ public static class XamlReader {
                         }
                         prevCol = col;
                         prevTime = kt;
+                        kfIdx += 1;
+                        kf = kfEnd;
                         continue;
                     }
                     var caSeg = new ColorAnimation();
@@ -4273,26 +4362,31 @@ public static class XamlReader {
                     sb.Add(caSeg);
                     prevCol = col;
                     prevTime = kt;
+                    kfIdx += 1;
+                    kf = kfEnd;
                 }
             } else if (tag == "ObjectAnimationUsingKeyFrames" || tag == "BooleanAnimationUsingKeyFrames") {
-                for (int k = 0; k < ch.Children.Length; k += 1) {
-                    XamlXmlNode kf = ch.Children[k];
-                    if (kf.LocalName == "DiscreteObjectKeyFrame" || kf.LocalName == "DiscreteBooleanKeyFrame") {
-                        float kt = XamlStr.ParseKeyTimeSec(kf.GetAttr("KeyTime"));
-                        string vAttr = kf.GetAttr("Value");
+                int kf = ch + 1;
+                while (kf < chEnd) {
+                    int kfEnd = Baml_NodeSubtreeEnd(sid, kf);
+                    string kfLocal = NodeLocalName(sid, kf, memo);
+                    if (kfLocal == "DiscreteObjectKeyFrame" || kfLocal == "DiscreteBooleanKeyFrame") {
+                        float kt = XamlStr.ParseKeyTimeSec(NodeAttr(sid, kf, "KeyTime", memo));
+                        string vAttr = NodeAttr(sid, kf, "Value", memo);
                         DependencyObject vBox = null;
                         if (vAttr != null) {
                             vBox = XamlStr.LooksLikeMarkupExtension(vAttr)
                                 ? ResolveMarkupValue(vAttr, ctx, null)
                                 : CoerceLiteralForProperty(animTp, vAttr);
-                        } else if (kf.Children.Length > 0) {
-                            vBox = BuildObjectNode(kf.Children[0], ctx, null);
+                        } else if (Baml_NodeChildCount(sid, kf) > 0) {
+                            vBox = BuildObjectNode(sid, kf + 1, memo, ctx, null);
                         }
                         sb.AddDiscreteKeyFrame(animTn, animTp, kt, vBox);
                     }
+                    kf = kfEnd;
                 }
             } else if (tag == "StaticResource") {
-                string rk = ch.GetAttr("ResourceKey");
+                string rk = NodeAttr(sid, ch, "ResourceKey", memo);
                 if (rk != null) {
                     DependencyObject resBox = ctx != null ? ctx.FindResourceBox(rk.Trim()) : null;
                     if (resBox is Storyboard) {
@@ -4300,21 +4394,30 @@ public static class XamlReader {
                     }
                 }
             }
+            ch = chEnd;
         }
         return sb;
     }
 
     // ---- Behaviors & Interaction Triggers ----
     private static BehaviorTriggerBase BuildBehaviorTriggerNode(
-        XamlXmlNode node, XamlBuildContext ctx, UIElement host) {
-        string tag = node.LocalName;
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx, UIElement host) {
+        string tag = NodeLocalName(sid, pc, memo);
+        if (tag == "StyleTriggerCollection") {
+            int sub = pc + 1;
+            int subEnd = Baml_NodeSubtreeEnd(sid, pc);
+            if (sub < subEnd) {
+                return BuildBehaviorTriggerNode(sid, sub, memo, ctx, host);
+            }
+            return null;
+        }
         BehaviorTriggerBase trig = null;
 
         if (tag == "EventTrigger") {
-            var bet = new BehaviorEventTrigger(node.GetAttr("EventName"));
-            string sn = node.GetAttr("SourceName");
+            var bet = new BehaviorEventTrigger(NodeAttr(sid, pc, "EventName", memo));
+            string sn = NodeAttr(sid, pc, "SourceName", memo);
             if (sn != null) { bet.SourceName = sn; }
-            string so = node.GetAttr("SourceObject");
+            string so = NodeAttr(sid, pc, "SourceObject", memo);
             if (so != null && XamlStr.LooksLikeMarkupExtension(so)) {
                 string kind = XamlStr.ExtractExtType(so);
                 if (kind == "Binding") {
@@ -4325,7 +4428,7 @@ public static class XamlReader {
             trig = bet;
         } else if (tag == "DataTrigger") {
             var bdt = new BehaviorDataTrigger();
-            string bindAttr = node.GetAttr("Binding");
+            string bindAttr = NodeAttr(sid, pc, "Binding", memo);
             if (bindAttr != null && XamlStr.LooksLikeMarkupExtension(bindAttr)) {
                 XamlParsedBinding pb = ParseBindingSpec(bindAttr, ctx);
                 bdt.BindingPath = pb.Path;
@@ -4333,9 +4436,9 @@ public static class XamlReader {
                 bdt.RelativeSourceMode = pb.RelativeSourceMode;
                 bdt.RelativeSourceAncestorType = pb.AncestorType;
             }
-            string cmp = node.GetAttr("Comparison");
+            string cmp = NodeAttr(sid, pc, "Comparison", memo);
             if (cmp != null) { bdt.Comparison = cmp; }
-            string v = node.GetAttr("Value");
+            string v = NodeAttr(sid, pc, "Value", memo);
             if (v != null) {
                 if (XamlStr.LooksLikeMarkupExtension(v)) {
                     string vKind = XamlStr.ExtractExtType(v);
@@ -4351,21 +4454,21 @@ public static class XamlReader {
             trig = bdt;
         } else if (tag == "PropertyChangedTrigger") {
             var pct = new PropertyChangedTrigger();
-            string bindAttr = node.GetAttr("Binding");
+            string bindAttr = NodeAttr(sid, pc, "Binding", memo);
             if (bindAttr != null && XamlStr.LooksLikeMarkupExtension(bindAttr)) {
                 pct.Binding = ToBindingObject(ParseBindingSpec(bindAttr, ctx));
             }
             trig = pct;
         } else if (tag == "KeyTrigger") {
             var kt = new KeyTrigger();
-            string keyAttr = node.GetAttr("Key");
+            string keyAttr = NodeAttr(sid, pc, "Key", memo);
             if (keyAttr != null) { kt.Key = EnumConvert.ParseKeyCode(keyAttr); }
-            string modAttr = node.GetAttr("Modifiers");
+            string modAttr = NodeAttr(sid, pc, "Modifiers", memo);
             if (modAttr != null) { kt.Modifiers = KeyModifiers.Parse(modAttr); }
             trig = kt;
         } else if (tag == "StoryboardCompletedTrigger") {
             var sct = new StoryboardCompletedTrigger();
-            string sbAttr = node.GetAttr("Storyboard");
+            string sbAttr = NodeAttr(sid, pc, "Storyboard", memo);
             if (sbAttr != null && XamlStr.LooksLikeMarkupExtension(sbAttr)) {
                 DependencyObject sbBox = ResolveMarkupValue(sbAttr, ctx, host);
                 if (sbBox is Storyboard) { sct.Storyboard = sbBox as Storyboard; }
@@ -4374,69 +4477,91 @@ public static class XamlReader {
         }
 
         if (trig == null) { return null; }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode actNode = node.Children[i];
-            if (actNode.LocalName == "DataTrigger.Value" && trig is BehaviorDataTrigger) {
-                if (actNode.Children.Length > 0 && actNode.Children[0].LocalName == "Binding") {
-                    (trig as BehaviorDataTrigger).ValueBinding = ParseBindingElementNode(actNode.Children[0], ctx);
-                } else if (actNode.Children.Length > 0) {
-                    (trig as BehaviorDataTrigger).SetValueBox(BuildObjectNode(actNode.Children[0], ctx, host));
-                } else if (actNode.Text.Trim().Length > 0) {
-                    (trig as BehaviorDataTrigger).SetValueBox(DependencyObject.BoxString(actNode.Text.Trim()));
-                }
-                continue;
-            }
-            if (actNode.LocalName == "Interaction.Behaviors" || XamlStr.EndsWith(actNode.LocalName, ".Behaviors")) {
-                for (int b = 0; b < actNode.Children.Length; b += 1) {
-                    if (actNode.Children[b].LocalName == "ConditionBehavior") {
-                        AddConditionsFromBehaviorNode(actNode.Children[b], trig, ctx, host);
+        int actPc = pc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        while (actPc < endPc) {
+            int actEnd = Baml_NodeSubtreeEnd(sid, actPc);
+            string actLocal = NodeLocalName(sid, actPc, memo);
+            if (actLocal == "DataTrigger.Value" && trig is BehaviorDataTrigger) {
+                if (Baml_NodeChildCount(sid, actPc) > 0) {
+                    int valChild = actPc + 1;
+                    if (NodeLocalName(sid, valChild, memo) == "Binding") {
+                        (trig as BehaviorDataTrigger).ValueBinding = ParseBindingElementNode(sid, valChild, memo, ctx);
+                    } else {
+                        (trig as BehaviorDataTrigger).SetValueBox(BuildObjectNode(sid, valChild, memo, ctx, host));
+                    }
+                } else {
+                    string dvTxt = NodeText(sid, actPc, memo).Trim();
+                    if (dvTxt.Length > 0) {
+                        (trig as BehaviorDataTrigger).SetValueBox(DependencyObject.BoxString(dvTxt));
                     }
                 }
+                actPc = actEnd;
                 continue;
             }
-            TriggerAction act = BuildTriggerActionNode(actNode, ctx, host);
+            if (actLocal == "Interaction.Behaviors" || XamlStr.EndsWith(actLocal, ".Behaviors")) {
+                int b = actPc + 1;
+                while (b < actEnd) {
+                    if (NodeLocalName(sid, b, memo) == "ConditionBehavior") {
+                        AddConditionsFromBehaviorNode(sid, b, memo, trig, ctx, host);
+                    }
+                    b = Baml_NodeSubtreeEnd(sid, b);
+                }
+                actPc = actEnd;
+                continue;
+            }
+            TriggerAction act = BuildTriggerActionNode(sid, actPc, memo, ctx, host);
             if (act != null) { trig.AddAction(act); }
+            actPc = actEnd;
         }
         return trig;
     }
 
     private static void AddConditionsFromBehaviorNode(
-        XamlXmlNode node, BehaviorTriggerBase trig, XamlBuildContext ctx, UIElement host) {
-        if (node == null || trig == null) { return; }
-        for (int i = 0; i < node.Children.Length; i += 1) {
-            XamlXmlNode ch = node.Children[i];
-            if (ch.LocalName == "ConditionalExpression" || XamlStr.EndsWith(ch.LocalName, ".Condition")) {
-                XamlXmlNode exprNode = ch.LocalName == "ConditionalExpression" ? ch :
-                    (ch.Children.Length > 0 ? ch.Children[0] : null);
-                if (exprNode == null) { continue; }
-                for (int c = 0; c < exprNode.Children.Length; c += 1) {
-                    XamlXmlNode ccNode = exprNode.Children[c];
-                    if (ccNode.LocalName == "ComparisonCondition") {
-                        string leftAttr = ccNode.GetAttr("LeftOperand");
-                        string opAttr = ccNode.GetAttr("Operator");
-                        string rightAttr = ccNode.GetAttr("RightOperand");
-                        string path = leftAttr == null ? "" : leftAttr;
-                        string elemName = "";
-                        if (leftAttr != null && XamlStr.LooksLikeMarkupExtension(leftAttr)) {
-                            XamlParsedBinding spec = ParseBindingSpec(leftAttr, ctx);
-                            path = spec.Path;
-                            elemName = spec.ElementName;
+        int sid, int pc, XamlBamlMemo memo, BehaviorTriggerBase trig, XamlBuildContext ctx, UIElement host) {
+        if (trig == null) { return; }
+        int ch = pc + 1;
+        int endPc = Baml_NodeSubtreeEnd(sid, pc);
+        while (ch < endPc) {
+            string chLocal = NodeLocalName(sid, ch, memo);
+            if (chLocal == "ConditionalExpression" || XamlStr.EndsWith(chLocal, ".Condition")) {
+                int exprPc = chLocal == "ConditionalExpression"
+                    ? ch
+                    : (Baml_NodeChildCount(sid, ch) > 0 ? (ch + 1) : -1);
+                if (exprPc >= 0) {
+                    int ccPc = exprPc + 1;
+                    int exprEnd = Baml_NodeSubtreeEnd(sid, exprPc);
+                    while (ccPc < exprEnd) {
+                        if (NodeLocalName(sid, ccPc, memo) == "ComparisonCondition") {
+                            string leftAttr = NodeAttr(sid, ccPc, "LeftOperand", memo);
+                            string opAttr = NodeAttr(sid, ccPc, "Operator", memo);
+                            string rightAttr = NodeAttr(sid, ccPc, "RightOperand", memo);
+                            string path = leftAttr == null ? "" : leftAttr;
+                            string elemName = "";
+                            if (leftAttr != null && XamlStr.LooksLikeMarkupExtension(leftAttr)) {
+                                XamlParsedBinding spec = ParseBindingSpec(leftAttr, ctx);
+                                path = spec.Path;
+                                elemName = spec.ElementName;
+                            }
+                            DependencyObject rBox = rightAttr != null
+                                ? (XamlStr.LooksLikeMarkupExtension(rightAttr) ? ResolveMarkupValue(rightAttr, ctx, host) : DependencyObject.BoxString(rightAttr))
+                                : null;
+                            trig.AddCondition(new ComparisonCondition(path, opAttr == null ? "Equal" : opAttr, rBox, elemName));
                         }
-                        DependencyObject rBox = rightAttr != null
-                            ? (XamlStr.LooksLikeMarkupExtension(rightAttr) ? ResolveMarkupValue(rightAttr, ctx, host) : DependencyObject.BoxString(rightAttr))
-                            : null;
-                        trig.AddCondition(new ComparisonCondition(path, opAttr == null ? "Equal" : opAttr, rBox, elemName));
+                        ccPc = Baml_NodeSubtreeEnd(sid, ccPc);
                     }
                 }
             }
+            ch = Baml_NodeSubtreeEnd(sid, ch);
         }
     }
 
-    private static void ApplyActionTargetAttrs(TriggerAction act, XamlXmlNode node, XamlBuildContext ctx) {
-        if (act == null || node == null) { return; }
-        string tn = node.GetAttr("TargetName");
+    private static void ApplyActionTargetAttrs(
+        TriggerAction act, int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx) {
+        if (act == null) { return; }
+        string tn = NodeAttr(sid, pc, "TargetName", memo);
         if (tn != null) { act.TargetName = tn; }
-        string toAttr = node.GetAttr("TargetObject");
+        string toAttr = NodeAttr(sid, pc, "TargetObject", memo);
         if (toAttr != null && XamlStr.LooksLikeMarkupExtension(toAttr)) {
             string kind = XamlStr.ExtractExtType(toAttr);
             if (kind == "Binding" || kind == "TemplateBinding") {
@@ -4448,16 +4573,16 @@ public static class XamlReader {
     }
 
     private static TriggerAction BuildTriggerActionNode(
-        XamlXmlNode node, XamlBuildContext ctx, UIElement host) {
-        string tag = node.LocalName;
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx, UIElement host) {
+        string tag = NodeLocalName(sid, pc, memo);
         if (tag == "ChangePropertyAction") {
             var act = new ChangePropertyAction();
-            string pn = node.GetAttr("PropertyName");
+            string pn = NodeAttr(sid, pc, "PropertyName", memo);
             if (pn != null) { act.PropertyName = XamlStr.StripOuterParens(pn); }
-            ApplyActionTargetAttrs(act, node, ctx);
-            string an = node.GetNameAttr();
+            ApplyActionTargetAttrs(act, sid, pc, memo, ctx);
+            string an = NodeNameAttr(sid, pc, memo);
             if (an.Length > 0) { act.ActionName = an; }
-            string valAttr = node.GetAttr("Value");
+            string valAttr = NodeAttr(sid, pc, "Value", memo);
             if (valAttr != null) {
                 if (XamlStr.LooksLikeMarkupExtension(valAttr)) {
                     string kind = XamlStr.ExtractExtType(valAttr);
@@ -4474,24 +4599,24 @@ public static class XamlReader {
         }
         if (tag == "ControlStoryboardAction") {
             var csa = new ControlStoryboardAction();
-            string sbAttr = node.GetAttr("Storyboard");
+            string sbAttr = NodeAttr(sid, pc, "Storyboard", memo);
             if (sbAttr != null && XamlStr.LooksLikeMarkupExtension(sbAttr)) {
                 DependencyObject sbBox = ResolveMarkupValue(sbAttr, ctx, host);
                 if (sbBox is Storyboard) { csa.Storyboard = sbBox as Storyboard; }
             }
-            string opt = node.GetAttr("ControlStoryboardOption");
+            string opt = NodeAttr(sid, pc, "ControlStoryboardOption", memo);
             if (opt != null) { csa.ControlStoryboardOption = opt; }
             return csa;
         }
         if (tag == "InvokeCommandAction") {
             var ica = new InvokeCommandAction();
-            ApplyActionTargetAttrs(ica, node, ctx);
-            string cmdAttr = node.GetAttr("Command");
+            ApplyActionTargetAttrs(ica, sid, pc, memo, ctx);
+            string cmdAttr = NodeAttr(sid, pc, "Command", memo);
             if (cmdAttr != null && XamlStr.LooksLikeMarkupExtension(cmdAttr)) {
                 XamlParsedBinding cpb = ParseBindingSpec(cmdAttr, ctx);
                 ica.CommandPath = cpb.Path;
             }
-            string cpAttr = node.GetAttr("CommandParameter");
+            string cpAttr = NodeAttr(sid, pc, "CommandParameter", memo);
             if (cpAttr != null) {
                 if (XamlStr.LooksLikeMarkupExtension(cpAttr)) {
                     string cpKind = XamlStr.ExtractExtType(cpAttr);
@@ -4508,59 +4633,59 @@ public static class XamlReader {
                     ica.SetCommandParameter(cpAttr);
                 }
             }
-            string pea = node.GetAttr("PassEventArgsToCommand");
+            string pea = NodeAttr(sid, pc, "PassEventArgsToCommand", memo);
             if (pea != null) { ica.PassEventArgsToCommand = ParseUtil.ParseBool(pea, false); }
             return ica;
         }
         if (tag == "PlaySoundAction") {
             var psa = new PlaySoundAction();
-            string srcAttr = node.GetAttr("Source");
+            string srcAttr = NodeAttr(sid, pc, "Source", memo);
             if (srcAttr != null) { psa.Source = srcAttr; }
-            string volAttr = node.GetAttr("Volume");
+            string volAttr = NodeAttr(sid, pc, "Volume", memo);
             if (volAttr != null) { psa.Volume = ParseUtil.ParseFloat(volAttr, 1.0f); }
             return psa;
         }
         if (tag == "RemoveElementAction") {
             var rea = new RemoveElementAction();
-            ApplyActionTargetAttrs(rea, node, ctx);
+            ApplyActionTargetAttrs(rea, sid, pc, memo, ctx);
             return rea;
         }
         if (tag == "GoToStateAction") {
             var gts = new GoToStateAction();
-            string sn = node.GetAttr("StateName");
+            string sn = NodeAttr(sid, pc, "StateName", memo);
             if (sn != null) { gts.StateName = sn; }
-            ApplyActionTargetAttrs(gts, node, ctx);
-            string ut = node.GetAttr("UseTransitions");
+            ApplyActionTargetAttrs(gts, sid, pc, memo, ctx);
+            string ut = NodeAttr(sid, pc, "UseTransitions", memo);
             if (ut != null) { gts.UseTransitions = ParseUtil.ParseBool(ut, true); }
             return gts;
         }
         if (tag == "SetFocusAction") {
             var sfa = new SetFocusAction();
-            ApplyActionTargetAttrs(sfa, node, ctx);
+            ApplyActionTargetAttrs(sfa, sid, pc, memo, ctx);
             return sfa;
         }
         return null;
     }
 
     private static BehaviorBase BuildBehaviorNode(
-        XamlXmlNode node, XamlBuildContext ctx, UIElement host) {
-        string tag = node.LocalName;
+        int sid, int pc, XamlBamlMemo memo, XamlBuildContext ctx, UIElement host) {
+        string tag = NodeLocalName(sid, pc, memo);
         if (tag == "MouseDragElementBehavior") {
             var mdb = new MouseDragElementBehavior();
-            string c = node.GetAttr("ConstrainToParentBounds");
+            string c = NodeAttr(sid, pc, "ConstrainToParentBounds", memo);
             if (c != null) { mdb.ConstrainToParentBounds = ParseUtil.ParseBool(c, false); }
             return mdb;
         }
         if (tag == "TranslateZoomRotateBehavior") {
             var tzb = new TranslateZoomRotateBehavior();
-            string sg = node.GetAttr("SupportedGestures");
+            string sg = NodeAttr(sid, pc, "SupportedGestures", memo);
             if (sg != null) { tzb.SupportedGestures = sg; }
             return tzb;
         }
         if (tag == "BackgroundEffectBehavior") {
             var beb = new BackgroundEffectBehavior();
-            if (node.Children.Length > 0) {
-                DependencyObject effBox = BuildObjectNode(node.Children[0], ctx, host);
+            if (Baml_NodeChildCount(sid, pc) > 0) {
+                DependencyObject effBox = BuildObjectNode(sid, pc + 1, memo, ctx, host);
                 if (effBox is Effect) { beb.Effect = effBox as Effect; }
             }
             return beb;

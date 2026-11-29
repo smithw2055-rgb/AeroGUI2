@@ -1,73 +1,282 @@
 #include "aero/visual/NativeXmlDomBridge.hpp"
 
-#include "aero/core/StringUtils.hpp"
+#include "aero/visual/XamlBinaryStream.hpp"
 
-#include <algorithm>
-#include <cstddef>
-#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace aero {
 
 namespace {
 
-struct FastXmlAttr {
-    std::string name;
-    std::string value;
+inline constexpr std::size_t kMaxCachedUriBamlStreams = 64u;
+
+enum class BamlStreamLifetime : std::uint8_t {
+    Transient = 0,
+    UriCached = 1,
+    TemplateSlice = 2,
 };
 
-struct FastXmlNode {
-    std::string rawName;
-    std::string localName;
-    std::string text;
-    std::vector<FastXmlAttr> attrs;
-    std::int32_t parentId = -1;
-    std::int32_t childCount = 0;
-    bool lastChildIsLineBreak = false;
-    bool hasPrefix = false;
+struct BamlStreamEntry {
+    std::int32_t id = 0;
+    BamlStreamLifetime lifetime = BamlStreamLifetime::Transient;
+    std::string uri;
+    std::shared_ptr<AeroBamlModule> module;
 };
 
-struct FastXmlScratch {
-    std::vector<FastXmlNode> nodes;
+class BamlStreamRegistry final {
+public:
+    [[nodiscard]] std::int32_t CompileTransient(std::string_view xmlOrBaml) {
+        auto mod = ParseOrDeserialize(xmlOrBaml, false);
+        if (!mod) {
+            return -1;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::int32_t id = NextIdLocked();
+        BamlStreamEntry entry{};
+        entry.id = id;
+        entry.lifetime = BamlStreamLifetime::Transient;
+        entry.module = std::move(mod);
+        streams_[id] = std::move(entry);
+        return id;
+    }
+
+    void ReleaseStream(std::int32_t streamId) {
+        if (streamId <= 0) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = streams_.find(streamId);
+        if (it == streams_.end()) {
+            return;
+        }
+        // Only transient one-shot streams are freed immediately on ReleaseStream;
+        // URI-cached and pinned TemplateSlice streams remain valid until cache clear.
+        if (it->second.lifetime == BamlStreamLifetime::Transient) {
+            streams_.erase(it);
+        }
+    }
+
+    [[nodiscard]] std::int32_t LookupCachedUri(std::string_view uri) {
+        if (uri.empty()) {
+            return -1;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (std::size_t i = uriLruOrder_.size(); i > 0u; --i) {
+            const std::int32_t id = uriLruOrder_[i - 1u];
+            const auto it = streams_.find(id);
+            if (it != streams_.end() && it->second.uri == uri) {
+                if (i < uriLruOrder_.size()) {
+                    uriLruOrder_.erase(uriLruOrder_.begin() + static_cast<std::ptrdiff_t>(i - 1u));
+                    uriLruOrder_.push_back(id);
+                }
+                return id;
+            }
+        }
+        return -1;
+    }
+
+    [[nodiscard]] std::int32_t CompileCachedUri(std::string_view uri, std::string_view xmlOrBaml) {
+        auto mod = ParseOrDeserialize(xmlOrBaml, true);
+        if (!mod) {
+            return -1;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Replace existing entry if same URI already cached
+        for (std::size_t i = 0u; i < uriLruOrder_.size(); ++i) {
+            const std::int32_t existingId = uriLruOrder_[i];
+            const auto it = streams_.find(existingId);
+            if (it != streams_.end() && it->second.uri == uri) {
+                it->second.module = std::move(mod);
+                uriLruOrder_.erase(uriLruOrder_.begin() + static_cast<std::ptrdiff_t>(i));
+                uriLruOrder_.push_back(existingId);
+                return existingId;
+            }
+        }
+
+        while (uriLruOrder_.size() >= kMaxCachedUriBamlStreams) {
+            const std::int32_t oldestId = uriLruOrder_.front();
+            uriLruOrder_.erase(uriLruOrder_.begin());
+            streams_.erase(oldestId);
+        }
+
+        const std::int32_t id = NextIdLocked();
+        BamlStreamEntry entry{};
+        entry.id = id;
+        entry.lifetime = BamlStreamLifetime::UriCached;
+        entry.uri = std::string(uri);
+        entry.module = std::move(mod);
+        streams_[id] = std::move(entry);
+        uriLruOrder_.push_back(id);
+        return id;
+    }
+
+    [[nodiscard]] std::int32_t SliceTemplateSubtree(std::int32_t srcStreamId, std::uint32_t rootNodeIdx) {
+        std::shared_ptr<const AeroBamlModule> srcMod = FindModule(srcStreamId);
+        if (!srcMod) {
+            return -1;
+        }
+        auto sliced = std::make_shared<AeroBamlModule>();
+        if (!ExtractBamlSubtree(*srcMod, rootNodeIdx, *sliced)) {
+            return -1;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::int32_t id = NextIdLocked();
+        BamlStreamEntry entry{};
+        entry.id = id;
+        entry.lifetime = BamlStreamLifetime::TemplateSlice;
+        entry.module = std::move(sliced);
+        streams_[id] = std::move(entry);
+        return id;
+    }
+
+    void ClearUriCache() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const std::int32_t id : uriLruOrder_) {
+            streams_.erase(id);
+        }
+        uriLruOrder_.clear();
+    }
+
+    void ClearAllForTesting() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        streams_.clear();
+        uriLruOrder_.clear();
+        lastLookupId_ = -1;
+        lastLookupMod_.reset();
+    }
+
+    [[nodiscard]] std::shared_ptr<const AeroBamlModule> FindModule(std::int32_t streamId) {
+        if (streamId <= 0) {
+            return nullptr;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (streamId == lastLookupId_ && lastLookupMod_) {
+            return lastLookupMod_;
+        }
+        const auto it = streams_.find(streamId);
+        if (it == streams_.end()) {
+            return nullptr;
+        }
+        lastLookupId_ = streamId;
+        lastLookupMod_ = it->second.module;
+        return lastLookupMod_;
+    }
+
+    [[nodiscard]] std::size_t TotalResidentBytes() const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::size_t sum = 0u;
+        for (const auto& kv : streams_) {
+            if (kv.second.module) {
+                sum += kv.second.module->ResidentBytes();
+            }
+        }
+        return sum;
+    }
+
+    [[nodiscard]] std::size_t LiveStreamCount() const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return streams_.size();
+    }
+
+    [[nodiscard]] std::size_t CachedUriCount() const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return uriLruOrder_.size();
+    }
+
+private:
+    [[nodiscard]] static std::shared_ptr<AeroBamlModule> ParseOrDeserialize(
+        std::string_view input,
+        bool shrinkToFit) {
+        if (input.empty()) {
+            return nullptr;
+        }
+        auto mod = std::make_shared<AeroBamlModule>();
+        if (HasAeroBamlMagic(input.data(), input.size())) {
+            if (!DeserializeBaml(
+                    reinterpret_cast<const std::uint8_t*>(input.data()),
+                    input.size(),
+                    *mod)) {
+                return nullptr;
+            }
+        } else {
+            if (!CompileXmlToBaml(input, *mod)) {
+                return nullptr;
+            }
+        }
+        if (shrinkToFit) {
+            mod->ShrinkToFit();
+        }
+        return mod;
+    }
+
+    [[nodiscard]] std::int32_t NextIdLocked() noexcept {
+        if (nextStreamId_ >= 2147483000) {
+            nextStreamId_ = 1;
+        }
+        while (streams_.find(nextStreamId_) != streams_.end()) {
+            ++nextStreamId_;
+        }
+        return nextStreamId_++;
+    }
+
+    mutable std::mutex mutex_;
+    std::int32_t nextStreamId_ = 1;
+    std::unordered_map<std::int32_t, BamlStreamEntry> streams_;
+    std::vector<std::int32_t> uriLruOrder_;
+    std::int32_t lastLookupId_ = -1;
+    std::shared_ptr<const AeroBamlModule> lastLookupMod_;
 };
 
-[[nodiscard]] FastXmlScratch& ThreadXmlScratch() noexcept {
-    static thread_local FastXmlScratch tlsXmlScratch;
-    return tlsXmlScratch;
+[[nodiscard]] BamlStreamRegistry& GlobalBamlRegistry() noexcept {
+    static BamlStreamRegistry registry;
+    return registry;
 }
 
-[[nodiscard]] constexpr bool IsXmlSpace(char c) noexcept {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+// Per-thread 1-slot hot cache so consecutive cursor operations on the same streamId
+// during BuildObjectNode pay zero mutex lock overhead!
+struct ThreadHotBamlSlot {
+    std::int32_t streamId = -1;
+    std::shared_ptr<const AeroBamlModule> mod;
+};
+
+[[nodiscard]] ThreadHotBamlSlot& ThreadHotBaml() noexcept {
+    static thread_local ThreadHotBamlSlot tlsSlot;
+    return tlsSlot;
 }
 
-[[nodiscard]] constexpr std::string_view TrimXmlView(std::string_view sv) noexcept {
-    std::size_t b = 0u;
-    std::size_t e = sv.size();
-    while (b < e && IsXmlSpace(sv[b])) {
-        ++b;
+[[nodiscard]] const AeroBamlModule* ResolveBamlFast(std::int32_t streamId) noexcept {
+    if (streamId <= 0) {
+        return nullptr;
     }
-    while (e > b && IsXmlSpace(sv[e - 1u])) {
-        --e;
+    auto& hot = ThreadHotBaml();
+    if (hot.streamId == streamId && hot.mod) {
+        return hot.mod.get();
     }
-    return sv.substr(b, e - b);
+    auto found = GlobalBamlRegistry().FindModule(streamId);
+    if (!found) {
+        return nullptr;
+    }
+    hot.streamId = streamId;
+    hot.mod = std::move(found);
+    return hot.mod.get();
 }
 
-[[nodiscard]] constexpr std::string_view StripPrefixView(
-    std::string_view sv,
-    bool& outHasPrefix) noexcept {
-    const std::size_t colon = sv.rfind(':');
-    if (colon != std::string_view::npos && colon + 1u < sv.size()) {
-        outHasPrefix = true;
-        return sv.substr(colon + 1u);
+void InvalidateThreadHotBaml(std::int32_t streamId = -1) noexcept {
+    auto& hot = ThreadHotBaml();
+    if (streamId < 0 || hot.streamId == streamId) {
+        hot.streamId = -1;
+        hot.mod.reset();
     }
-    outHasPrefix = false;
-    return sv;
 }
 
-[[nodiscard]] std::int64_t ArgXmlInt(ValueSpan args, std::size_t idx) noexcept {
+[[nodiscard]] std::int64_t ArgBamlInt(ValueSpan args, std::size_t idx) noexcept {
     if (idx >= args.size()) {
         return 0;
     }
@@ -82,302 +291,26 @@ struct FastXmlScratch {
     return 0;
 }
 
-[[nodiscard]] std::string DecodeXmlEntities(std::string_view raw) {
-    const std::size_t firstAmp = raw.find('&');
-    if (firstAmp == std::string_view::npos) {
-        return std::string(raw);
-    }
-    std::string out;
-    out.reserve(raw.size());
-    std::size_t pos = 0u;
-    while (pos < raw.size()) {
-        const std::size_t amp = raw.find('&', pos);
-        if (amp == std::string_view::npos) {
-            out.append(raw.data() + pos, raw.size() - pos);
-            break;
-        }
-        out.append(raw.data() + pos, amp - pos);
-        const std::size_t semi = raw.find(';', amp + 1u);
-        if (semi != std::string_view::npos && semi > amp + 1u && semi - amp <= 12u) {
-            const std::string_view ent = raw.substr(amp + 1u, semi - (amp + 1u));
-            if (ent == "lt") { out.push_back('<'); pos = semi + 1u; continue; }
-            if (ent == "gt") { out.push_back('>'); pos = semi + 1u; continue; }
-            if (ent == "quot") { out.push_back('"'); pos = semi + 1u; continue; }
-            if (ent == "apos") { out.push_back('\''); pos = semi + 1u; continue; }
-            if (ent == "amp") { out.push_back('&'); pos = semi + 1u; continue; }
-            if (ent.size() > 1u && ent[0] == '#') {
-                std::uint32_t cp = 0u;
-                bool valid = true;
-                if (ent.size() > 2u && (ent[1] == 'x' || ent[1] == 'X')) {
-                    for (std::size_t k = 2u; k < ent.size(); ++k) {
-                        const char hc = ent[k];
-                        std::uint32_t d = 16u;
-                        if (hc >= '0' && hc <= '9') d = static_cast<std::uint32_t>(hc - '0');
-                        else if (hc >= 'a' && hc <= 'f') d = static_cast<std::uint32_t>(10 + (hc - 'a'));
-                        else if (hc >= 'A' && hc <= 'F') d = static_cast<std::uint32_t>(10 + (hc - 'A'));
-                        if (d >= 16u) { valid = false; break; }
-                        cp = cp * 16u + d;
-                        if (cp > 0x10FFFFu) { valid = false; break; }
-                    }
-                } else {
-                    for (std::size_t k = 1u; k < ent.size(); ++k) {
-                        const char dc = ent[k];
-                        if (dc < '0' || dc > '9') { valid = false; break; }
-                        cp = cp * 10u + static_cast<std::uint32_t>(dc - '0');
-                        if (cp > 0x10FFFFu) { valid = false; break; }
-                    }
-                }
-                if (valid && cp > 0u && cp <= 0x10FFFFu && !(cp >= 0xD800u && cp <= 0xDFFFu)) {
-                    str::AppendUtf8CodePoint(out, cp);
-                    pos = semi + 1u;
-                    continue;
-                }
-            }
-        }
-        out.push_back('&');
-        pos = amp + 1u;
-    }
-    return out;
-}
-
-std::int64_t ParseXmlIntoScratch(std::string_view src) {
-    auto& scratch = ThreadXmlScratch();
-    scratch.nodes.clear();
-
-    if (src.size() >= 3u &&
-        static_cast<unsigned char>(src[0]) == 0xEFu &&
-        static_cast<unsigned char>(src[1]) == 0xBBu &&
-        static_cast<unsigned char>(src[2]) == 0xBFu) {
-        src.remove_prefix(3u);
-    }
-    const std::size_t firstLt = src.find('<');
-    if (firstLt == std::string_view::npos) {
-        return 0;
-    }
-    src.remove_prefix(firstLt);
-    scratch.nodes.reserve(std::max<std::size_t>(32u, src.size() / 64u));
-
-    auto appendChildNode = [&](std::int32_t parentId, std::string raw, std::string local, bool hasPfx, std::string txt) -> std::int32_t {
-        const auto id = static_cast<std::int32_t>(scratch.nodes.size());
-        FastXmlNode n;
-        n.rawName = std::move(raw);
-        n.localName = std::move(local);
-        n.text = std::move(txt);
-        n.parentId = parentId;
-        n.hasPrefix = hasPfx;
-        if (parentId >= 0 && static_cast<std::size_t>(parentId) < scratch.nodes.size()) {
-            auto& p = scratch.nodes[static_cast<std::size_t>(parentId)];
-            p.childCount += 1;
-            p.lastChildIsLineBreak = (n.localName == "LineBreak");
-        }
-        scratch.nodes.push_back(std::move(n));
-        return id;
-    };
-
-    auto appendTextSegment = [&](std::int32_t parentId, std::string_view rawSeg) {
-        if (parentId < 0 || rawSeg.empty()) {
-            return;
-        }
-        std::string decoded = DecodeXmlEntities(rawSeg);
-        if (decoded.empty()) {
-            return;
-        }
-        const std::string_view tr = TrimXmlView(decoded);
-        const std::string_view pLocal = scratch.nodes[static_cast<std::size_t>(parentId)].localName;
-        const bool isInline = (pLocal == "TextBlock" || pLocal == "Span" || pLocal == "Bold" ||
-                               pLocal == "Italic" || pLocal == "Underline" || pLocal == "Hyperlink");
-        if (isInline) {
-            if (tr.empty()) {
-                (void)appendChildNode(parentId, "#ws", "#ws", false, std::string{});
-            } else {
-                const bool hasLead = IsXmlSpace(decoded.front());
-                const bool hasTrail = IsXmlSpace(decoded.back());
-                const auto& pRef = scratch.nodes[static_cast<std::size_t>(parentId)];
-                if (hasLead && pRef.childCount > 0 && !pRef.lastChildIsLineBreak) {
-                    (void)appendChildNode(parentId, "#ws", "#ws", false, std::string{});
-                }
-                (void)appendChildNode(parentId, "#text", "#text", false, std::string(tr));
-                scratch.nodes[static_cast<std::size_t>(parentId)].text += decoded;
-                if (hasTrail) {
-                    (void)appendChildNode(parentId, "#ws", "#ws", false, std::string{});
-                }
-            }
-            return;
-        }
-        if (!tr.empty()) {
-            if (pLocal == "ItemsControl" || pLocal == "ListBox" || pLocal == "ListView" || pLocal == "ComboBox") {
-                (void)appendChildNode(parentId, "#text", "#text", false, std::string(tr));
-            }
-            scratch.nodes[static_cast<std::size_t>(parentId)].text += decoded;
-        }
-    };
-
-    std::vector<std::int32_t> stack;
-    stack.reserve(32u);
-    std::size_t maxAttrs = 0u;
-    std::size_t pos = 0u;
-    const std::size_t len = src.size();
-    while (pos < len) {
-        if (scratch.nodes.size() >= 262143u || maxAttrs >= 1024u) {
-            std::vector<FastXmlNode>().swap(scratch.nodes);
-            return -1;
-        }
-        const std::size_t lt = src.find('<', pos);
-        if (lt == std::string_view::npos) {
-            if (!stack.empty() && pos < len) {
-                appendTextSegment(stack.back(), src.substr(pos));
-            }
-            break;
-        }
-        if (lt > pos && !stack.empty()) {
-            appendTextSegment(stack.back(), src.substr(pos, lt - pos));
-        }
-        if (lt + 1u >= len) {
-            break;
-        }
-
-        if (lt + 4u <= len && src.substr(lt, 4u) == "<!--") {
-            const std::size_t endCom = src.find("-->", lt + 4u);
-            if (endCom == std::string_view::npos) break;
-            pos = endCom + 3u;
-            continue;
-        }
-        if (lt + 9u <= len && src.substr(lt, 9u) == "<![CDATA[") {
-            const std::size_t endCd = src.find("]]>", lt + 9u);
-            if (endCd == std::string_view::npos) break;
-            if (!stack.empty()) {
-                scratch.nodes[static_cast<std::size_t>(stack.back())].text.append(
-                    src.data() + lt + 9u, endCd - (lt + 9u));
-            }
-            pos = endCd + 3u;
-            continue;
-        }
-        const char c1 = src[lt + 1u];
-        if (c1 == '?' || c1 == '!') {
-            const std::size_t gt = src.find('>', lt + 2u);
-            if (gt == std::string_view::npos) break;
-            pos = gt + 1u;
-            continue;
-        }
-
-        std::size_t gt = std::string_view::npos;
-        char quote = '\0';
-        for (std::size_t k = lt + 1u; k < len; ++k) {
-            const char ch = src[k];
-            if (quote != '\0') {
-                if (ch == quote) quote = '\0';
-            } else {
-                if (ch == '"' || ch == '\'') quote = ch;
-                else if (ch == '>') { gt = k; break; }
-            }
-        }
-        if (gt == std::string_view::npos) {
-            break;
-        }
-
-        std::string_view header = TrimXmlView(src.substr(lt + 1u, gt - (lt + 1u)));
-        pos = gt + 1u;
-        if (header.empty()) {
-            continue;
-        }
-
-        if (header.front() == '/') {
-            const std::string_view closeRaw = TrimXmlView(header.substr(1u));
-            bool dummyPfx = false;
-            const std::string_view closeLocal = StripPrefixView(closeRaw, dummyPfx);
-            while (!stack.empty()) {
-                const std::int32_t poppedId = stack.back();
-                stack.pop_back();
-                const auto& popped = scratch.nodes[static_cast<std::size_t>(poppedId)];
-                if (popped.rawName == closeRaw || popped.localName == closeLocal) {
-                    break;
-                }
-            }
-            continue;
-        }
-
-        bool selfClosing = false;
-        if (!header.empty() && header.back() == '/') {
-            selfClosing = true;
-            header = TrimXmlView(header.substr(0u, header.size() - 1u));
-        }
-        std::size_t nameEnd = 0u;
-        while (nameEnd < header.size() && !IsXmlSpace(header[nameEnd])) {
-            ++nameEnd;
-        }
-        const std::string_view rawNameSv = header.substr(0u, nameEnd);
-        bool hasPfx = false;
-        const std::string_view localNameSv = StripPrefixView(rawNameSv, hasPfx);
-        const std::int32_t parentId = stack.empty() ? -1 : stack.back();
-        const std::int32_t nodeId = appendChildNode(
-            parentId, std::string(rawNameSv), std::string(localNameSv), hasPfx, std::string{});
-
-        if (nameEnd < header.size()) {
-            const std::string_view attrText = header.substr(nameEnd);
-            std::size_t ai = 0u;
-            const std::size_t alen = attrText.size();
-            auto& attrVec = scratch.nodes[static_cast<std::size_t>(nodeId)].attrs;
-            while (ai < alen) {
-                while (ai < alen && IsXmlSpace(attrText[ai])) ++ai;
-                if (ai >= alen) break;
-                const std::size_t aStart = ai;
-                while (ai < alen && attrText[ai] != '=' && !IsXmlSpace(attrText[ai])) ++ai;
-                const std::string_view aName = TrimXmlView(attrText.substr(aStart, ai - aStart));
-                const bool skipAttr =
-                    aName.empty() ||
-                    aName == "xmlns" ||
-                    str::StartsWith(aName, "xmlns:") ||
-                    str::StartsWith(aName, "mc:") ||
-                    str::StartsWith(aName, "d:") ||
-                    aName == "SnapsToDevicePixels" ||
-                    aName == "UseLayoutRounding";
-                while (ai < alen && IsXmlSpace(attrText[ai])) ++ai;
-                if (ai >= alen || attrText[ai] != '=') {
-                    if (!skipAttr) {
-                        attrVec.push_back(FastXmlAttr{std::string(aName), std::string{}});
-                    }
-                    continue;
-                }
-                ++ai;
-                while (ai < alen && IsXmlSpace(attrText[ai])) ++ai;
-                if (ai >= alen) break;
-                const char aq = attrText[ai];
-                if (aq == '"' || aq == '\'') {
-                    ++ai;
-                    const std::size_t vStart = ai;
-                    while (ai < alen && attrText[ai] != aq) ++ai;
-                    if (!skipAttr) {
-                        attrVec.push_back(FastXmlAttr{
-                            std::string(aName),
-                            DecodeXmlEntities(attrText.substr(vStart, ai - vStart))});
-                    }
-                    if (ai < alen) ++ai;
-                } else {
-                    const std::size_t vStart = ai;
-                    while (ai < alen && !IsXmlSpace(attrText[ai])) ++ai;
-                    if (!skipAttr) {
-                        attrVec.push_back(FastXmlAttr{
-                            std::string(aName),
-                            DecodeXmlEntities(attrText.substr(vStart, ai - vStart))});
-                    }
-                }
-            }
-            maxAttrs = std::max(maxAttrs, attrVec.size());
-        }
-
-        if (!selfClosing) {
-            stack.push_back(nodeId);
-        }
-    }
-
-    if (scratch.nodes.size() >= 262143u || maxAttrs >= 1024u) {
-        std::vector<FastXmlNode>().swap(scratch.nodes);
-        return -1;
-    }
-    return static_cast<std::int64_t>(scratch.nodes.size());
+[[nodiscard]] float BitsToFloat(std::uint32_t bits) noexcept {
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
 }
 
 } // namespace
+
+std::size_t GetTotalResidentBamlStreamBytes() noexcept {
+    return GlobalBamlRegistry().TotalResidentBytes();
+}
+
+std::size_t GetLiveBamlStreamCount() noexcept {
+    return GlobalBamlRegistry().LiveStreamCount();
+}
+
+void ClearAllBamlStreamsForTesting() noexcept {
+    InvalidateThreadHotBaml(-1);
+    GlobalBamlRegistry().ClearAllForTesting();
+}
 
 bool RegisterNativeXmlDomBindings(
     BindingRegistry& bindings,
@@ -400,78 +333,274 @@ bool RegisterNativeXmlDomBindings(
     };
 
     bool ok = true;
-    ok &= bindVal("Xml_ParseDocument", [backend](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+
+    ok &= bindVal("Baml_CompileTransient", [backend](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
         std::string scratch;
         const std::string_view xmlView = ExtractStringArgView(backend, args, 0u, scratch);
-        return UnifiedValue{ParseXmlIntoScratch(xmlView)};
+        return UnifiedValue{static_cast<std::int64_t>(GlobalBamlRegistry().CompileTransient(xmlView))};
     });
-    ok &= bindVoid("Xml_ClearDocument", [](const rs_bc::FunctionReference&, ValueSpan, RuntimeError&) -> std::optional<UnifiedValue> {
-        std::vector<FastXmlNode>().swap(ThreadXmlScratch().nodes);
+
+    ok &= bindVoid("Baml_ReleaseStream", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto sid = static_cast<std::int32_t>(ArgBamlInt(args, 0u));
+        InvalidateThreadHotBaml(sid);
+        GlobalBamlRegistry().ReleaseStream(sid);
         return UnifiedValue{std::int64_t{0}};
     });
-    ok &= bindVal("Xml_NodeMeta", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
-        const auto& nodes = ThreadXmlScratch().nodes;
-        const auto idx = ArgXmlInt(args, 0u);
-        if (idx < 0 || static_cast<std::size_t>(idx) >= nodes.size()) {
+
+    ok &= bindVal("Baml_LookupCachedUri", [backend](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        std::string scratch;
+        const std::string_view uriView = ExtractStringArgView(backend, args, 0u, scratch);
+        return UnifiedValue{static_cast<std::int64_t>(GlobalBamlRegistry().LookupCachedUri(uriView))};
+    });
+
+    ok &= bindVal("Baml_CompileCachedUri", [backend](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        std::string uriScratch;
+        std::string xmlScratch;
+        const std::string_view uriView = ExtractStringArgView(backend, args, 0u, uriScratch);
+        const std::string_view xmlView = ExtractStringArgView(backend, args, 1u, xmlScratch);
+        InvalidateThreadHotBaml(-1);
+        return UnifiedValue{static_cast<std::int64_t>(GlobalBamlRegistry().CompileCachedUri(uriView, xmlView))};
+    });
+
+    ok &= bindVal("Baml_SliceSubtree", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto sid = static_cast<std::int32_t>(ArgBamlInt(args, 0u));
+        const auto rootIdx = static_cast<std::uint32_t>(ArgBamlInt(args, 1u));
+        return UnifiedValue{static_cast<std::int64_t>(GlobalBamlRegistry().SliceTemplateSubtree(sid, rootIdx))};
+    });
+
+    ok &= bindVoid("Baml_ClearUriCache", [](const rs_bc::FunctionReference&, ValueSpan, RuntimeError&) -> std::optional<UnifiedValue> {
+        InvalidateThreadHotBaml(-1);
+        GlobalBamlRegistry().ClearUriCache();
+        return UnifiedValue{std::int64_t{0}};
+    });
+
+    ok &= bindVal("Baml_StreamCompactBytes", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        return UnifiedValue{static_cast<std::int64_t>(mod ? mod->CompactPayloadBytes() : 0u)};
+    });
+
+    ok &= bindVal("Baml_StreamInfo", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto which = ArgBamlInt(args, 1u);
+        if (!mod) {
             return UnifiedValue{std::int64_t{0}};
         }
-        const auto& n = nodes[static_cast<std::size_t>(idx)];
-        const std::int64_t parentPlus1 = static_cast<std::int64_t>(n.parentId + 1) & 0x3FFFFLL;
-        const std::int64_t attrCount = (static_cast<std::int64_t>(n.attrs.size()) & 0x3FFLL) << 18u;
-        const std::int64_t hasText = (!n.text.empty() ? 1LL : 0LL) << 28u;
-        const std::int64_t hasPfx = (n.hasPrefix ? 1LL : 0LL) << 29u;
-        return UnifiedValue{parentPlus1 | attrCount | hasText | hasPfx};
+        switch (which) {
+            case 0: return UnifiedValue{static_cast<std::int64_t>(mod->nodes.size())};
+            case 1: return UnifiedValue{static_cast<std::int64_t>(mod->attrs.size())};
+            case 2: return UnifiedValue{static_cast<std::int64_t>(mod->StringCount())};
+            case 3: return UnifiedValue{static_cast<std::int64_t>(mod->bindings.size())};
+            case 4: return UnifiedValue{static_cast<std::int64_t>(mod->CompactPayloadBytes())};
+            default: return UnifiedValue{std::int64_t{0}};
+        }
     });
-    ok &= bindVal("Xml_NodeRawName", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
-        const auto& nodes = ThreadXmlScratch().nodes;
-        const auto idx = ArgXmlInt(args, 0u);
-        if (idx < 0 || static_cast<std::size_t>(idx) >= nodes.size()) {
-            return UnifiedValue{StringValue{std::string{}}};
-        }
-        return UnifiedValue{StringValue{nodes[static_cast<std::size_t>(idx)].rawName}};
+
+    ok &= bindVal("Baml_TotalResidentBytes", [](const rs_bc::FunctionReference&, ValueSpan, RuntimeError&) -> std::optional<UnifiedValue> {
+        return UnifiedValue{static_cast<std::int64_t>(GlobalBamlRegistry().TotalResidentBytes())};
     });
-    ok &= bindVal("Xml_NodeLocalName", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
-        const auto& nodes = ThreadXmlScratch().nodes;
-        const auto idx = ArgXmlInt(args, 0u);
-        if (idx < 0 || static_cast<std::size_t>(idx) >= nodes.size()) {
-            return UnifiedValue{StringValue{std::string{}}};
+
+    ok &= bindVal("Baml_NodeHeader", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto nIdx = ArgBamlInt(args, 1u);
+        if (!mod || nIdx < 0 || static_cast<std::size_t>(nIdx) >= mod->nodes.size()) {
+            return UnifiedValue{std::int64_t{0}};
         }
-        return UnifiedValue{StringValue{nodes[static_cast<std::size_t>(idx)].localName}};
+        const BamlNodeRecord& n = mod->nodes[static_cast<std::size_t>(nIdx)];
+        const std::int64_t tagEnc = static_cast<std::int64_t>(n.tagKind + 200) & 0x7FFLL;
+        const std::int64_t flagsEnc = (static_cast<std::int64_t>(n.nodeFlags) & 0x1FFLL) << 11u;
+        const std::int64_t hasAttrs = (n.attrCount > 0u ? 1LL : 0LL) << 20u;
+        const std::int64_t hasChildren = (n.childCount > 0u ? 1LL : 0LL) << 21u;
+        const std::int64_t hasText = (n.textId != 0u ? 1LL : 0LL) << 22u;
+        return UnifiedValue{tagEnc | flagsEnc | hasAttrs | hasChildren | hasText};
     });
-    ok &= bindVal("Xml_NodeText", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
-        const auto& nodes = ThreadXmlScratch().nodes;
-        const auto idx = ArgXmlInt(args, 0u);
-        if (idx < 0 || static_cast<std::size_t>(idx) >= nodes.size()) {
-            return UnifiedValue{StringValue{std::string{}}};
+
+    ok &= bindVal("Baml_NodeSubtreeEnd", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto nIdx = ArgBamlInt(args, 1u);
+        if (!mod || nIdx < 0 || static_cast<std::size_t>(nIdx) >= mod->nodes.size()) {
+            return UnifiedValue{std::int64_t{0}};
         }
-        return UnifiedValue{StringValue{nodes[static_cast<std::size_t>(idx)].text}};
+        return UnifiedValue{static_cast<std::int64_t>(mod->nodes[static_cast<std::size_t>(nIdx)].subtreeEnd)};
     });
-    ok &= bindVal("Xml_AttrName", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
-        const auto& nodes = ThreadXmlScratch().nodes;
-        const auto idx = ArgXmlInt(args, 0u);
-        const auto aIdx = ArgXmlInt(args, 1u);
-        if (idx < 0 || static_cast<std::size_t>(idx) >= nodes.size()) {
-            return UnifiedValue{StringValue{std::string{}}};
+
+    ok &= bindVal("Baml_NodeChildCount", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto nIdx = ArgBamlInt(args, 1u);
+        if (!mod || nIdx < 0 || static_cast<std::size_t>(nIdx) >= mod->nodes.size()) {
+            return UnifiedValue{std::int64_t{0}};
         }
-        const auto& attrs = nodes[static_cast<std::size_t>(idx)].attrs;
-        if (aIdx < 0 || static_cast<std::size_t>(aIdx) >= attrs.size()) {
-            return UnifiedValue{StringValue{std::string{}}};
-        }
-        return UnifiedValue{StringValue{attrs[static_cast<std::size_t>(aIdx)].name}};
+        return UnifiedValue{static_cast<std::int64_t>(mod->nodes[static_cast<std::size_t>(nIdx)].childCount)};
     });
-    ok &= bindVal("Xml_AttrValue", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
-        const auto& nodes = ThreadXmlScratch().nodes;
-        const auto idx = ArgXmlInt(args, 0u);
-        const auto aIdx = ArgXmlInt(args, 1u);
-        if (idx < 0 || static_cast<std::size_t>(idx) >= nodes.size()) {
-            return UnifiedValue{StringValue{std::string{}}};
+
+    ok &= bindVal("Baml_NodeFirstAttr", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto nIdx = ArgBamlInt(args, 1u);
+        if (!mod || nIdx < 0 || static_cast<std::size_t>(nIdx) >= mod->nodes.size()) {
+            return UnifiedValue{std::int64_t{0}};
         }
-        const auto& attrs = nodes[static_cast<std::size_t>(idx)].attrs;
-        if (aIdx < 0 || static_cast<std::size_t>(aIdx) >= attrs.size()) {
-            return UnifiedValue{StringValue{std::string{}}};
-        }
-        return UnifiedValue{StringValue{attrs[static_cast<std::size_t>(aIdx)].value}};
+        return UnifiedValue{static_cast<std::int64_t>(mod->nodes[static_cast<std::size_t>(nIdx)].firstAttr)};
     });
+
+    ok &= bindVal("Baml_NodeAttrCount", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto nIdx = ArgBamlInt(args, 1u);
+        if (!mod || nIdx < 0 || static_cast<std::size_t>(nIdx) >= mod->nodes.size()) {
+            return UnifiedValue{std::int64_t{0}};
+        }
+        return UnifiedValue{static_cast<std::int64_t>(mod->nodes[static_cast<std::size_t>(nIdx)].attrCount)};
+    });
+
+    ok &= bindVal("Baml_NodeStrId", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto nIdx = ArgBamlInt(args, 1u);
+        const auto which = ArgBamlInt(args, 2u);
+        if (!mod || nIdx < 0 || static_cast<std::size_t>(nIdx) >= mod->nodes.size()) {
+            return UnifiedValue{std::int64_t{0}};
+        }
+        const auto uIdx = static_cast<std::uint32_t>(nIdx);
+        const BamlNodeRecord& n = mod->nodes[uIdx];
+        switch (which) {
+            case 0: return UnifiedValue{static_cast<std::int64_t>(n.rawNameId)};
+            case 1: return UnifiedValue{static_cast<std::int64_t>(n.localNameId)};
+            case 2: return UnifiedValue{static_cast<std::int64_t>(n.textId)};
+            case 3: return UnifiedValue{static_cast<std::int64_t>(mod->GetKeyValId(uIdx))};
+            case 4: return UnifiedValue{static_cast<std::int64_t>(mod->GetNameValId(uIdx))};
+            default: return UnifiedValue{std::int64_t{0}};
+        }
+    });
+
+    ok &= bindVal("Baml_FindAttrValId", [backend](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto nIdx = ArgBamlInt(args, 1u);
+        if (!mod || nIdx < 0 || static_cast<std::size_t>(nIdx) >= mod->nodes.size()) {
+            return UnifiedValue{std::int64_t{-1}};
+        }
+        std::string scratch;
+        const std::string_view attrName = ExtractStringArgView(backend, args, 2u, scratch);
+        return UnifiedValue{static_cast<std::int64_t>(mod->FindAttrValId(static_cast<std::uint32_t>(nIdx), attrName))};
+    });
+
+    ok &= bindVal("Baml_AttrHeader", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto aIdx = ArgBamlInt(args, 1u);
+        if (!mod || aIdx < 0 || static_cast<std::size_t>(aIdx) >= mod->attrs.size()) {
+            return UnifiedValue{std::int64_t{1}}; // extMode = -1 (Ignored)
+        }
+        const BamlAttrRecord& a = mod->attrs[static_cast<std::size_t>(aIdx)];
+        const std::int64_t modeEnc = static_cast<std::int64_t>(static_cast<int>(a.extMode) + 2) & 0x7LL;
+        const std::int64_t litEnc = (static_cast<std::int64_t>(a.litOp) & 0x3FLL) << 3u;
+        const std::int64_t flagsEnc = (static_cast<std::int64_t>(a.attrFlags) & 0x3LL) << 9u;
+        const std::int64_t hasLocal = (a.localKeyId != 0u ? 1LL : 0LL) << 11u;
+        const auto iv = static_cast<std::int32_t>(a.immBits);
+        std::int64_t immInline = 0LL;
+        if (iv >= 0 && iv < 65536) {
+            immInline = (1LL << 12u) | (static_cast<std::int64_t>(iv) << 13u);
+        }
+        return UnifiedValue{modeEnc | litEnc | flagsEnc | hasLocal | immInline};
+    });
+
+    ok &= bindVal("Baml_AttrStrId", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto aIdx = ArgBamlInt(args, 1u);
+        const auto which = ArgBamlInt(args, 2u);
+        if (!mod || aIdx < 0 || static_cast<std::size_t>(aIdx) >= mod->attrs.size()) {
+            return UnifiedValue{std::int64_t{0}};
+        }
+        const BamlAttrRecord& a = mod->attrs[static_cast<std::size_t>(aIdx)];
+        switch (which) {
+            case 0: return UnifiedValue{static_cast<std::int64_t>(a.nameId)};
+            case 1: return UnifiedValue{static_cast<std::int64_t>(a.valId)};
+            case 2: return UnifiedValue{static_cast<std::int64_t>(a.propNameId)};
+            case 3: return UnifiedValue{static_cast<std::int64_t>(a.localKeyId)};
+            case 4: return UnifiedValue{static_cast<std::int64_t>(a.auxId)};
+            default: return UnifiedValue{std::int64_t{0}};
+        }
+    });
+
+    ok &= bindVal("Baml_AttrInt", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto aIdx = ArgBamlInt(args, 1u);
+        if (!mod || aIdx < 0 || static_cast<std::size_t>(aIdx) >= mod->attrs.size()) {
+            return UnifiedValue{std::int64_t{0}};
+        }
+        const auto iv = static_cast<std::int32_t>(mod->attrs[static_cast<std::size_t>(aIdx)].immBits);
+        return UnifiedValue{static_cast<std::int64_t>(iv)};
+    });
+
+    ok &= bindVal("Baml_AttrUInt", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto aIdx = ArgBamlInt(args, 1u);
+        if (!mod || aIdx < 0 || static_cast<std::size_t>(aIdx) >= mod->attrs.size()) {
+            return UnifiedValue{rs_rt::UIntValue{0u}};
+        }
+        return UnifiedValue{rs_rt::UIntValue{mod->attrs[static_cast<std::size_t>(aIdx)].immBits}};
+    });
+
+    ok &= bindVal("Baml_AttrFloat", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto aIdx = ArgBamlInt(args, 1u);
+        if (!mod || aIdx < 0 || static_cast<std::size_t>(aIdx) >= mod->attrs.size()) {
+            return UnifiedValue{FloatValue{0.0f}};
+        }
+        return UnifiedValue{FloatValue{BitsToFloat(mod->attrs[static_cast<std::size_t>(aIdx)].immBits)}};
+    });
+
+    ok &= bindVal("Baml_Float4Comp", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto fIdx = ArgBamlInt(args, 1u);
+        const auto comp = ArgBamlInt(args, 2u);
+        if (!mod || fIdx < 0 || static_cast<std::size_t>(fIdx) >= mod->float4Pool.size() || comp < 0 || comp > 3) {
+            return UnifiedValue{FloatValue{0.0f}};
+        }
+        return UnifiedValue{FloatValue{mod->float4Pool[static_cast<std::size_t>(fIdx)].v[comp]}};
+    });
+
+    ok &= bindVal("Baml_BindingMeta", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto bIdx = ArgBamlInt(args, 1u);
+        if (!mod || bIdx < 0 || static_cast<std::size_t>(bIdx) >= mod->bindings.size()) {
+            return UnifiedValue{std::int64_t{0}};
+        }
+        const BamlBindingRecord& b = mod->bindings[static_cast<std::size_t>(bIdx)];
+        const std::int64_t packed =
+            (static_cast<std::int64_t>(b.mode) & 0x3LL) |
+            ((static_cast<std::int64_t>(b.bindFlags) & 0xFFLL) << 2u);
+        return UnifiedValue{packed};
+    });
+
+    ok &= bindVal("Baml_BindingStrId", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto bIdx = ArgBamlInt(args, 1u);
+        const auto field = ArgBamlInt(args, 2u);
+        if (!mod || bIdx < 0 || static_cast<std::size_t>(bIdx) >= mod->bindings.size()) {
+            return UnifiedValue{std::int64_t{0}};
+        }
+        const BamlBindingRecord& b = mod->bindings[static_cast<std::size_t>(bIdx)];
+        switch (field) {
+            case 0: return UnifiedValue{static_cast<std::int64_t>(b.pathId)};
+            case 1: return UnifiedValue{static_cast<std::int64_t>(b.elementNameId)};
+            case 2: return UnifiedValue{static_cast<std::int64_t>(b.converterKeyId)};
+            case 3: return UnifiedValue{static_cast<std::int64_t>(b.converterParamId)};
+            case 4: return UnifiedValue{static_cast<std::int64_t>(b.stringFormatId)};
+            case 5: return UnifiedValue{static_cast<std::int64_t>(b.relativeSourceModeId)};
+            case 6: return UnifiedValue{static_cast<std::int64_t>(b.ancestorTypeId)};
+            case 7: return UnifiedValue{static_cast<std::int64_t>(b.fallbackStrId)};
+            case 8: return UnifiedValue{static_cast<std::int64_t>(b.targetNullStrId)};
+            case 9: return UnifiedValue{static_cast<std::int64_t>(b.explicitSourceStrId)};
+            default: return UnifiedValue{std::int64_t{0}};
+        }
+    });
+
+    ok &= bindVal("Baml_GetString", [](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&) -> std::optional<UnifiedValue> {
+        const auto* mod = ResolveBamlFast(static_cast<std::int32_t>(ArgBamlInt(args, 0u)));
+        const auto strId = ArgBamlInt(args, 1u);
+        if (!mod || strId <= 0) {
+            return UnifiedValue{StringValue{std::string{}}};
+        }
+        const std::string_view sv = mod->GetString(static_cast<std::uint32_t>(strId));
+        return UnifiedValue{StringValue{std::string(sv)}};
+    });
+
     return ok;
 }
 
