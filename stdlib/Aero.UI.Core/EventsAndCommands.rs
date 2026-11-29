@@ -42,7 +42,11 @@ public delegate void ScrollEventHandler(object sender, ScrollEventArgs e);
 // ============================================================================
 
 public class EventArgs : DependencyObject {
-    public static EventArgs Empty() { return new EventArgs(); }
+    private static EventArgs _empty;
+    public static EventArgs Empty() {
+        if (_empty == null) { _empty = new EventArgs(); }
+        return _empty;
+    }
 }
 
 public class PropertyChangedEventArgs : EventArgs {
@@ -89,6 +93,12 @@ public class RoutedEventArgs : EventArgs {
     public object OriginalSource {
         get { return DependencyObject.Unbox(_originalSource); }
         set { _originalSource = DependencyObject.BoxObject(value); }
+    }
+
+    internal void ResetRoutedSource(DependencyObject srcBox) {
+        Handled = false;
+        _source = srcBox;
+        _originalSource = srcBox;
     }
 }
 
@@ -172,6 +182,13 @@ public class MouseEventArgs : RoutedEventArgs {
             return new Point(lx, ly);
         }
         return new Point(X, Y);
+    }
+
+    internal void ResetMouseMove(DependencyObject srcBox, float x, float y, int modifiers) {
+        ResetRoutedSource(srcBox);
+        X = x;
+        Y = y;
+        Modifiers = modifiers;
     }
 }
 

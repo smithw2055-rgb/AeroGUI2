@@ -29,6 +29,9 @@ float ApplyGradientSpread(float rawT, uint spreadMethod) {
 }
 
 float4 SampleAtlasGradientBrush(uint brushId, float2 normUv, float2 quadSize) {
+    if (brushId == 0u) {
+        return float4(1.0, 1.0, 1.0, 1.0);
+    }
     uint w = 0u;
     uint h = 0u;
     u_GlyphAndUiAtlas.GetDimensions(w, h);
@@ -36,7 +39,7 @@ float4 SampleAtlasGradientBrush(uint brushId, float2 normUv, float2 quadSize) {
     int dimY = int(h);
     int rampRow = dimY - 2 - (int(brushId) - 1) * 2;
     int metaRow = rampRow - 1;
-    if (brushId == 0u || metaRow < 0 || dimX < 8) {
+    if (metaRow < 0 || dimX < 8) {
         return float4(1.0, 1.0, 1.0, 1.0);
     }
     float4 m0 = u_GlyphAndUiAtlas.Load(int3(0, metaRow, 0));
@@ -98,9 +101,6 @@ float4 SampleAtlasGradientBrush(uint brushId, float2 normUv, float2 quadSize) {
 }
 
 float4 PSMain(AeroPixelInput pin) : SV_Target {
-    float2 fwUv = fwidth(pin.uvOrLocal);
-    float2 fwQuad = fwidth(pin.quadNormUv);
-
     // 0: SolidQuad
     if (pin.primType == 0u) {
         bool isPremul = (pin.flags & 4u) != 0u;
@@ -280,9 +280,13 @@ float4 PSMain(AeroPixelInput pin) : SV_Target {
     // 3: TexturedQuad (u_ImageAtlas uses _SRGB view when u_OutputEncoding != 0)
     if (pin.primType == 3u) {
         float4 texel = u_ImageAtlas.Sample(u_ImageSampler, pin.uvOrLocal);
+        float2 fwQuad = fwidth(pin.quadNormUv);
         uint pathBrushId = (pin.flags >> 17u) & 0x0FFFu;
-        float2 approxQuadPx = float2(1.0, 1.0) / max(fwQuad, float2(1e-4, 1e-4));
-        float4 gradCol = (pathBrushId > 0u) ? SampleAtlasGradientBrush(pathBrushId, pin.quadNormUv, approxQuadPx) : float4(1.0, 1.0, 1.0, 1.0);
+        float4 gradCol = float4(1.0, 1.0, 1.0, 1.0);
+        if (pathBrushId > 0u) {
+            float2 approxQuadPx = float2(1.0, 1.0) / max(fwQuad, float2(1e-4, 1e-4));
+            gradCol = SampleAtlasGradientBrush(pathBrushId, pin.quadNormUv, approxQuadPx);
+        }
         bool isPremul = (pin.flags & 4u) != 0u;
         float outA = texel.w * pin.color.w * gradCol.w;
         if (u_OutputEncoding != 0u) {
@@ -302,6 +306,8 @@ float4 PSMain(AeroPixelInput pin) : SV_Target {
     // 4: MsdfVectorPath (u_GlyphAndUiAtlas is UNORM)
     if (pin.primType == 4u) {
         float4 mtsdf = u_GlyphAndUiAtlas.Sample(u_AtlasSampler, pin.uvOrLocal);
+        float2 fwUv = fwidth(pin.uvOrLocal);
+        float2 fwQuad = fwidth(pin.quadNormUv);
         float uvRange = max(float(pin.flags & 0xFFu), 1.0) / 4096.0;
         float2 screenTexSize = float2(1.0, 1.0) / max(fwUv, float2(1e-5, 1e-5));
         float screenPxRange = max(0.5 * dot(float2(uvRange, uvRange), screenTexSize), 1.0);
@@ -315,8 +321,11 @@ float4 PSMain(AeroPixelInput pin) : SV_Target {
             fillCov = max(fillCov, strokeCov);
         }
         uint pathBrushId = (pin.flags >> 17u) & 0x0FFFu;
-        float2 approxQuadPx = float2(1.0, 1.0) / max(fwQuad, float2(1e-4, 1e-4));
-        float4 gradCol = (pathBrushId > 0u) ? SampleAtlasGradientBrush(pathBrushId, pin.quadNormUv, approxQuadPx) : float4(1.0, 1.0, 1.0, 1.0);
+        float4 gradCol = float4(1.0, 1.0, 1.0, 1.0);
+        if (pathBrushId > 0u) {
+            float2 approxQuadPx = float2(1.0, 1.0) / max(fwQuad, float2(1e-4, 1e-4));
+            gradCol = SampleAtlasGradientBrush(pathBrushId, pin.quadNormUv, approxQuadPx);
+        }
         float outA = gradCol.w * pin.color.w * fillCov;
         return AeroEncodeOutputPremul(float4(gradCol.xyz * pin.color.xyz * outA, outA), u_OutputEncoding, u_PaperWhiteNits, false);
     }
@@ -367,9 +376,12 @@ float4 PSMain(AeroPixelInput pin) : SV_Target {
             cov = clamp(outerCov - innerCov, 0.0, 1.0);
         }
         uint brushId = (pin.flags >> 17u) & 0x0FFFu;
-        float2 quadSize = max(boxHalf * 2.0, float2(1e-4, 1e-4));
-        float2 normUv = clamp(pin.uvOrLocal / quadSize + float2(0.5, 0.5), float2(0.0, 0.0), float2(1.0, 1.0));
-        float4 gradSample = (brushId > 0u) ? SampleAtlasGradientBrush(brushId, normUv, quadSize) : float4(1.0, 1.0, 1.0, 1.0);
+        float4 gradSample = float4(1.0, 1.0, 1.0, 1.0);
+        if (brushId > 0u) {
+            float2 quadSize = max(boxHalf * 2.0, float2(1e-4, 1e-4));
+            float2 normUv = clamp(pin.uvOrLocal / quadSize + float2(0.5, 0.5), float2(0.0, 0.0), float2(1.0, 1.0));
+            gradSample = SampleAtlasGradientBrush(brushId, normUv, quadSize);
+        }
         float outA = gradSample.w * pin.color.w * cov;
         return AeroEncodeOutputPremul(float4(gradSample.xyz * pin.color.xyz * outA, outA), u_OutputEncoding, u_PaperWhiteNits, false);
     }

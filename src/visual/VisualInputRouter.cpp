@@ -96,6 +96,17 @@ bool VisualInputRouter::QueuePointerMove(
     Point position,
     std::uint8_t modifiers,
     std::uint32_t pointerId) noexcept {
+    if (queueCount_ > 0u) {
+        const std::size_t lastIdx = (queueTail_ + kEventQueueCapacity - 1u) % kEventQueueCapacity;
+        NativeInputEvent& tail = queue_[lastIdx];
+        if (tail.kind == NativeInputEventKind::PointerMove &&
+            tail.pointerId == pointerId &&
+            tail.modifiers == modifiers) {
+            tail.x = position.x;
+            tail.y = position.y;
+            return true;
+        }
+    }
     NativeInputEvent ev{};
     ev.kind = NativeInputEventKind::PointerMove;
     ev.modifiers = modifiers;

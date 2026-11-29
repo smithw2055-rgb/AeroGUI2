@@ -799,6 +799,7 @@ public:
         slot.virtualVertexCursor = 0u;
         slot.virtualClipWCursorFloats = 0u;
         slot.srvRingCursor = 0u;
+        InvalidatePassStateCacheLocked();
 
         if (ownedCmdListOpen_) {
             FlushPendingUploadsLocked(cmdList_);
@@ -877,6 +878,7 @@ public:
         if (!initialized_) {
             return;
         }
+        InvalidatePassStateCacheLocked();
         if (ownsDevice_ && ownedCmdListOpen_ && cmdList_ && queue_ && fence_) {
             FlushPendingUploadsLocked(cmdList_);
             cmdList_->Close();
@@ -1471,6 +1473,8 @@ public:
                 ClearRenderTargetWithOpaqueQuadLocked(cl, *rtSlot, clear.color);
             }
         }
+        InvalidatePassStateCacheLocked();
+        cachedPass_.cmdList = cl;
     }
 
     void EndOffscreenPass(
@@ -1484,6 +1488,7 @@ public:
         if (!cl) {
             return;
         }
+        InvalidatePassStateCacheLocked();
         for (auto it = activeRtStack_.rbegin(); it != activeRtStack_.rend(); ++it) {
             if (*it == rt) {
                 activeRtStack_.erase(std::next(it).base());
@@ -1515,6 +1520,7 @@ public:
         if (!cl) {
             return;
         }
+        InvalidatePassStateCacheLocked();
         FlushPendingUploadsLocked(cl);
 
         TextureSlot* srcSlot = FindTextureMutableLocked(srcSceneOrRt);
@@ -1651,6 +1657,7 @@ public:
         if (!activeRtStack_.empty()) {
             RebindActiveRenderTargetLocked(cl);
         }
+        InvalidatePassStateCacheLocked();
         RestoreHostStateIfNeededLocked(cl, activeRtStack_.empty());
     }
 
@@ -1662,6 +1669,10 @@ public:
         ID3D12GraphicsCommandList* cl = ResolveCommandListLocked(ctx);
         if (!cl) {
             return;
+        }
+        if (cachedPass_.cmdList != cl || (saveAndRestoreState_ && activeRtStack_.empty())) {
+            InvalidatePassStateCacheLocked();
+            cachedPass_.cmdList = cl;
         }
         FlushPendingUploadsLocked(cl);
 
@@ -1736,9 +1747,19 @@ public:
         globals.maxLuminanceNits = 1000.0f;
         globals.globalFlags = 4u; // bit 2: textureOriginTopLeft = 1
 
-        const D3D12_GPU_VIRTUAL_ADDRESS b0Addr = AllocateConstantBufferLocked(slot, &globals, sizeof(globals));
-        if (b0Addr == 0u) {
-            return;
+        D3D12_GPU_VIRTUAL_ADDRESS b0Addr = 0u;
+        if (cachedPass_.globalsValid &&
+            cachedPass_.lastGlobalsAddr != 0u &&
+            std::memcmp(&cachedPass_.lastGlobals, &globals, sizeof(globals)) == 0) {
+            b0Addr = cachedPass_.lastGlobalsAddr;
+        } else {
+            b0Addr = AllocateConstantBufferLocked(slot, &globals, sizeof(globals));
+            if (b0Addr == 0u) {
+                return;
+            }
+            cachedPass_.lastGlobals = globals;
+            cachedPass_.lastGlobalsAddr = b0Addr;
+            cachedPass_.globalsValid = true;
         }
 
         D3D12_GPU_VIRTUAL_ADDRESS b1Addr = zeroB1GpuAddr_;
@@ -1797,7 +1818,13 @@ public:
         TransitionTextureLocked(cl, *t0Slot, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         TransitionTextureLocked(cl, *t1Slot, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
-        const D3D12_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(vpW), static_cast<float>(vpH), 0.0f, 1.0f};
+        if (!cachedPass_.vpValid || cachedPass_.vpW != vpW || cachedPass_.vpH != vpH) {
+            const D3D12_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(vpW), static_cast<float>(vpH), 0.0f, 1.0f};
+            cl->RSSetViewports(1u, &vp);
+            cachedPass_.vpValid = true;
+            cachedPass_.vpW = vpW;
+            cachedPass_.vpH = vpH;
+        }
         D3D12_RECT sc{0, 0, static_cast<LONG>(vpW), static_cast<LONG>(vpH)};
         if (cmd.scissorActive) {
             const std::uint64_t x0 = std::min<std::uint64_t>(cmd.scissorRect.x, vpW);
@@ -1813,13 +1840,26 @@ public:
             sc.right = static_cast<LONG>(std::max(x0, x1));
             sc.bottom = static_cast<LONG>(std::max(y0, y1));
         }
-        cl->RSSetViewports(1u, &vp);
-        cl->RSSetScissorRects(1u, &sc);
+        if (!cachedPass_.scValid ||
+            cachedPass_.sc.left != sc.left ||
+            cachedPass_.sc.top != sc.top ||
+            cachedPass_.sc.right != sc.right ||
+            cachedPass_.sc.bottom != sc.bottom) {
+            cl->RSSetScissorRects(1u, &sc);
+            cachedPass_.scValid = true;
+            cachedPass_.sc = sc;
+        }
 
         BindCommonGraphicsStateLocked(cl, pso);
         cl->IASetVertexBuffers(0u, 2u, vbvs);
-        cl->SetGraphicsRootConstantBufferView(0u, b0Addr);
-        cl->SetGraphicsRootConstantBufferView(1u, b1Addr);
+        if (cachedPass_.boundB0Addr != b0Addr) {
+            cl->SetGraphicsRootConstantBufferView(0u, b0Addr);
+            cachedPass_.boundB0Addr = b0Addr;
+        }
+        if (cachedPass_.boundB1Addr != b1Addr) {
+            cl->SetGraphicsRootConstantBufferView(1u, b1Addr);
+            cachedPass_.boundB1Addr = b1Addr;
+        }
         if (!BindTextureTablesLocked(cl, *t0Slot, t0PreferSrgb, *t1Slot, t1PreferSrgb)) {
             RestoreHostStateIfNeededLocked(cl, activeRtStack_.empty());
             return;
@@ -3532,14 +3572,29 @@ private:
     }
 
     void BindCommonGraphicsStateLocked(ID3D12GraphicsCommandList* cl, ID3D12PipelineState* pso) {
-        cl->SetGraphicsRootSignature(rootSignature_);
-        cl->SetPipelineState(pso);
-        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        const D3D12_INDEX_BUFFER_VIEW ibv{
-            quadIb_->GetGPUVirtualAddress(),
-            static_cast<UINT>(quadIbCapacity_ * 6u * sizeof(std::uint32_t)),
-            DXGI_FORMAT_R32_UINT};
-        cl->IASetIndexBuffer(&ibv);
+        const bool track = (cachedPass_.cmdList == cl);
+        if (!track || cachedPass_.boundRootSig != rootSignature_) {
+            cl->SetGraphicsRootSignature(rootSignature_);
+            if (track) cachedPass_.boundRootSig = rootSignature_;
+        }
+        if (!track || cachedPass_.boundPso != pso) {
+            cl->SetPipelineState(pso);
+            if (track) cachedPass_.boundPso = pso;
+        }
+        if (!track || !cachedPass_.topologyTriangleList) {
+            cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            if (track) cachedPass_.topologyTriangleList = true;
+        }
+        const D3D12_GPU_VIRTUAL_ADDRESS ibGpu = quadIb_->GetGPUVirtualAddress();
+        const UINT ibBytes = static_cast<UINT>(quadIbCapacity_ * 6u * sizeof(std::uint32_t));
+        if (!track || cachedPass_.boundIbGpuAddr != ibGpu || cachedPass_.boundIbSizeBytes != ibBytes) {
+            const D3D12_INDEX_BUFFER_VIEW ibv{ibGpu, ibBytes, DXGI_FORMAT_R32_UINT};
+            cl->IASetIndexBuffer(&ibv);
+            if (track) {
+                cachedPass_.boundIbGpuAddr = ibGpu;
+                cachedPass_.boundIbSizeBytes = ibBytes;
+            }
+        }
     }
 
     bool BindTextureTablesLocked(
@@ -3563,12 +3618,20 @@ private:
         resolveSlotDesc(t0, t0PreferSrgb, t0Cpu, t0ExtGpu);
         resolveSlotDesc(t1, t1PreferSrgb, t1Cpu, t1ExtGpu);
 
+        const bool track = (cachedPass_.cmdList == cl);
         if (config_.externalDescriptors.externalSrvHeap != nullptr &&
             t0ExtGpu != 0u && t1ExtGpu != 0u) {
             auto* extHeap = static_cast<ID3D12DescriptorHeap*>(config_.externalDescriptors.externalSrvHeap);
-            cl->SetDescriptorHeaps(1u, &extHeap);
+            if (!track || cachedPass_.boundSrvHeap != extHeap) {
+                cl->SetDescriptorHeaps(1u, &extHeap);
+                if (track) {
+                    cachedPass_.boundSrvHeap = extHeap;
+                    cachedPass_.srvTablesValid = false;
+                }
+            }
             cl->SetGraphicsRootDescriptorTable(2u, D3D12_GPU_DESCRIPTOR_HANDLE{t0ExtGpu});
             cl->SetGraphicsRootDescriptorTable(3u, D3D12_GPU_DESCRIPTOR_HANDLE{t1ExtGpu});
+            if (track) cachedPass_.srvTablesValid = false;
             return true;
         }
 
@@ -3576,10 +3639,23 @@ private:
             return false;
         }
 
+        if (track &&
+            cachedPass_.boundSrvHeap == shaderVisibleSrvHeap_ &&
+            cachedPass_.srvTablesValid &&
+            cachedPass_.t0Cpu == t0Cpu &&
+            cachedPass_.t0Gen == t0.generation &&
+            cachedPass_.t1Cpu == t1Cpu &&
+            cachedPass_.t1Gen == t1.generation) {
+            return true;
+        }
+
         FrameSlotData& slot = slots_[activeSlot_];
         if (slot.srvRingCursor + 2u <= ringSrvsPerSlot_) {
-            ID3D12DescriptorHeap* heaps[1]{shaderVisibleSrvHeap_};
-            cl->SetDescriptorHeaps(1u, heaps);
+            if (!track || cachedPass_.boundSrvHeap != shaderVisibleSrvHeap_) {
+                ID3D12DescriptorHeap* heaps[1]{shaderVisibleSrvHeap_};
+                cl->SetDescriptorHeaps(1u, heaps);
+                if (track) cachedPass_.boundSrvHeap = shaderVisibleSrvHeap_;
+            }
 
             const std::uint32_t ringIdx0 = activeSlot_ * ringSrvsPerSlot_ + slot.srvRingCursor;
             const std::uint32_t ringIdx1 = ringIdx0 + 1u;
@@ -3600,6 +3676,13 @@ private:
 
             cl->SetGraphicsRootDescriptorTable(2u, gpu0);
             cl->SetGraphicsRootDescriptorTable(3u, gpu1);
+            if (track) {
+                cachedPass_.srvTablesValid = true;
+                cachedPass_.t0Cpu = t0Cpu;
+                cachedPass_.t0Gen = t0.generation;
+                cachedPass_.t1Cpu = t1Cpu;
+                cachedPass_.t1Gen = t1.generation;
+            }
             return true;
         }
 
@@ -3632,6 +3715,10 @@ private:
 
         ID3D12DescriptorHeap* ovHeaps[1]{ov->heap};
         cl->SetDescriptorHeaps(1u, ovHeaps);
+        if (track) {
+            cachedPass_.boundSrvHeap = ov->heap;
+            cachedPass_.srvTablesValid = false;
+        }
 
         const std::uint32_t idx0 = ov->cursor;
         const std::uint32_t idx1 = idx0 + 1u;
@@ -3719,9 +3806,11 @@ private:
             return;
         }
         if (allowHostCallback && config_.hostStateCallbacks.restoreHostState != nullptr) {
+            InvalidatePassStateCacheLocked();
             config_.hostStateCallbacks.restoreHostState(config_.hostStateCallbacks.userData, cl);
             stateRestoreCount_ += 1u;
         } else if (config_.externalDescriptors.externalSrvHeap != nullptr) {
+            InvalidatePassStateCacheLocked();
             auto* extHeap = static_cast<ID3D12DescriptorHeap*>(config_.externalDescriptors.externalSrvHeap);
             cl->SetDescriptorHeaps(1u, &extHeap);
             stateRestoreCount_ += 1u;
@@ -4007,7 +4096,37 @@ private:
     std::vector<PendingTextureInitUpload> pendingTextureInits_;
     std::vector<PendingTextureRegionCopy> pendingTextureCopies_;
 
+    struct CachedD3D12PassState {
+        ID3D12GraphicsCommandList* cmdList = nullptr;
+        ID3D12RootSignature* boundRootSig = nullptr;
+        ID3D12PipelineState* boundPso = nullptr;
+        bool topologyTriangleList = false;
+        D3D12_GPU_VIRTUAL_ADDRESS boundIbGpuAddr = 0u;
+        UINT boundIbSizeBytes = 0u;
+        bool vpValid = false;
+        std::uint32_t vpW = 0u;
+        std::uint32_t vpH = 0u;
+        bool scValid = false;
+        D3D12_RECT sc{};
+        bool globalsValid = false;
+        AeroGlobalsCBuffer lastGlobals{};
+        D3D12_GPU_VIRTUAL_ADDRESS lastGlobalsAddr = 0u;
+        D3D12_GPU_VIRTUAL_ADDRESS boundB0Addr = 0u;
+        D3D12_GPU_VIRTUAL_ADDRESS boundB1Addr = 0u;
+        ID3D12DescriptorHeap* boundSrvHeap = nullptr;
+        bool srvTablesValid = false;
+        std::uint32_t t0Cpu = kInvalidDescSlot;
+        std::uint32_t t0Gen = 0u;
+        std::uint32_t t1Cpu = kInvalidDescSlot;
+        std::uint32_t t1Gen = 0u;
+    };
+
+    void InvalidatePassStateCacheLocked() noexcept {
+        cachedPass_ = CachedD3D12PassState{};
+    }
+
     mutable std::mutex mutex_;
+    CachedD3D12PassState cachedPass_{};
 };
 
 #else

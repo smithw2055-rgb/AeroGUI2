@@ -370,7 +370,7 @@ public:
 
         device_ = std::make_shared<GlRenderDevice>();
         GlRenderDeviceConfig glCfg{};
-        glCfg.saveAndRestoreState = true;
+        glCfg.saveAndRestoreState = false;
         if (!device_->Initialize(glCfg)) {
             diagnostics_ = "GlRenderDevice initialization failed: " + std::string(device_->LastDiagnostics());
             Shutdown();
@@ -581,7 +581,8 @@ public:
 
         device_ = std::make_shared<D3D11RenderDevice>();
         D3D11RenderDeviceConfig d3dCfg{};
-        d3dCfg.saveAndRestoreState = true;
+        d3dCfg.saveAndRestoreState = false;
+        d3dCfg.singleThreadedDevice = true;
         if (const char* dbgEnv = std::getenv("AERO_D3D11_DEBUG")) {
             d3dCfg.enableDebugLayer = (dbgEnv[0] == '1');
         }
@@ -695,15 +696,24 @@ public:
         return isWindowed_ ? externalBackbufferRt_ : offscreenBackbufferRt_;
     }
 
+    void SetRetainPresentedBackbuffer(bool enabled) noexcept override {
+        retainPresentedBackbuffer_ = enabled;
+        if (!enabled) {
+            hasPresentedFrame_ = false;
+        }
+    }
+
     void Present(RenderTargetHandle) override {
         if (!initialized_ || !device_) return;
         if (isWindowed_ && swapChain_) {
-            if (backbufferTex_ && device_->ImmediateContext()) {
+            if (retainPresentedBackbuffer_ && backbufferTex_ && device_->ImmediateContext()) {
                 EnsureLastPresentedShadowTex();
                 if (lastPresentedTex_) {
                     device_->ImmediateContext()->CopyResource(lastPresentedTex_, backbufferTex_);
                     hasPresentedFrame_ = true;
                 }
+            } else {
+                hasPresentedFrame_ = false;
             }
         }
         device_->EndFrame();
@@ -920,6 +930,7 @@ private:
     RenderTargetHandle offscreenBackbufferRt_{};
     bool isWindowed_ = false;
     bool enableVsync_ = true;
+    bool retainPresentedBackbuffer_ = true;
     bool hasPresentedFrame_ = false;
     std::uint32_t width_ = 1280u;
     std::uint32_t height_ = 720u;
@@ -954,7 +965,7 @@ public:
 
         device_ = std::make_shared<D3D12RenderDevice>();
         D3D12RenderDeviceConfig d3dCfg{};
-        d3dCfg.saveAndRestoreState = true;
+        d3dCfg.saveAndRestoreState = false;
         d3dCfg.defaultBackbufferDxgiFormat = static_cast<std::uint32_t>(BackbufferDxgiFormat());
 #if !defined(NDEBUG)
         d3dCfg.enableDebugLayer = true;
@@ -1091,6 +1102,13 @@ public:
         return isWindowed_ ? swapChainRts_[currentBackbufferIdx_] : offscreenBackbufferRt_;
     }
 
+    void SetRetainPresentedBackbuffer(bool enabled) noexcept override {
+        retainPresentedBackbuffer_ = enabled;
+        if (!enabled) {
+            hasPresentedFrame_ = false;
+        }
+    }
+
     void Present(RenderTargetHandle) override {
         if (!initialized_ || !device_) return;
         if (isWindowed_ && swapChain_) {
@@ -1100,8 +1118,13 @@ public:
                 nullptr,
                 frameSlot_};
             const RenderTargetHandle activeRt = swapChainRts_[currentBackbufferIdx_];
-            if (lastPresentedRt_.IsValid() && device_->CopyRenderTarget(cmdCtx, activeRt, lastPresentedRt_)) {
-                hasPresentedFrame_ = true;
+            if (retainPresentedBackbuffer_) {
+                EnsureLastPresentedRt();
+                if (lastPresentedRt_.IsValid() && device_->CopyRenderTarget(cmdCtx, activeRt, lastPresentedRt_)) {
+                    hasPresentedFrame_ = true;
+                }
+            } else {
+                hasPresentedFrame_ = false;
             }
             device_->TransitionRenderTargetForPresent(cmdCtx, activeRt);
         }
@@ -1225,14 +1248,9 @@ private:
                         return false;
                     }
                 }
-                RenderTargetDesc cap{};
-                cap.width = width_;
-                cap.height = height_;
-                cap.format = BackbufferTextureFormat();
-                cap.outputEncoding = outputEncoding_;
-                cap.paperWhiteNits = paperWhiteNits_;
-                cap.isExternalBackbuffer = false;
-                lastPresentedRt_ = device_->CreateRenderTarget(cap);
+                if (retainPresentedBackbuffer_) {
+                    EnsureLastPresentedRt();
+                }
             }
             return true;
         }
@@ -1249,6 +1267,18 @@ private:
         return offscreenBackbufferRt_.IsValid();
     }
 
+    void EnsureLastPresentedRt() {
+        if (lastPresentedRt_.IsValid() || !device_) return;
+        RenderTargetDesc cap{};
+        cap.width = width_;
+        cap.height = height_;
+        cap.format = BackbufferTextureFormat();
+        cap.outputEncoding = outputEncoding_;
+        cap.paperWhiteNits = paperWhiteNits_;
+        cap.isExternalBackbuffer = false;
+        lastPresentedRt_ = device_->CreateRenderTarget(cap);
+    }
+
     IDisplaySurface* surface_ = nullptr;
     HMODULE dxgiModule_ = nullptr;
     std::shared_ptr<D3D12RenderDevice> device_;
@@ -1260,6 +1290,7 @@ private:
     std::uint32_t lastPresentedBackbufferIdx_ = 0u;
     bool isWindowed_ = false;
     bool enableVsync_ = true;
+    bool retainPresentedBackbuffer_ = true;
     bool hasPresentedFrame_ = false;
     std::uint32_t width_ = 1280u;
     std::uint32_t height_ = 720u;
@@ -1296,7 +1327,7 @@ public:
 
         device_ = std::make_shared<VulkanRenderDevice>();
         VulkanRenderDeviceConfig vkCfg{};
-        vkCfg.saveAndRestoreState = true;
+        vkCfg.saveAndRestoreState = false;
         vkCfg.preferDiscreteGpu = true;
         vkCfg.defaultBackbufferVkFormat = static_cast<std::uint32_t>(DesiredBackbufferVkFormat());
         if (const char* valEnv = std::getenv("AERO_VK_VALIDATION")) {

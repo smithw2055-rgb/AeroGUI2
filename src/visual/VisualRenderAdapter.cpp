@@ -1302,19 +1302,72 @@ std::size_t VisualRenderAdapter::EmitTextVisual(
             }
         } hintGuard(tree);
         if (!has3D && tree.activeBlurSpanDepth_ == 0u && !forceSolidShadowColor) {
-            const float fontPad = std::max(4.0f, txt.fontSize * 0.5f);
-            const float covW = std::max(textRect.width, measured.totalWidth);
-            const float covH = std::max(textRect.height, measured.totalHeight);
-            const float lx0 = std::min(rect.x - 2.0f, textRect.x - fontPad);
-            const float ly0 = std::min(rect.y - 2.0f, textRect.y - fontPad);
-            const float lx1 = std::max(rect.x + rect.width + 2.0f, textRect.x + covW + fontPad);
-            const float ly1 = std::max(rect.y + rect.height + 2.0f, textRect.y + covH + fontPad);
-            tree.hintNextBounds_ = TransformRectViewportBounds(
-                Rect{lx0, ly0, std::max(0.1f, lx1 - lx0), std::max(0.1f, ly1 - ly0)},
-                world2D,
-                world3D,
-                false);
-            tree.hasHintNextBounds_ = true;
+            bool usedTightGlyphBounds = false;
+            if (!txt.showCaret &&
+                txt.selLenCp <= 0 &&
+                txt.decorations == 0 &&
+                txt.align != TextAlignment::Justify &&
+                !measured.glyphs.empty()) {
+                float minGx = std::numeric_limits<float>::infinity();
+                float minGy = std::numeric_limits<float>::infinity();
+                float maxGx = -std::numeric_limits<float>::infinity();
+                float maxGy = -std::numeric_limits<float>::infinity();
+                bool anyDecorated = false;
+                for (const PositionedGlyph& pg : measured.glyphs) {
+                    if (pg.underline || pg.strikethrough) {
+                        anyDecorated = true;
+                        break;
+                    }
+                    if (pg.isWhitespace) {
+                        continue;
+                    }
+                    const float alignDx = (pg.lineIndex < measured.lines.size())
+                        ? ComputeAlignedLineOffsetX(
+                              txt.align,
+                              node.layout.effectiveRtl,
+                              textRect.width,
+                              measured.lines[pg.lineIndex].width,
+                              measured.lines[pg.lineIndex].endedByNewline)
+                        : 0.0f;
+                    const float italicShear = pg.syntheticItalic ? (0.18f * std::max(0.0f, pg.y1 - pg.y0)) : 0.0f;
+                    const float boldHalf = pg.syntheticBold ? 0.175f : 0.0f;
+                    minGx = std::min(minGx, textRect.x + alignDx + pg.x0 - boldHalf);
+                    maxGx = std::max(maxGx, textRect.x + alignDx + pg.x1 + boldHalf + italicShear);
+                    minGy = std::min(minGy, textRect.y + pg.y0);
+                    maxGy = std::max(maxGy, textRect.y + pg.y1);
+                }
+                if (!anyDecorated && minGx <= maxGx && minGy <= maxGy) {
+                    tree.hintNextBounds_ = TransformRectViewportBounds(
+                        Rect{
+                            minGx - 0.5f,
+                            minGy - 0.5f,
+                            std::max(0.1f, (maxGx - minGx) + 1.0f),
+                            std::max(0.1f, (maxGy - minGy) + 1.0f)},
+                        world2D,
+                        world3D,
+                        false);
+                    tree.hasHintNextBounds_ = true;
+                    usedTightGlyphBounds = true;
+                } else if (!anyDecorated) {
+                    tree.hasHintNextBounds_ = false;
+                    usedTightGlyphBounds = true;
+                }
+            }
+            if (!usedTightGlyphBounds) {
+                const float fontPad = std::max(4.0f, txt.fontSize * 0.5f);
+                const float covW = std::max(textRect.width, measured.totalWidth);
+                const float covH = std::max(textRect.height, measured.totalHeight);
+                const float lx0 = std::min(rect.x - 2.0f, textRect.x - fontPad);
+                const float ly0 = std::min(rect.y - 2.0f, textRect.y - fontPad);
+                const float lx1 = std::max(rect.x + rect.width + 2.0f, textRect.x + covW + fontPad);
+                const float ly1 = std::max(rect.y + rect.height + 2.0f, textRect.y + covH + fontPad);
+                tree.hintNextBounds_ = TransformRectViewportBounds(
+                    Rect{lx0, ly0, std::max(0.1f, lx1 - lx0), std::max(0.1f, ly1 - ly0)},
+                    world2D,
+                    world3D,
+                    false);
+                tree.hasHintNextBounds_ = true;
+            }
         } else {
             tree.hasHintNextBounds_ = false;
         }
@@ -1674,6 +1727,68 @@ bool VisualRenderAdapter::RasterizeVisualBrushToEntry(
         span.opacityMaskInvWorld2D = Matrix2D::Multiply(span.opacityMaskInvWorld2D, invToTex);
     }
 
+    std::uint64_t vbCacheKey = 14695981039346656037ULL;
+    auto mixU64 = [&](std::uint64_t v) noexcept {
+        vbCacheKey ^= v;
+        vbCacheKey *= 1099511628211ULL;
+    };
+    mixU64(optWorld->WorldInstanceId());
+    mixU64((static_cast<std::uint64_t>(sourceNodeId.generation) << 32u) |
+           static_cast<std::uint64_t>(sourceNodeId.index));
+    mixU64((static_cast<std::uint64_t>(texW) << 32u) | static_cast<std::uint64_t>(texH));
+
+    std::uint64_t vbContentHash = 14695981039346656037ULL;
+    auto mixBytes = [&](const void* ptr, std::size_t len) noexcept {
+        const auto* bytes = static_cast<const std::uint8_t*>(ptr);
+        for (std::size_t i = 0u; i < len; ++i) {
+            vbContentHash ^= static_cast<std::uint64_t>(bytes[i]);
+            vbContentHash *= 1099511628211ULL;
+        }
+    };
+    auto mixVal = [&](std::uint64_t v) noexcept {
+        vbContentHash ^= v;
+        vbContentHash *= 1099511628211ULL;
+    };
+    mixVal((static_cast<std::uint64_t>(texW) << 32u) | static_cast<std::uint64_t>(texH));
+    mixVal(static_cast<std::uint64_t>(vbTree.PageCount()));
+    for (std::size_t pi = 0u; pi < vbTree.PageCount(); ++pi) {
+        const CommandPage& pg = vbTree.GetPage(pi);
+        const std::uint32_t vCnt = std::min<std::uint32_t>(
+            pg.header.vertexCount,
+            static_cast<std::uint32_t>(kVerticesPerCommandPage));
+        mixVal((static_cast<std::uint64_t>(pg.header.flags) << 32u) | pg.header.textureId);
+        mixVal((static_cast<std::uint64_t>(pg.header.blendMode) << 32u) | pg.header.customBrushId);
+        if ((pg.header.flags & CommandPageFlag_ScissorClipActive) != 0u) {
+            mixBytes(&pg.header.clipX, sizeof(float) * 4u);
+        }
+        if ((pg.header.flags & CommandPageFlag_UsesImageTexture) != 0u) {
+            mixVal(store->Images().GetTextureSlotRevision(pg.header.textureId));
+        }
+        if (vCnt > 0u) {
+            mixBytes(pg.vertices.data(), static_cast<std::size_t>(vCnt) * sizeof(AeroVertex));
+            if (vbTree.HasAnyPerspective3D()) {
+                if (const float* cw = vbTree.PageVertexClipW(pi)) {
+                    mixBytes(cw, static_cast<std::size_t>(vCnt) * sizeof(float));
+                }
+            }
+        }
+    }
+    for (const RenderNodeDescriptor& nd : vbTree.nodes_) {
+        if (nd.gradientBrushId > 0u) {
+            GradientEvalPod gpod{};
+            if (store->GradientBrushes().TryGetEvalPod(nd.gradientBrushId, gpod)) {
+                mixVal(nd.gradientBrushId);
+                mixBytes(&gpod, sizeof(GradientEvalPod));
+            }
+        }
+    }
+    if (!vbTree.blurLayerSpans_.empty()) {
+        mixBytes(vbTree.blurLayerSpans_.data(), vbTree.blurLayerSpans_.size() * sizeof(BlurLayerSpan));
+    }
+    if (store->Images().TryLookupVisualBrushSlot(vbCacheKey, vbContentHash, outEntry)) {
+        return true;
+    }
+
     std::vector<std::uint8_t> vbPixels;
     ZeroCopyGpuStream::RasterizeTreeToRgba8(
         vbTree, texW, texH, vbPixels, Color{0.0f, 0.0f, 0.0f, 0.0f});
@@ -1692,17 +1807,8 @@ bool VisualRenderAdapter::RasterizeVisualBrushToEntry(
         }
     }
 
-    std::uint64_t vbCacheKey = 14695981039346656037ULL;
-    auto mixU64 = [&](std::uint64_t v) noexcept {
-        vbCacheKey ^= v;
-        vbCacheKey *= 1099511628211ULL;
-    };
-    mixU64(optWorld->WorldInstanceId());
-    mixU64((static_cast<std::uint64_t>(sourceNodeId.generation) << 32u) |
-           static_cast<std::uint64_t>(sourceNodeId.index));
-    mixU64((static_cast<std::uint64_t>(texW) << 32u) | static_cast<std::uint64_t>(texH));
     return store->Images().RegisterOrUpdateVisualBrushSlot(
-        vbCacheKey, texW, texH, std::move(vbPixels), outEntry);
+        vbCacheKey, texW, texH, std::move(vbPixels), outEntry, vbContentHash, true);
 }
 
 std::size_t VisualRenderAdapter::EmitImageVisual(
@@ -3492,12 +3598,9 @@ std::size_t VisualRenderAdapter::EmitNodeRecursive(
                     !(node->kind == VisualKind::Box && node->box.isBoxShadow) &&
                     !(node->kind == VisualKind::Vector && node->Vector().stretch == Stretch::None);
                 if (canHintBounds) {
-                    const float maxBorder = std::max(
-                        std::max(0.0f, std::max(node->box.borderThickness.left, node->box.borderThickness.right)),
-                        std::max(0.0f, std::max(node->box.borderThickness.top, node->box.borderThickness.bottom)));
                     const float strokeExtra = (node->kind == VisualKind::Vector)
                         ? std::max(2.0f, node->Vector().strokeWidth + 4.0f)
-                        : (maxBorder + 2.0f);
+                        : 1.0f;
                     const Rect paddedLocal{
                         rect.x - strokeExtra,
                         rect.y - strokeExtra,
@@ -4090,7 +4193,7 @@ std::size_t VisualRenderAdapter::SyncPagedRenderTree(
         return outTree.NodeCount();
     }
 
-    // Fast Path 2: visual-only leaf solid-box updates in place
+    // Fast Path 2: visual-only leaf box (solid / gradient / bordered) updates in place
     const auto& dirtyList = world.DirtyNodes();
     if (!world.IsStructureDirty() &&
         drawBufferUnchanged &&
@@ -4102,11 +4205,11 @@ std::size_t VisualRenderAdapter::SyncPagedRenderTree(
             if (!node || !node->alive || !node->children.empty() ||
                 node->kind != VisualKind::Box ||
                 node->layout.visibility != Visibility::Visible ||
-                node->layout.renderNodeCount != 1u ||
+                node->layout.suppressNativeBoxVisual ||
+                (node->layout.renderNodeCount != 1u && node->layout.renderNodeCount != 2u) ||
                 node->layout.hasPerspective3D ||
                 node->box.isBoxShadow ||
-                node->box.bgGradId > 0 ||
-                HasPositiveThickness(node->box.borderThickness) ||
+                node->box.borderGradId > 0 ||
                 node->Image().HasSource() ||
                 node->Effect().kind != UIEffectKind::None ||
                 node->OpacityMask().enabled ||
@@ -4117,6 +4220,7 @@ std::size_t VisualRenderAdapter::SyncPagedRenderTree(
                 break;
             }
             float effOpacity = std::clamp(node->layout.opacity, 0.0f, 1.0f);
+            BlendingMode effBlend = node->transform2D.blendMode;
             VisualNodeId curParent = node->parent;
             int depth = 0;
             while (curParent.IsValid() && depth < 128) {
@@ -4124,13 +4228,15 @@ std::size_t VisualRenderAdapter::SyncPagedRenderTree(
                 if (!p ||
                     p->layout.visibility != Visibility::Visible ||
                     p->layout.hasPerspective3D ||
-                    p->transform2D.blendMode != BlendingMode::Normal ||
                     p->Effect().kind != UIEffectKind::None ||
                     p->OpacityMask().enabled) {
                     allPatched = false;
                     break;
                 }
                 effOpacity *= std::clamp(p->layout.opacity, 0.0f, 1.0f);
+                if (effBlend == BlendingMode::Normal && p->transform2D.blendMode != BlendingMode::Normal) {
+                    effBlend = p->transform2D.blendMode;
+                }
                 curParent = p->parent;
                 ++depth;
             }
@@ -4138,20 +4244,81 @@ std::size_t VisualRenderAdapter::SyncPagedRenderTree(
                 allPatched = false;
                 break;
             }
+            const bool hasBorder = HasPositiveThickness(node->box.borderThickness);
+            const Color borderColor = UnpackRgba32(node->box.borderRgba, effOpacity);
+            const bool hasVisBorder = hasBorder && (borderColor.a > 0.0f);
+            Rect bgRect = node->layout.layoutRect;
+            CornerRadius bgRadii = node->box.cornerRadius;
+            if (hasBorder) {
+                const float insetScale = hasVisBorder ? 0.5f : 1.0f;
+                const float inL = std::max(0.0f, node->box.borderThickness.left) * insetScale;
+                const float inT = std::max(0.0f, node->box.borderThickness.top) * insetScale;
+                const float inR = std::max(0.0f, node->box.borderThickness.right) * insetScale;
+                const float inB = std::max(0.0f, node->box.borderThickness.bottom) * insetScale;
+                bgRect.x += inL;
+                bgRect.y += inT;
+                bgRect.width = std::max(0.0f, bgRect.width - (inL + inR));
+                bgRect.height = std::max(0.0f, bgRect.height - (inT + inB));
+                bgRadii.topLeft = std::max(0.0f, bgRadii.topLeft - std::max(inL, inT));
+                bgRadii.topRight = std::max(0.0f, bgRadii.topRight - std::max(inR, inT));
+                bgRadii.bottomRight = std::max(0.0f, bgRadii.bottomRight - std::max(inR, inB));
+                bgRadii.bottomLeft = std::max(0.0f, bgRadii.bottomLeft - std::max(inL, inB));
+            }
             const float effFillOp = std::clamp(effOpacity * node->box.bgOpacity, 0.0f, 1.0f);
-            if (!HasAlpha(node->box.bgRgba) || effFillOp <= 0.001f) {
+            const bool hasBgGrad = node->box.bgGradId > 0;
+            const bool hasVisFill = (hasBgGrad || HasAlpha(node->box.bgRgba)) &&
+                                    effFillOp > 0.001f &&
+                                    bgRect.width > 0.0f &&
+                                    bgRect.height > 0.0f;
+            const std::uint32_t expectedCount = (hasVisFill ? 1u : 0u) + (hasVisBorder ? 1u : 0u);
+            if (expectedCount == 0u || expectedCount != node->layout.renderNodeCount) {
                 allPatched = false;
                 break;
             }
-            if (!outTree.UpdateSolidBoxNodeInPlace(
-                    node->layout.renderNodeId,
-                    node->layout.layoutRect,
-                    UnpackRgba32(node->box.bgRgba, effFillOp),
-                    node->box.cornerRadius,
-                    node->layout.worldTransform,
-                    node->transform2D.blendMode)) {
-                allPatched = false;
-                break;
+            std::uint32_t cursorNid = node->layout.renderNodeId;
+            if (hasVisFill) {
+                if (hasBgGrad) {
+                    if (node->layout.effectiveRtl) {
+                        allPatched = false;
+                        break;
+                    }
+                    if (!outTree.UpdateGradientBoxNodeInPlace(
+                            cursorNid,
+                            bgRect,
+                            static_cast<std::uint32_t>(node->box.bgGradId),
+                            Color{1.0f, 1.0f, 1.0f, effFillOp},
+                            bgRadii,
+                            node->layout.worldTransform,
+                            effBlend)) {
+                        allPatched = false;
+                        break;
+                    }
+                } else {
+                    if (!outTree.UpdateSolidBoxNodeInPlace(
+                            cursorNid,
+                            bgRect,
+                            UnpackRgba32(node->box.bgRgba, effFillOp),
+                            bgRadii,
+                            node->layout.worldTransform,
+                            effBlend)) {
+                        allPatched = false;
+                        break;
+                    }
+                }
+                ++cursorNid;
+            }
+            if (hasVisBorder) {
+                if (!outTree.UpdateBorderRingNodeInPlace(
+                        cursorNid,
+                        node->layout.layoutRect,
+                        borderColor,
+                        node->box.cornerRadius,
+                        node->box.borderThickness,
+                        node->layout.worldTransform,
+                        effBlend)) {
+                    allPatched = false;
+                    break;
+                }
             }
         }
         if (allPatched) {

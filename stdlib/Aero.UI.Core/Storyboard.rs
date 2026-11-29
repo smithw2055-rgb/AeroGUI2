@@ -56,6 +56,7 @@ internal class ManagedAnimBinding {
     public uint LastColor = 0u;
     public bool SyncOnFinishOnly = false;
     public int NativePropId = -1;
+    public SolidColorBrush CachedSolidBrush;
 }
 
 public class TimelineAnimation : DependencyObject {
@@ -215,15 +216,36 @@ public class TimelineAnimation : DependencyObject {
         return 0u;
     }
 
-    internal static void ApplyManagedColor(UIElement dest, string propName, int builtinPropId, uint rgba) {
+    internal static void ApplyManagedColorWithCache(
+        UIElement dest,
+        string propName,
+        int builtinPropId,
+        uint rgba,
+        ManagedAnimBinding mb) {
         if (dest == null || dest._isDisposedTree) { return; }
-        if (builtinPropId == 16) { dest.Background = new SolidColorBrush(rgba); return; }
-        if (builtinPropId == 17) {
-            if (dest is Control) { (dest as Control).Foreground = new SolidColorBrush(rgba); return; }
-            if (dest is TextBlock) { (dest as TextBlock).Foreground = new SolidColorBrush(rgba); return; }
+        if (builtinPropId == 16 || builtinPropId == 17 || builtinPropId == 18) {
+            SolidColorBrush scb = (mb != null) ? mb.CachedSolidBrush : null;
+            if (scb == null) {
+                scb = new SolidColorBrush(rgba);
+                if (mb != null) { mb.CachedSolidBrush = scb; }
+            } else {
+                scb.ColorRgba = rgba;
+            }
+            if (builtinPropId == 16) { dest.Background = scb; return; }
+            if (builtinPropId == 17) {
+                if (dest is Control) { (dest as Control).Foreground = scb; return; }
+                if (dest is TextBlock) {
+                    (dest as TextBlock).SetAnimatedForegroundBrush(scb);
+                    return;
+                }
+            }
+            if (builtinPropId == 18) { dest.BorderBrush = scb; return; }
         }
-        if (builtinPropId == 18) { dest.BorderBrush = new SolidColorBrush(rgba); return; }
         dest.SetPropertyValue(propName, DependencyObject.BoxColor(rgba));
+    }
+
+    internal static void ApplyManagedColor(UIElement dest, string propName, int builtinPropId, uint rgba) {
+        ApplyManagedColorWithCache(dest, propName, builtinPropId, rgba, null);
     }
 
     internal bool HasAnimatedDuration() {
@@ -247,13 +269,14 @@ public class TimelineAnimation : DependencyObject {
         _lastManagedBindings = null;
     }
 
-    private void PushSelfSyncTrack(UIElement dest, int tid, float endFloat, bool snapEnd) {
+    private void PushSelfSyncTrack(UIElement dest, int tid, int propId, float endFloat, bool snapEnd) {
         if (tid > 0 && ParseUtil.IsNativeReady()) { Anim_MarkTrackScriptSync(tid); }
         if (_lastManagedBindings == null) { _lastManagedBindings = new ManagedAnimBinding[0]; }
         var mb = new ManagedAnimBinding();
         mb.TrackId = tid;
         mb.Dest = dest;
         mb.TargetProp = TargetProperty;
+        mb.NativePropId = propId;
         mb.EndFloat = endFloat;
         mb.SnapEndOnFinish = snapEnd;
         _lastManagedBindings.Push(mb);
@@ -307,22 +330,26 @@ public class TimelineAnimation : DependencyObject {
         }
     }
 
-    private static bool NeedsTransformSelfSync(UIElement dest) {
-        if (dest == null || !(dest._ownBindingsBox is ElementBindingList)) {
+    private static bool NeedsTransformSelfSync(UIElement dest, string animProp) {
+        if (dest == null) { return false; }
+        if (animProp == "Canvas.Left" || animProp == "Canvas.Top") { return true; }
+        if (dest.HasUiFlag(16384)) { return true; }
+        if (!(dest._ownBindingsBox is ElementBindingList)) {
             return false;
         }
+        string selfName = dest.Name;
         BindingEntry[] items = (dest._ownBindingsBox as ElementBindingList).Items;
         for (int i = 0; i < items.Length; i += 1) {
             BindingEntry e = items[i];
             if (e == null) { continue; }
-            if (e.RelativeSourceMode == "Self") { return true; }
-            string tp = e.TargetProp == null ? "" : e.TargetProp;
-            if (tp == "X" || tp == "Y" || tp == "Angle" || tp == "Rotation" ||
-                tp == "ScaleX" || tp == "ScaleY" || tp == "SkewX" || tp == "SkewY" ||
-                tp == "TranslateX" || tp == "TranslateY" ||
-                tp == "Canvas.Left" || tp == "Canvas.Top" ||
-                tp.Contains("Transform")) {
-                return true;
+            if (e.RelativeSourceMode == "Self" || e.Mode == 1) { return true; }
+            if (e.MultiBindings != null) {
+                for (int m = 0; m < e.MultiBindings.Length; m += 1) {
+                    Binding sub = e.MultiBindings[m];
+                    if (sub == null) { continue; }
+                    if (sub.RelativeSourceMode == "Self") { return true; }
+                    if (selfName != null && selfName.Length > 0 && sub.ElementName == selfName) { return true; }
+                }
             }
         }
         return false;
@@ -394,8 +421,8 @@ public class TimelineAnimation : DependencyObject {
             int tidSp = Anim_SpringFloat(dest.__nativeHandle, propId, ToFloat, Stiffness, Damping);
             if (tidSp > 0) {
                 started.Push(tidSp);
-                if ((propId >= 24 && propId <= 26) || (propId >= 3 && propId <= 9 && NeedsTransformSelfSync(dest))) {
-                    PushSelfSyncTrack(dest, tidSp, ToFloat, true);
+                if ((propId >= 24 && propId <= 26) || (propId >= 3 && propId <= 9 && NeedsTransformSelfSync(dest, TargetProperty))) {
+                    PushSelfSyncTrack(dest, tidSp, propId, ToFloat, true);
                 } else if (propId >= 3 && propId <= 9) {
                     PushFinishOnlyTransformSync(dest, tidSp, propId);
                 }
@@ -403,7 +430,7 @@ public class TimelineAnimation : DependencyObject {
             return RecordStartedForScope(rootScope, dest, propId, started);
         }
 
-        bool trackSelfSync = (propId < 0) || (propId >= 24 && propId <= 26) || (propId >= 3 && propId <= 9 && NeedsTransformSelfSync(dest));
+        bool trackSelfSync = (propId < 0) || (propId >= 24 && propId <= 26) || (propId >= 3 && propId <= 9 && NeedsTransformSelfSync(dest, TargetProperty));
         int nativeProp = propId < 0 ? 54 : propId;
 
         if (KeyFrames != null && KeyFrames.Length > 0) {
@@ -425,7 +452,7 @@ public class TimelineAnimation : DependencyObject {
                 if (tid0 > 0) {
                     ApplyTrackEasing(tid0, KeyFrames[0].EaseParam0, KeyFrames[0].EaseParam1, KeyFrames[0].EaseParamMask);
                     started.Push(tid0);
-                    if (trackSelfSync) { PushSelfSyncTrack(dest, tid0, firstVal, effRepeat > 0); }
+                    if (trackSelfSync) { PushSelfSyncTrack(dest, tid0, propId, firstVal, effRepeat > 0); }
                     else if (propId >= 3 && propId <= 9 && effRepeat > 0) { PushFinishOnlyTransformSync(dest, tid0, propId); }
                 }
                 return RecordStartedForScope(rootScope, dest, propId, started);
@@ -470,7 +497,7 @@ public class TimelineAnimation : DependencyObject {
                 started.Push(ktid);
                 if (trackSelfSync) {
                     float finishVal = AutoReverse ? (firstAtZero ? firstVal : startVal) : endVal;
-                    PushSelfSyncTrack(dest, ktid, finishVal, effRepeat > 0);
+                    PushSelfSyncTrack(dest, ktid, propId, finishVal, effRepeat > 0);
                 } else if (propId >= 3 && propId <= 9 && effRepeat > 0) {
                     PushFinishOnlyTransformSync(dest, ktid, propId);
                 }
@@ -504,7 +531,7 @@ public class TimelineAnimation : DependencyObject {
         if (tidMain > 0) {
             ApplyTrackEasing(tidMain, EaseParam0, EaseParam1, EaseParamMask);
             started.Push(tidMain);
-            if (trackSelfSync) { PushSelfSyncTrack(dest, tidMain, AutoReverse ? mainFromVal : effToVal, effRepeat > 0); }
+            if (trackSelfSync) { PushSelfSyncTrack(dest, tidMain, propId, AutoReverse ? mainFromVal : effToVal, effRepeat > 0); }
             else if (propId >= 3 && propId <= 9 && effRepeat > 0) { PushFinishOnlyTransformSync(dest, tidMain, propId); }
         }
         return RecordStartedForScope(rootScope, dest, propId, started);
@@ -917,14 +944,19 @@ public class Storyboard : DependencyObject {
                     if (!mb.HasLastColor || col != mb.LastColor) {
                         mb.HasLastColor = true;
                         mb.LastColor = col;
-                        TimelineAnimation.ApplyManagedColor(mb.Dest, mb.TargetProp, mb.BuiltinColorPropId, col);
+                        TimelineAnimation.ApplyManagedColorWithCache(mb.Dest, mb.TargetProp, mb.BuiltinColorPropId, col, mb);
                     }
                 } else {
                     float val = Anim_ReadTrackFloat(mb.TrackId, mb.EndFloat);
                     if (!mb.HasLastFloat || Math.Absf(val - mb.LastFloat) > 0.00001f) {
                         mb.HasLastFloat = true;
                         mb.LastFloat = val;
-                        mb.Dest.SetPropertyValue(mb.TargetProp, DependencyObject.BoxFloat(val));
+                        if (mb.NativePropId >= 3 && mb.NativePropId <= 9 &&
+                            mb.TargetProp != "Canvas.Left" && mb.TargetProp != "Canvas.Top") {
+                            mb.Dest.SyncAnimatedTransformScalar(mb.NativePropId, mb.TargetProp, val);
+                        } else {
+                            mb.Dest.SetPropertyValue(mb.TargetProp, DependencyObject.BoxFloat(val));
+                        }
                     }
                 }
             }
@@ -932,7 +964,13 @@ public class Storyboard : DependencyObject {
         }
         if (mb.SnapEndOnFinish) {
             if (mb.IsColor) {
-                TimelineAnimation.ApplyManagedColor(mb.Dest, mb.TargetProp, mb.BuiltinColorPropId, mb.EndColor);
+                TimelineAnimation.ApplyManagedColorWithCache(mb.Dest, mb.TargetProp, mb.BuiltinColorPropId, mb.EndColor, mb);
+            } else if (mb.NativePropId >= 3 && mb.NativePropId <= 9 &&
+                       mb.TargetProp != "Canvas.Left" && mb.TargetProp != "Canvas.Top") {
+                mb.Dest.SyncAnimatedTransformScalar(mb.NativePropId, mb.TargetProp, mb.EndFloat);
+                if (ParseUtil.IsNativeReady() && ParseUtil.IsValidHandle(mb.Dest.__nativeHandle)) {
+                    Anim_ApplyFloat(mb.Dest.__nativeHandle, mb.NativePropId, mb.EndFloat);
+                }
             } else {
                 mb.Dest.SetPropertyValue(mb.TargetProp, DependencyObject.BoxFloat(mb.EndFloat));
             }

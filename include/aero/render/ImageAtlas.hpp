@@ -194,12 +194,18 @@ public:
         std::uint32_t& outHeight) const noexcept;
 
     // Allocate or update a bounded-LRU standalone RGBA8 slot keyed by VisualBrush identity.
+    [[nodiscard]] bool TryLookupVisualBrushSlot(
+        std::uint64_t cacheKey,
+        std::uint64_t contentHash,
+        ImageAtlasEntry& outEntry) noexcept;
     [[nodiscard]] bool RegisterOrUpdateVisualBrushSlot(
         std::uint64_t cacheKey,
         std::uint32_t width,
         std::uint32_t height,
         std::vector<std::uint8_t>&& rgbaPixels,
-        ImageAtlasEntry& outEntry);
+        ImageAtlasEntry& outEntry,
+        std::uint64_t contentHash = 0u,
+        bool hasContentHash = false);
 
     // Pack a small static RGBA8 mask strictly into kSharedUiAtlasTextureId (never falls back to standalone slots).
     [[nodiscard]] bool TryPackMaskIntoSharedAtlas(
@@ -388,6 +394,7 @@ private:
     std::unordered_map<std::uint64_t, DynamicSlotCacheEntry> visualBrushSlots_;
     std::uint64_t dynamicSlotTick_ = 0u;
     std::unordered_map<std::uint32_t, TextureSlotBuffer> textureSlots_;
+    mutable std::unordered_map<std::string, std::string> resolvedPathCache_;
 };
 
 /// Composite a decoded/procedural texture entry through an analytical supersampled

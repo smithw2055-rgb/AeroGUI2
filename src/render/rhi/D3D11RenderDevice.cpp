@@ -44,6 +44,18 @@ void SafeRelease(T*& ptr) noexcept {
     }
 }
 
+struct ScopedDeviceLock {
+    std::mutex* mtx;
+    explicit ScopedDeviceLock(std::mutex& m, bool skip) noexcept : mtx(skip ? nullptr : &m) {
+        if (mtx) mtx->lock();
+    }
+    ~ScopedDeviceLock() noexcept {
+        if (mtx) mtx->unlock();
+    }
+    ScopedDeviceLock(const ScopedDeviceLock&) = delete;
+    ScopedDeviceLock& operator=(const ScopedDeviceLock&) = delete;
+};
+
 struct alignas(16) D3D11GlobalsCb {
     float viewportSize[2];
     float quadHalfExtent[2];
@@ -418,6 +430,9 @@ public:
 
         config_ = config;
         saveAndRestoreState_ = config.saveAndRestoreState;
+        singleThreaded_ = config.singleThreadedDevice &&
+                          config.externalDevice == nullptr &&
+                          config.externalContext == nullptr;
         diagnostics_.clear();
 
         if (config.externalContext != nullptr) {
@@ -453,7 +468,8 @@ public:
                 D3D_FEATURE_LEVEL_10_1,
                 D3D_FEATURE_LEVEL_10_0,
             };
-            const UINT baseFlags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            const UINT baseFlags = D3D11_CREATE_DEVICE_BGRA_SUPPORT |
+                (singleThreaded_ ? D3D11_CREATE_DEVICE_SINGLETHREADED : 0u);
             auto tryCreate = [&](D3D_DRIVER_TYPE drv, UINT flags) -> HRESULT {
                 D3D_FEATURE_LEVEL flOut = D3D_FEATURE_LEVEL_11_0;
                 HRESULT hr = createDevFn(
@@ -567,8 +583,6 @@ public:
         const std::size_t initClipWFloats = static_cast<std::size_t>(initQuads) * 4u;
         for (std::uint32_t s = 0u; s < kFrameSlotCount; ++s) {
             RingSlotState& slot = ringSlots_[s];
-            slot.vertexStaging.resize(initVertBytes);
-            slot.clipWStaging.resize(initClipWFloats, 1.0f);
             if (!EnsureSlotVertexBufferLocked(slot, initVertBytes) ||
                 !EnsureSlotClipWBufferLocked(slot, initClipWFloats)) {
                 diagnostics_ = "Failed to create D3D11 dynamic upload ring buffers.";
@@ -605,21 +619,34 @@ public:
     [[nodiscard]] const DeviceCaps& Caps() const noexcept { return caps_; }
 
     void BeginFrame(std::uint64_t, std::uint32_t frameInFlightIndex) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
         if (!initialized_) return;
         beginFrameGeneration_.fetch_add(1u, std::memory_order_relaxed);
+        InvalidatePassStateCacheLocked();
         activeSlot_ = frameInFlightIndex % kFrameSlotCount;
         RingSlotState& slot = ringSlots_[activeSlot_];
+        if (slot.mappedVertBuffer && ctx_) {
+            ctx_->Unmap(slot.mappedVertBuffer, 0u);
+            slot.mappedVertBuffer = nullptr;
+        }
+        if (slot.mappedClipWBuffer && ctx_) {
+            ctx_->Unmap(slot.mappedClipWBuffer, 0u);
+            slot.mappedClipWBuffer = nullptr;
+        }
+        for (RetiredBufferSlice& rs : slot.retiredVertSlices) {
+            SafeRelease(rs.buffer);
+        }
+        slot.retiredVertSlices.clear();
+        for (RetiredBufferSlice& rs : slot.retiredClipWSlices) {
+            SafeRelease(rs.buffer);
+        }
+        slot.retiredClipWSlices.clear();
         slot.vertexCursorBytes = 0u;
         slot.clipWCursorFloats = 0u;
-        slot.vertexUploadedBytes = 0u;
-        slot.clipWUploadedFloats = 0u;
+        slot.vertexBaseVirtualOffset = 0u;
+        slot.clipWBaseVirtualOffset = 0u;
         slot.needVertexDiscard = true;
         slot.needClipWDiscard = true;
-        slot.pendingVertMapOffset = 0u;
-        slot.pendingVertMapBytes = 0u;
-        slot.pendingClipWMapOffset = 0u;
-        slot.pendingClipWMapFloats = 0u;
     }
 
     [[nodiscard]] std::uint64_t BeginFrameGeneration() const noexcept {
@@ -627,115 +654,110 @@ public:
     }
 
     void* MapVertices(std::size_t byteCount, std::size_t& outByteOffset) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
         outByteOffset = 0u;
-        if (!initialized_ || byteCount == 0u) return nullptr;
+        if (!initialized_ || !ctx_ || byteCount == 0u) return nullptr;
         RingSlotState& slot = ringSlots_[activeSlot_];
-        const std::size_t aligned = ((slot.vertexCursorBytes + (kVertexStrideBytes - 1u)) / kVertexStrideBytes) * kVertexStrideBytes;
-        const std::size_t needed = aligned + byteCount;
-        if (needed > slot.vertexStaging.size()) {
-            const std::size_t grown = std::max(needed, slot.vertexStaging.size() * 2u);
-            slot.vertexStaging.resize(grown);
+        if (slot.mappedVertBuffer) {
+            ctx_->Unmap(slot.mappedVertBuffer, 0u);
+            slot.mappedVertBuffer = nullptr;
         }
-        slot.pendingVertMapOffset = aligned;
-        slot.pendingVertMapBytes = byteCount;
-        slot.vertexCursorBytes = needed;
-        outByteOffset = aligned;
-        return slot.vertexStaging.data() + aligned;
-    }
-
-    void UnmapVertices() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!initialized_ || !ctx_) return;
-        RingSlotState& slot = ringSlots_[activeSlot_];
-        if (slot.pendingVertMapBytes == 0u) return;
-
-        const bool grew = slot.vertexStaging.size() > slot.vertexBufferBytes;
-        if (grew) {
-            if (!EnsureSlotVertexBufferLocked(slot, slot.vertexStaging.size())) {
-                slot.pendingVertMapBytes = 0u;
-                return;
+        const std::size_t aligned = ((slot.vertexCursorBytes + (kVertexStrideBytes - 1u)) / kVertexStrideBytes) * kVertexStrideBytes;
+        std::size_t localOffset = aligned - slot.vertexBaseVirtualOffset;
+        std::size_t localNeeded = localOffset + byteCount;
+        if (localNeeded > slot.vertexBufferBytes) {
+            if (!slot.needVertexDiscard && slot.vertexBuffer != nullptr) {
+                slot.retiredVertSlices.push_back(RetiredBufferSlice{
+                    slot.vertexBaseVirtualOffset,
+                    aligned,
+                    slot.vertexBuffer});
+                slot.vertexBuffer = nullptr;
+                slot.vertexBaseVirtualOffset = aligned;
+                localOffset = 0u;
+                localNeeded = byteCount;
+                slot.needVertexDiscard = true;
+            }
+            if (!EnsureSlotVertexBufferLocked(slot, std::max(localNeeded, aligned + byteCount))) {
+                return nullptr;
             }
             slot.needVertexDiscard = true;
         }
-
+        const D3D11_MAP mapMode = slot.needVertexDiscard ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (slot.needVertexDiscard) {
-            if (SUCCEEDED(ctx_->Map(slot.vertexBuffer, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
-                std::memcpy(mapped.pData, slot.vertexStaging.data(), slot.vertexCursorBytes);
-                ctx_->Unmap(slot.vertexBuffer, 0u);
-                slot.needVertexDiscard = false;
-                slot.vertexUploadedBytes = slot.vertexCursorBytes;
-            }
-        } else {
-            if (SUCCEEDED(ctx_->Map(slot.vertexBuffer, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, &mapped))) {
-                std::memcpy(
-                    static_cast<std::uint8_t*>(mapped.pData) + slot.pendingVertMapOffset,
-                    slot.vertexStaging.data() + slot.pendingVertMapOffset,
-                    slot.pendingVertMapBytes);
-                ctx_->Unmap(slot.vertexBuffer, 0u);
-                slot.vertexUploadedBytes = std::max(slot.vertexUploadedBytes, slot.vertexCursorBytes);
-            }
+        if (FAILED(ctx_->Map(slot.vertexBuffer, 0u, mapMode, 0u, &mapped)) || !mapped.pData) {
+            return nullptr;
         }
-        slot.pendingVertMapBytes = 0u;
+        slot.needVertexDiscard = false;
+        slot.mappedVertBuffer = slot.vertexBuffer;
+        slot.vertexCursorBytes = aligned + byteCount;
+        outByteOffset = aligned;
+        return static_cast<std::uint8_t*>(mapped.pData) + localOffset;
+    }
+
+    void UnmapVertices() {
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
+        if (!initialized_ || !ctx_) return;
+        RingSlotState& slot = ringSlots_[activeSlot_];
+        if (slot.mappedVertBuffer) {
+            ctx_->Unmap(slot.mappedVertBuffer, 0u);
+            slot.mappedVertBuffer = nullptr;
+        }
     }
 
     float* MapClipW(std::size_t floatCount, std::size_t& outFloatOffset) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
         outFloatOffset = 0u;
-        if (!initialized_ || floatCount == 0u) return nullptr;
+        if (!initialized_ || !ctx_ || floatCount == 0u) return nullptr;
         RingSlotState& slot = ringSlots_[activeSlot_];
-        const std::size_t offset = slot.clipWCursorFloats;
-        const std::size_t needed = offset + floatCount;
-        if (needed > slot.clipWStaging.size()) {
-            const std::size_t grown = std::max(needed, slot.clipWStaging.size() * 2u);
-            slot.clipWStaging.resize(grown, 1.0f);
+        if (slot.mappedClipWBuffer) {
+            ctx_->Unmap(slot.mappedClipWBuffer, 0u);
+            slot.mappedClipWBuffer = nullptr;
         }
-        slot.pendingClipWMapOffset = offset;
-        slot.pendingClipWMapFloats = floatCount;
-        slot.clipWCursorFloats = needed;
-        outFloatOffset = offset;
-        return slot.clipWStaging.data() + offset;
-    }
-
-    void UnmapClipW() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!initialized_ || !ctx_) return;
-        RingSlotState& slot = ringSlots_[activeSlot_];
-        if (slot.pendingClipWMapFloats == 0u) return;
-
-        const bool grew = slot.clipWStaging.size() > slot.clipWBufferFloats;
-        if (grew) {
-            if (!EnsureSlotClipWBufferLocked(slot, slot.clipWStaging.size())) {
-                slot.pendingClipWMapFloats = 0u;
-                return;
+        const std::size_t offset = slot.clipWCursorFloats;
+        std::size_t localOffset = offset - slot.clipWBaseVirtualOffset;
+        std::size_t localNeeded = localOffset + floatCount;
+        if (localNeeded > slot.clipWBufferFloats) {
+            if (!slot.needClipWDiscard && slot.clipWBuffer != nullptr) {
+                slot.retiredClipWSlices.push_back(RetiredBufferSlice{
+                    slot.clipWBaseVirtualOffset,
+                    offset,
+                    slot.clipWBuffer});
+                slot.clipWBuffer = nullptr;
+                slot.clipWBaseVirtualOffset = offset;
+                localOffset = 0u;
+                localNeeded = floatCount;
+                slot.needClipWDiscard = true;
+            }
+            if (!EnsureSlotClipWBufferLocked(slot, std::max(localNeeded, offset + floatCount))) {
+                return nullptr;
             }
             slot.needClipWDiscard = true;
         }
-
+        const D3D11_MAP mapMode = slot.needClipWDiscard ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (slot.needClipWDiscard) {
-            if (SUCCEEDED(ctx_->Map(slot.clipWBuffer, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
-                std::memcpy(mapped.pData, slot.clipWStaging.data(), slot.clipWCursorFloats * sizeof(float));
-                ctx_->Unmap(slot.clipWBuffer, 0u);
-                slot.needClipWDiscard = false;
-                slot.clipWUploadedFloats = slot.clipWCursorFloats;
-            }
-        } else {
-            if (SUCCEEDED(ctx_->Map(slot.clipWBuffer, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, &mapped))) {
-                std::memcpy(
-                    static_cast<float*>(mapped.pData) + slot.pendingClipWMapOffset,
-                    slot.clipWStaging.data() + slot.pendingClipWMapOffset,
-                    slot.pendingClipWMapFloats * sizeof(float));
-                ctx_->Unmap(slot.clipWBuffer, 0u);
-                slot.clipWUploadedFloats = std::max(slot.clipWUploadedFloats, slot.clipWCursorFloats);
-            }
+        if (FAILED(ctx_->Map(slot.clipWBuffer, 0u, mapMode, 0u, &mapped)) || !mapped.pData) {
+            return nullptr;
         }
-        slot.pendingClipWMapFloats = 0u;
+        slot.needClipWDiscard = false;
+        slot.mappedClipWBuffer = slot.clipWBuffer;
+        slot.clipWCursorFloats = offset + floatCount;
+        outFloatOffset = offset;
+        return static_cast<float*>(mapped.pData) + localOffset;
+    }
+
+    void UnmapClipW() {
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
+        if (!initialized_ || !ctx_) return;
+        RingSlotState& slot = ringSlots_[activeSlot_];
+        if (slot.mappedClipWBuffer) {
+            ctx_->Unmap(slot.mappedClipWBuffer, 0u);
+            slot.mappedClipWBuffer = nullptr;
+        }
     }
 
     void EndFrame() {
-        // D3D11 immediate context submits automatically on Present/Flush.
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
+        InvalidatePassStateCacheLocked();
     }
 
     TextureHandle CreateTexture(const TextureDesc& desc, const void* initialData) {
@@ -748,7 +770,7 @@ public:
         const RectU32& region,
         const void* data,
         std::uint32_t rowPitch) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
         if (!initialized_ || !ctx_ || !data || region.width == 0u || region.height == 0u) {
             return;
         }
@@ -780,6 +802,9 @@ public:
 
         ID3D11ShaderResourceView* nullSrvs[2] = {nullptr, nullptr};
         ctx_->PSSetShaderResources(0u, 2u, nullSrvs);
+        cachedPass_.srvsBound = false;
+        cachedPass_.srvs[0] = nullptr;
+        cachedPass_.srvs[1] = nullptr;
 
         if (slot->format == TextureFormat::R8_UNORM) {
             std::vector<std::uint8_t> expanded;
@@ -893,6 +918,9 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         TextureSlot* slot = FindTextureLocked(tex);
         if (!slot) return;
+        cachedPass_.srvsBound = false;
+        cachedPass_.srvs[0] = nullptr;
+        cachedPass_.srvs[1] = nullptr;
         ReleaseTextureSlotLocked(*slot);
     }
 
@@ -1129,6 +1157,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         CustomShaderSlot* slot = FindCustomShaderLocked(handle);
         if (!slot) return;
+        InvalidatePassStateCacheLocked();
         SafeRelease(slot->vs);
         SafeRelease(slot->ps);
         slot->alive = false;
@@ -1138,7 +1167,7 @@ public:
         const NativeCommandContext& ctx,
         RenderTargetHandle rt,
         const ClearDesc& clear) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
         ID3D11DeviceContext* d3dCtx = ResolveContextLocked(ctx);
         if (!initialized_ || !d3dCtx) return;
 
@@ -1148,10 +1177,15 @@ public:
         if (saveAndRestoreState_) {
             offscreenPassStack_.push_back(CaptureD3D11State(d3dCtx, true));
         }
+        InvalidatePassStateCacheLocked();
+        cachedPass_.ctx = d3dCtx;
 
         // Avoid D3D11 RTV/SRV read-write hazard
         ID3D11ShaderResourceView* nullSrvs[2] = {nullptr, nullptr};
         d3dCtx->PSSetShaderResources(0u, 2u, nullSrvs);
+        cachedPass_.srvsBound = true;
+        cachedPass_.srvs[0] = nullptr;
+        cachedPass_.srvs[1] = nullptr;
 
         d3dCtx->OMSetRenderTargets(1u, &slot->rtv, nullptr);
         D3D11_VIEWPORT vp{};
@@ -1162,6 +1196,9 @@ public:
         vp.MinDepth = 0.0f;
         vp.MaxDepth = 1.0f;
         d3dCtx->RSSetViewports(1u, &vp);
+        cachedPass_.vpValid = true;
+        cachedPass_.vpW = slot->width;
+        cachedPass_.vpH = slot->height;
 
         if (clear.clearColor) {
             const float c[4] = {clear.color.r, clear.color.g, clear.color.b, clear.color.a};
@@ -1170,9 +1207,10 @@ public:
     }
 
     void EndOffscreenPass(const NativeCommandContext& ctx, RenderTargetHandle) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
         ID3D11DeviceContext* d3dCtx = ResolveContextLocked(ctx);
         if (!initialized_ || !d3dCtx) return;
+        InvalidatePassStateCacheLocked();
         if (!offscreenPassStack_.empty()) {
             SavedD3D11State saved = offscreenPassStack_.back();
             offscreenPassStack_.pop_back();
@@ -1192,7 +1230,7 @@ public:
         TextureHandle srcSceneOrRt,
         const RectU32& srcRect,
         RenderTargetHandle dstRt) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
         ID3D11DeviceContext* d3dCtx = ResolveContextLocked(ctx);
         if (!initialized_ || !d3dCtx) return;
 
@@ -1212,6 +1250,7 @@ public:
             return;
         }
 
+        InvalidatePassStateCacheLocked();
         SavedD3D11State saved{};
         if (saveAndRestoreState_) {
             saved = CaptureD3D11State(d3dCtx, true);
@@ -1320,7 +1359,7 @@ public:
     }
 
     void DrawBatch(const NativeCommandContext& ctx, const RenderBatchCommand& cmd) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
         ID3D11DeviceContext* d3dCtx = ResolveContextLocked(ctx);
         if (!initialized_ || !d3dCtx || cmd.indexCount == 0u || cmd.vertexCount == 0u) {
             return;
@@ -1333,26 +1372,76 @@ public:
         }
 
         RingSlotState& ring = ringSlots_[activeSlot_];
-        if (!ring.vertexBuffer) {
+        ID3D11Buffer* vb0 = ring.vertexBuffer;
+        std::size_t vb0OffsetBytes = cmd.vertexByteOffset >= ring.vertexBaseVirtualOffset
+            ? (cmd.vertexByteOffset - ring.vertexBaseVirtualOffset)
+            : 0u;
+        if (!ring.retiredVertSlices.empty() && cmd.vertexByteOffset < ring.vertexBaseVirtualOffset) {
+            for (const RetiredBufferSlice& rs : ring.retiredVertSlices) {
+                if (cmd.vertexByteOffset >= rs.virtualStart && cmd.vertexByteOffset < rs.virtualEnd) {
+                    vb0 = rs.buffer;
+                    vb0OffsetBytes = cmd.vertexByteOffset - rs.virtualStart;
+                    break;
+                }
+            }
+        }
+        if (!vb0) {
             return;
         }
 
+        ID3D11Buffer* vb1 = defaultClipWBuffer_;
+        UINT vb1Stride = 0u;
+        UINT vb1OffsetBytes = 0u;
+        if (cmd.hasPerspective3D) {
+            ID3D11Buffer* cwBuf = ring.clipWBuffer;
+            std::size_t cwLocalFloats = cmd.clipWFloatOffset >= ring.clipWBaseVirtualOffset
+                ? (cmd.clipWFloatOffset - ring.clipWBaseVirtualOffset)
+                : 0u;
+            if (!ring.retiredClipWSlices.empty() && cmd.clipWFloatOffset < ring.clipWBaseVirtualOffset) {
+                for (const RetiredBufferSlice& rs : ring.retiredClipWSlices) {
+                    if (cmd.clipWFloatOffset >= rs.virtualStart && cmd.clipWFloatOffset < rs.virtualEnd) {
+                        cwBuf = rs.buffer;
+                        cwLocalFloats = cmd.clipWFloatOffset - rs.virtualStart;
+                        break;
+                    }
+                }
+            }
+            if (cwBuf) {
+                vb1 = cwBuf;
+                vb1Stride = static_cast<UINT>(sizeof(float));
+                vb1OffsetBytes = static_cast<UINT>(cwLocalFloats * sizeof(float));
+            }
+        }
+
+        // Inside BeginOffscreenPass..EndOffscreenPass, the outer pass already captured and will
+        // restore the host D3D11 pipeline state; only standalone DrawBatch calls outside a pass
+        // need per-batch Capture/Restore.
+        const bool restoreBatchState = saveAndRestoreState_ && offscreenPassStack_.empty();
         SavedD3D11State saved{};
-        if (saveAndRestoreState_) {
+        if (restoreBatchState) {
+            InvalidatePassStateCacheLocked();
             saved = CaptureD3D11State(d3dCtx, false);
+        } else if (cachedPass_.ctx != d3dCtx) {
+            InvalidatePassStateCacheLocked();
+            cachedPass_.ctx = d3dCtx;
         }
 
         const std::uint32_t vpW = static_cast<std::uint32_t>(std::max(1.0f, std::round(cmd.viewportWidth)));
         const std::uint32_t vpH = static_cast<std::uint32_t>(std::max(1.0f, std::round(cmd.viewportHeight)));
 
-        D3D11_VIEWPORT vp{};
-        vp.TopLeftX = 0.0f;
-        vp.TopLeftY = 0.0f;
-        vp.Width = static_cast<float>(vpW);
-        vp.Height = static_cast<float>(vpH);
-        vp.MinDepth = 0.0f;
-        vp.MaxDepth = 1.0f;
-        d3dCtx->RSSetViewports(1u, &vp);
+        if (!cachedPass_.vpValid || cachedPass_.vpW != vpW || cachedPass_.vpH != vpH) {
+            D3D11_VIEWPORT vp{};
+            vp.TopLeftX = 0.0f;
+            vp.TopLeftY = 0.0f;
+            vp.Width = static_cast<float>(vpW);
+            vp.Height = static_cast<float>(vpH);
+            vp.MinDepth = 0.0f;
+            vp.MaxDepth = 1.0f;
+            d3dCtx->RSSetViewports(1u, &vp);
+            cachedPass_.vpValid = true;
+            cachedPass_.vpW = vpW;
+            cachedPass_.vpH = vpH;
+        }
 
         if (cmd.scissorActive) {
             const LONG left = static_cast<LONG>(std::min(cmd.scissorRect.x, vpW));
@@ -1360,38 +1449,66 @@ public:
             const LONG right = static_cast<LONG>(std::min<std::uint32_t>(vpW, cmd.scissorRect.x + cmd.scissorRect.width));
             const LONG bottom = static_cast<LONG>(std::min<std::uint32_t>(vpH, cmd.scissorRect.y + cmd.scissorRect.height));
             const D3D11_RECT scRect{left, top, std::max(left, right), std::max(top, bottom)};
-            d3dCtx->RSSetState(rsScissor_);
-            d3dCtx->RSSetScissorRects(1u, &scRect);
-        } else {
+            if (cachedPass_.rs != rsScissor_) {
+                d3dCtx->RSSetState(rsScissor_);
+                cachedPass_.rs = rsScissor_;
+            }
+            if (!cachedPass_.scissorValid ||
+                cachedPass_.scissorRect.left != scRect.left ||
+                cachedPass_.scissorRect.top != scRect.top ||
+                cachedPass_.scissorRect.right != scRect.right ||
+                cachedPass_.scissorRect.bottom != scRect.bottom) {
+                d3dCtx->RSSetScissorRects(1u, &scRect);
+                cachedPass_.scissorValid = true;
+                cachedPass_.scissorRect = scRect;
+            }
+        } else if (cachedPass_.rs != rsNoScissor_) {
             d3dCtx->RSSetState(rsNoScissor_);
+            cachedPass_.rs = rsNoScissor_;
         }
 
-        const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         const std::size_t blendIdx = static_cast<std::size_t>(cmd.blendMode) < 4u
             ? static_cast<std::size_t>(cmd.blendMode)
             : 0u;
-        d3dCtx->OMSetBlendState(blendStates_[blendIdx], blendFactor, 0xFFFFFFFFu);
-        d3dCtx->OMSetDepthStencilState(dsDisabled_, 0u);
+        if (cachedPass_.blend != blendStates_[blendIdx]) {
+            const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            d3dCtx->OMSetBlendState(blendStates_[blendIdx], blendFactor, 0xFFFFFFFFu);
+            cachedPass_.blend = blendStates_[blendIdx];
+        }
+        if (cachedPass_.ds != dsDisabled_) {
+            d3dCtx->OMSetDepthStencilState(dsDisabled_, 0u);
+            cachedPass_.ds = dsDisabled_;
+        }
 
-        d3dCtx->IASetInputLayout(inputLayout_);
-        d3dCtx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        if (cachedPass_.inputLayout != inputLayout_) {
+            d3dCtx->IASetInputLayout(inputLayout_);
+            cachedPass_.inputLayout = inputLayout_;
+        }
+        if (!cachedPass_.topologyTriangleList) {
+            d3dCtx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cachedPass_.topologyTriangleList = true;
+        }
 
-        ID3D11Buffer* vbs[2] = {
-            ring.vertexBuffer,
-            (cmd.hasPerspective3D && ring.clipWBuffer) ? ring.clipWBuffer : defaultClipWBuffer_
-        };
-        const UINT strides[2] = {
-            static_cast<UINT>(kVertexStrideBytes),
-            (cmd.hasPerspective3D && ring.clipWBuffer) ? static_cast<UINT>(sizeof(float)) : 0u
-        };
-        const UINT offsets[2] = {
-            static_cast<UINT>(cmd.vertexByteOffset),
-            (cmd.hasPerspective3D && ring.clipWBuffer)
-                ? static_cast<UINT>(cmd.clipWFloatOffset * sizeof(float))
-                : 0u
-        };
-        d3dCtx->IASetVertexBuffers(0u, 2u, vbs, strides, offsets);
-        d3dCtx->IASetIndexBuffer(quadIB_, DXGI_FORMAT_R32_UINT, 0u);
+        const UINT strides[2] = {static_cast<UINT>(kVertexStrideBytes), vb1Stride};
+        const UINT offsets[2] = {static_cast<UINT>(vb0OffsetBytes), vb1OffsetBytes};
+        if (cachedPass_.vbs[0] != vb0 ||
+            cachedPass_.vbs[1] != vb1 ||
+            cachedPass_.vbStrides[1] != vb1Stride ||
+            cachedPass_.vbOffsets[0] != offsets[0] ||
+            cachedPass_.vbOffsets[1] != offsets[1]) {
+            ID3D11Buffer* vbs[2] = {vb0, vb1};
+            d3dCtx->IASetVertexBuffers(0u, 2u, vbs, strides, offsets);
+            cachedPass_.vbs[0] = vb0;
+            cachedPass_.vbs[1] = vb1;
+            cachedPass_.vbStrides[0] = strides[0];
+            cachedPass_.vbStrides[1] = strides[1];
+            cachedPass_.vbOffsets[0] = offsets[0];
+            cachedPass_.vbOffsets[1] = offsets[1];
+        }
+        if (cachedPass_.ib != quadIB_) {
+            d3dCtx->IASetIndexBuffer(quadIB_, DXGI_FORMAT_R32_UINT, 0u);
+            cachedPass_.ib = quadIB_;
+        }
 
         const float dpiScale = std::clamp(
             (std::isfinite(cmd.dpiScale) && cmd.dpiScale > 0.0f) ? cmd.dpiScale : 1.0f,
@@ -1415,7 +1532,12 @@ public:
         globals.maxLuminanceNits = 1000.0f;
         globals.globalFlags = 4u; // bit 2: textureOriginTopLeft = 1
 
-        UploadDynamicCbLocked(d3dCtx, b0GlobalsCb_, &globals, sizeof(globals));
+        if (!cachedPass_.globalsValid ||
+            std::memcmp(&cachedPass_.globals, &globals, sizeof(globals)) != 0) {
+            UploadDynamicCbLocked(d3dCtx, b0GlobalsCb_, &globals, sizeof(globals));
+            cachedPass_.globals = globals;
+            cachedPass_.globalsValid = true;
+        }
 
         bool validDraw = true;
         ID3D11VertexShader* vs = nullptr;
@@ -1478,19 +1600,50 @@ public:
         }
 
         if (validDraw && vs && ps) {
-            d3dCtx->VSSetShader(vs, nullptr, 0u);
-            d3dCtx->PSSetShader(ps, nullptr, 0u);
-            d3dCtx->VSSetConstantBuffers(0u, 1u, &b0GlobalsCb_);
-            d3dCtx->PSSetConstantBuffers(0u, 2u, psCbs);
-            d3dCtx->PSSetShaderResources(0u, 2u, srvs);
-            d3dCtx->PSSetSamplers(0u, 2u, samplers);
+            if (cachedPass_.vs != vs) {
+                d3dCtx->VSSetShader(vs, nullptr, 0u);
+                cachedPass_.vs = vs;
+            }
+            if (cachedPass_.ps != ps) {
+                d3dCtx->PSSetShader(ps, nullptr, 0u);
+                cachedPass_.ps = ps;
+            }
+            if (cachedPass_.vsCb0 != b0GlobalsCb_) {
+                d3dCtx->VSSetConstantBuffers(0u, 1u, &b0GlobalsCb_);
+                cachedPass_.vsCb0 = b0GlobalsCb_;
+            }
+            if (!cachedPass_.psCbsBound ||
+                cachedPass_.psCbs[0] != psCbs[0] ||
+                cachedPass_.psCbs[1] != psCbs[1]) {
+                d3dCtx->PSSetConstantBuffers(0u, 2u, psCbs);
+                cachedPass_.psCbsBound = true;
+                cachedPass_.psCbs[0] = psCbs[0];
+                cachedPass_.psCbs[1] = psCbs[1];
+            }
+            if (!cachedPass_.srvsBound ||
+                cachedPass_.srvs[0] != srvs[0] ||
+                cachedPass_.srvs[1] != srvs[1]) {
+                d3dCtx->PSSetShaderResources(0u, 2u, srvs);
+                cachedPass_.srvsBound = true;
+                cachedPass_.srvs[0] = srvs[0];
+                cachedPass_.srvs[1] = srvs[1];
+            }
+            if (!cachedPass_.samplersBound ||
+                cachedPass_.samplers[0] != samplers[0] ||
+                cachedPass_.samplers[1] != samplers[1]) {
+                d3dCtx->PSSetSamplers(0u, 2u, samplers);
+                cachedPass_.samplersBound = true;
+                cachedPass_.samplers[0] = samplers[0];
+                cachedPass_.samplers[1] = samplers[1];
+            }
             d3dCtx->DrawIndexed(cmd.indexCount, 0u, 0);
             drawBatchCount_ += 1u;
         }
 
-        if (saveAndRestoreState_) {
+        if (restoreBatchState) {
             RestoreD3D11State(d3dCtx, saved, false);
             stateRestoreCount_ += 1u;
+            InvalidatePassStateCacheLocked();
         }
     }
 
@@ -1556,6 +1709,7 @@ public:
             return false;
         }
 
+        InvalidatePassStateCacheLocked();
         SavedD3D11State saved{};
         if (saveAndRestoreState_) {
             saved = CaptureD3D11State(ctx_, true);
@@ -1659,24 +1813,61 @@ public:
     }
 
 private:
+    struct RetiredBufferSlice {
+        std::size_t virtualStart = 0u;
+        std::size_t virtualEnd = 0u;
+        ID3D11Buffer* buffer = nullptr;
+    };
+
     struct RingSlotState {
-        std::vector<std::uint8_t> vertexStaging;
-        std::vector<float> clipWStaging;
         ID3D11Buffer* vertexBuffer = nullptr;
         ID3D11Buffer* clipWBuffer = nullptr;
+        ID3D11Buffer* mappedVertBuffer = nullptr;
+        ID3D11Buffer* mappedClipWBuffer = nullptr;
+        std::vector<RetiredBufferSlice> retiredVertSlices;
+        std::vector<RetiredBufferSlice> retiredClipWSlices;
         std::size_t vertexBufferBytes = 0u;
         std::size_t clipWBufferFloats = 0u;
         std::size_t vertexCursorBytes = 0u;
         std::size_t clipWCursorFloats = 0u;
-        std::size_t vertexUploadedBytes = 0u;
-        std::size_t clipWUploadedFloats = 0u;
-        std::size_t pendingVertMapOffset = 0u;
-        std::size_t pendingVertMapBytes = 0u;
-        std::size_t pendingClipWMapOffset = 0u;
-        std::size_t pendingClipWMapFloats = 0u;
+        std::size_t vertexBaseVirtualOffset = 0u;
+        std::size_t clipWBaseVirtualOffset = 0u;
         bool needVertexDiscard = true;
         bool needClipWDiscard = true;
     };
+
+    struct CachedD3D11PassState {
+        ID3D11DeviceContext* ctx = nullptr;
+        bool vpValid = false;
+        std::uint32_t vpW = 0u;
+        std::uint32_t vpH = 0u;
+        ID3D11RasterizerState* rs = nullptr;
+        bool scissorValid = false;
+        D3D11_RECT scissorRect{};
+        ID3D11BlendState* blend = nullptr;
+        ID3D11DepthStencilState* ds = nullptr;
+        ID3D11InputLayout* inputLayout = nullptr;
+        bool topologyTriangleList = false;
+        ID3D11Buffer* vbs[2]{};
+        UINT vbStrides[2]{};
+        UINT vbOffsets[2]{};
+        ID3D11Buffer* ib = nullptr;
+        bool globalsValid = false;
+        D3D11GlobalsCb globals{};
+        ID3D11VertexShader* vs = nullptr;
+        ID3D11PixelShader* ps = nullptr;
+        ID3D11Buffer* vsCb0 = nullptr;
+        bool psCbsBound = false;
+        ID3D11Buffer* psCbs[2]{};
+        bool srvsBound = false;
+        ID3D11ShaderResourceView* srvs[2]{};
+        bool samplersBound = false;
+        ID3D11SamplerState* samplers[2]{};
+    };
+
+    void InvalidatePassStateCacheLocked() const noexcept {
+        cachedPass_ = CachedD3D11PassState{};
+    }
 
     struct TextureSlot {
         bool alive = false;
@@ -1886,6 +2077,7 @@ private:
         SafeRelease(quadIB_);
         quadIB_ = newIb;
         quadIBCapacityQuads_ = newQuads;
+        cachedPass_.ib = nullptr;
         return true;
     }
 
@@ -2169,6 +2361,7 @@ private:
     }
 
     void ReleaseTextureSlotLocked(TextureSlot& slot) noexcept {
+        InvalidatePassStateCacheLocked();
         SafeRelease(slot.srvUnorm);
         SafeRelease(slot.srvSrgb);
         SafeRelease(slot.tex2D);
@@ -2176,6 +2369,7 @@ private:
     }
 
     void ShutdownLocked() noexcept {
+        InvalidatePassStateCacheLocked();
         for (RenderTargetSlot& rt : renderTargets_) {
             if (rt.alive) {
                 SafeRelease(rt.rtv);
@@ -2208,6 +2402,20 @@ private:
         samplers_.clear();
 
         for (RingSlotState& slot : ringSlots_) {
+            if (slot.mappedVertBuffer && ctx_) {
+                ctx_->Unmap(slot.mappedVertBuffer, 0u);
+                slot.mappedVertBuffer = nullptr;
+            }
+            if (slot.mappedClipWBuffer && ctx_) {
+                ctx_->Unmap(slot.mappedClipWBuffer, 0u);
+                slot.mappedClipWBuffer = nullptr;
+            }
+            for (RetiredBufferSlice& rs : slot.retiredVertSlices) {
+                SafeRelease(rs.buffer);
+            }
+            for (RetiredBufferSlice& rs : slot.retiredClipWSlices) {
+                SafeRelease(rs.buffer);
+            }
             SafeRelease(slot.vertexBuffer);
             SafeRelease(slot.clipWBuffer);
             slot = RingSlotState{};
@@ -2251,6 +2459,7 @@ private:
         }
 
         hasDebugLayer_ = false;
+        singleThreaded_ = false;
         initialized_ = false;
         activeSlot_ = 0u;
         drawBatchCount_ = 0u;
@@ -2262,7 +2471,9 @@ private:
     DeviceCaps caps_{};
     bool initialized_ = false;
     bool saveAndRestoreState_ = true;
+    bool singleThreaded_ = false;
     bool hasDebugLayer_ = false;
+    mutable CachedD3D11PassState cachedPass_{};
     std::string diagnostics_;
 
     HMODULE d3d11Module_ = nullptr;

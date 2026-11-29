@@ -2996,11 +2996,30 @@ public partial class UIElement : DependencyObject {
         }
     }
 
+    internal void SyncAnimatedTransformScalar(int propId, string prop, float v) {
+        UpdateManagedTransformScalarOnly(propId, v);
+        _propEpoch = _propEpoch >= 1000000000 ? 1 : (_propEpoch + 1);
+        if (HasUiFlag(16384)) {
+            _globalPropEpoch = _globalPropEpoch >= 1000000000 ? 1 : (_globalPropEpoch + 1);
+            NotifyPropSubscribers();
+        }
+        if (_ownBindingsBox is ElementBindingList) {
+            BindingEntry[] own = (_ownBindingsBox as ElementBindingList).Items;
+            for (int i = 0; i < own.Length; i += 1) {
+                BindingEntry e = own[i];
+                if (e != null && e.Mode == 1 && e.Target == this && e.TargetProp == prop && !e._isApplying) {
+                    NotifyBoundFloatChanged(prop, v);
+                    break;
+                }
+            }
+        }
+    }
+
     protected void SetTransformScalar(string prop, float v) {
         if (prop == "LayoutTransform.ScaleX" || prop == "LayoutTransform.ScaleY" ||
             prop == "LayoutTransform.Angle" || prop == "LayoutTransform.Rotation") {
             SetLayoutTransformScalar(prop, v);
-            NotifyBoundPropertyChanged(prop, DependencyObject.BoxFloat(v));
+            NotifyBoundFloatChanged(prop, v);
             return;
         }
         Transform curRt = _rare != null ? _rare.RenderTransform : null;

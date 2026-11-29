@@ -76,6 +76,7 @@ enum CommandPageFlags : std::uint32_t {
     CommandPageFlag_ScissorClipActive = 1u << 0u,
     CommandPageFlag_HasPerspective3D = 1u << 1u,
     CommandPageFlag_CustomShader = 1u << 2u,
+    CommandPageFlag_UsesImageTexture = 1u << 3u,
 };
 
 struct CommandPageHeader {
@@ -619,6 +620,22 @@ public:
         const Rect& rect,
         const Color& fillColor,
         const CornerRadius& cornerRadii,
+        const Matrix2D& world2D,
+        BlendingMode blend) noexcept;
+    bool UpdateGradientBoxNodeInPlace(
+        std::uint32_t nodeId,
+        const Rect& rect,
+        std::uint32_t gradientBrushId,
+        const Color& tintModulator,
+        const CornerRadius& cornerRadii,
+        const Matrix2D& world2D,
+        BlendingMode blend) noexcept;
+    bool UpdateBorderRingNodeInPlace(
+        std::uint32_t nodeId,
+        const Rect& rect,
+        const Color& borderColor,
+        const CornerRadius& cornerRadii,
+        const Thickness& borderThickness,
         const Matrix2D& world2D,
         BlendingMode blend) noexcept;
     void SetSyncedWorldState(

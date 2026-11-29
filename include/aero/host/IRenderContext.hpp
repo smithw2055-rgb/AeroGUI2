@@ -65,6 +65,8 @@ public:
         std::uint32_t& outWidth,
         std::uint32_t& outHeight) const = 0;
 
+    virtual void SetRetainPresentedBackbuffer(bool enabled) noexcept { (void)enabled; }
+
     [[nodiscard]] virtual std::uint32_t Width() const noexcept = 0;
     [[nodiscard]] virtual std::uint32_t Height() const noexcept = 0;
     [[nodiscard]] virtual std::uint32_t FrameInFlightIndex() const noexcept = 0;

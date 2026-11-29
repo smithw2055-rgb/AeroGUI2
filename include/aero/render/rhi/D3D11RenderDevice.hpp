@@ -25,6 +25,7 @@ class D3D11RhiDeviceImpl;
 
 struct D3D11RenderDeviceConfig {
     bool saveAndRestoreState = true;
+    bool singleThreadedDevice = false;
     bool enableDebugLayer = false;
     bool allowWarpFallback = true;
     std::uint32_t initialQuadCapacity = 4096u;

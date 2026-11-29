@@ -48,6 +48,8 @@ public static class InputDispatcher {
     private static float _uiClockSec = 0.0f;
     private static float _lastClickTimeSec = -10.0f;
     private static PopupDismissHook[] _popupHooks;
+    private static MouseEventArgs _sharedMoveArgs;
+    private static bool _inMoveDispatch = false;
 
     internal static void AdvanceUiClock(float dt) {
         if (dt > 0.0f) { _uiClockSec = _uiClockSec + dt; }
@@ -254,13 +256,28 @@ public static class InputDispatcher {
                 (_hovered == null || (rawTarget != _hovered && !rawTarget.IsAncestorOf(_hovered)))) {
                 UpdateHoverChain(rawTarget, x, y, modifiers);
             }
-            var moveArgs = new MouseEventArgs("MouseMove", target, x, y, modifiers);
+            MouseEventArgs moveArgs = null;
+            bool usedShared = false;
+            if (!_inMoveDispatch) {
+                if (_sharedMoveArgs == null) { _sharedMoveArgs = new MouseEventArgs("MouseMove", target, x, y, modifiers); }
+                else { _sharedMoveArgs.ResetMouseMove(target, x, y, modifiers); }
+                moveArgs = _sharedMoveArgs;
+                _inMoveDispatch = true;
+                usedShared = true;
+            } else {
+                moveArgs = new MouseEventArgs("MouseMove", target, x, y, modifiers);
+            }
             UIElement cur = target;
             while (cur != null && !moveArgs.Handled) {
                 cur.RaiseMouseMove(moveArgs);
                 cur = cur.Parent;
             }
-            return moveArgs.Handled;
+            bool handledMove = moveArgs.Handled;
+            if (usedShared) {
+                moveArgs.ResetRoutedSource(null);
+                _inMoveDispatch = false;
+            }
+            return handledMove;
         }
 
         if (kind == 2) {

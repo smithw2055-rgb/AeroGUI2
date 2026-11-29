@@ -34,8 +34,10 @@ void PrintUsage() {
         "  --dpi-scale <S>         Override UI DPI scale factor (enables High-DPI scaling)\n"
         "  --no-dpi                Disable High-DPI scaling (1:1 physical pixels)\n"
         "  --out <screenshot.ppm>  Write rendered RGBA8 frame as binary PPM (P6)\n"
-        "  --O2                    Enable optional MIR optimization (default: off / pure interpreter)\n"
-        "  --jit, --stencil-jit    Enable StencilJIT native codegen when available (default: off)\n"
+        "  --O2                    Enable MIR optimization (default: on; pass --O0 / --no-O2 to disable)\n"
+        "  --O0, --no-O2           Disable MIR optimization\n"
+        "  --jit, --stencil-jit    Enable StencilJIT native codegen (default: on; pass --no-jit to disable)\n"
+        "  --no-jit                Disable StencilJIT native codegen\n"
         "  --no-tree-shake         Disable stdlib AST/MIR reachability pruning\n"
         "  --software              Use low-memory software presenter (alias for --backend sw)\n"
         "  --gpu                   Prefer hardware GPU presenter (alias for --backend auto)\n"
@@ -132,8 +134,8 @@ int main(int argc, char** argv) {
     bool noDpiFlag = false;
     float dpiScaleOverride = 0.0f;
     std::string outPpmPath;
-    bool optimizeO2 = false;
-    bool enableStencilJit = false;
+    bool optimizeO2 = true;
+    bool enableStencilJit = true;
     bool disableTreeShake = false;
     bool preferSoftware = false;
     bool softwareFlagSet = false;
@@ -215,8 +217,12 @@ int main(int argc, char** argv) {
             outPpmPath = v;
         } else if (arg == "--O2" || arg == "-O2") {
             optimizeO2 = true;
+        } else if (arg == "--O0" || arg == "-O0" || arg == "--no-O2") {
+            optimizeO2 = false;
         } else if (arg == "--jit" || arg == "--stencil-jit") {
             enableStencilJit = true;
+        } else if (arg == "--no-jit" || arg == "--no-stencil-jit") {
+            enableStencilJit = false;
         } else if (arg == "--no-tree-shake") {
             disableTreeShake = true;
         } else if (arg == "--software") {
@@ -526,13 +532,19 @@ int main(int argc, char** argv) {
             const double avgMs = stepLoopMs / static_cast<double>(std::max<std::uint64_t>(1u, stepCount));
             const double fps = avgMs > 0.0001 ? (1000.0 / avgMs) : 0.0;
             const auto& stats = host.GpuStream().LastStats();
+            std::size_t drawCalls = stats.drawCallCount;
+            if (drawCalls == 0u && host.View() != nullptr) {
+                if (const auto pkt = host.View()->LatestPacket()) {
+                    drawCalls = pkt->mainBatches.size() + pkt->offscreenBatches.size();
+                }
+            }
             std::printf(
                 "[PROFILE_RUN] frames=%llu loop_ms=%.2f avg_frame_ms=%.2f fps=%.1f draw_calls=%zu end_rss_mb=%.2f\n",
                 static_cast<unsigned long long>(stepCount),
                 stepLoopMs,
                 avgMs,
                 fps,
-                stats.drawCallCount,
+                drawCalls,
                 QueryWorkingSetMb());
             std::fflush(stdout);
         }
@@ -571,13 +583,19 @@ int main(int argc, char** argv) {
         const double avgMs = winLoopMs / static_cast<double>(std::max<std::uint64_t>(1u, rendered));
         const double fps = (rendered > 0u && avgMs > 0.0001) ? (1000.0 / avgMs) : 0.0;
         const auto& stats = host.GpuStream().LastStats();
+        std::size_t drawCalls = stats.drawCallCount;
+        if (drawCalls == 0u && host.View() != nullptr) {
+            if (const auto pkt = host.View()->LatestPacket()) {
+                drawCalls = pkt->mainBatches.size() + pkt->offscreenBatches.size();
+            }
+        }
         std::printf(
             "[PROFILE_RUN] frames=%llu loop_ms=%.2f avg_frame_ms=%.2f fps=%.1f draw_calls=%zu end_rss_mb=%.2f\n",
             static_cast<unsigned long long>(rendered),
             winLoopMs,
             avgMs,
             fps,
-            stats.drawCallCount,
+            drawCalls,
             QueryWorkingSetMb());
         std::fflush(stdout);
     }

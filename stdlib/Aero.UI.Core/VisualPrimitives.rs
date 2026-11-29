@@ -487,6 +487,12 @@ public class TextBlock : FrameworkElement {
         _foreground = new SolidColorBrush(rgba);
     }
 
+    internal void SetAnimatedForegroundBrush(Brush b) {
+        _hasExplicitForeground = true;
+        _foreground = b;
+        SyncTextToNative();
+    }
+
     protected void SyncTextToNative() {
         BumpPropEpoch();
         if (!ParseUtil.IsValidHandle(__nativeHandle)) { return; }

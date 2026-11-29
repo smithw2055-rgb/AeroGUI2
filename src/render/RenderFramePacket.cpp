@@ -130,6 +130,131 @@ void BakeGradientRowsForPacket(
     }
 }
 
+std::uint32_t ComputeActiveGradientRowCount(
+    const GradientBrushRegistry& registry,
+    std::uint32_t atlasSize,
+    std::uint32_t minAllowedRow) noexcept {
+    if (atlasSize == 0u || minAllowedRow >= atlasSize) {
+        return 0u;
+    }
+    std::uint32_t minWrittenRow = atlasSize - 1u;
+    const std::size_t brushCount = registry.BrushCount();
+    for (std::size_t idx = 0u; idx < brushCount; ++idx) {
+        if (atlasSize < 4u + static_cast<std::uint32_t>(idx * 2u)) {
+            break;
+        }
+        const std::uint32_t rampRow = atlasSize - 2u - static_cast<std::uint32_t>(idx * 2u);
+        if (rampRow == 0u || rampRow - 1u < minAllowedRow) {
+            break;
+        }
+        minWrittenRow = rampRow - 1u;
+    }
+    return atlasSize - minWrittenRow;
+}
+
+void BakeGradientBandForPacket(
+    const GradientBrushRegistry& registry,
+    std::uint32_t atlasSize,
+    std::uint32_t minAllowedRow,
+    std::uint32_t prevGradRows,
+    std::uint32_t& outFirstRow,
+    std::uint32_t& outBandRows,
+    std::uint32_t& outActiveRows,
+    std::vector<std::uint8_t>& outBandRgba8) {
+    outFirstRow = 0u;
+    outBandRows = 0u;
+    outActiveRows = 0u;
+    if (atlasSize == 0u || minAllowedRow >= atlasSize) {
+        return;
+    }
+    const std::uint32_t activeRows = ComputeActiveGradientRowCount(registry, atlasSize, minAllowedRow);
+    const std::uint32_t maxAllowedRows = atlasSize - minAllowedRow;
+    const std::uint32_t bandRows = std::min(maxAllowedRows, std::max(activeRows, std::max<std::uint32_t>(1u, prevGradRows)));
+    const std::uint32_t firstRow = atlasSize - bandRows;
+    outFirstRow = firstRow;
+    outBandRows = bandRows;
+    outActiveRows = activeRows;
+
+    outBandRgba8.assign(static_cast<std::size_t>(bandRows) * atlasSize * 4u, 0u);
+    std::uint8_t* const buf = outBandRgba8.data();
+
+    const std::uint32_t localBottomRow = bandRows - 1u;
+    const std::size_t lastTexel =
+        (static_cast<std::size_t>(localBottomRow) * atlasSize + (atlasSize - 1u)) * 4u;
+    buf[lastTexel + 0u] = 255u;
+    buf[lastTexel + 1u] = 255u;
+    buf[lastTexel + 2u] = 255u;
+    buf[lastTexel + 3u] = 255u;
+
+    auto writeFloatTexel = [&](std::uint32_t tx, std::uint32_t localRow, float val) noexcept {
+        if (tx >= atlasSize || localRow >= bandRows) {
+            return;
+        }
+        std::uint32_t bits = 0u;
+        std::memcpy(&bits, &val, sizeof(float));
+        const std::size_t off = (static_cast<std::size_t>(localRow) * atlasSize + tx) * 4u;
+        buf[off + 0u] = static_cast<std::uint8_t>(bits & 0xFFu);
+        buf[off + 1u] = static_cast<std::uint8_t>((bits >> 8u) & 0xFFu);
+        buf[off + 2u] = static_cast<std::uint8_t>((bits >> 16u) & 0xFFu);
+        buf[off + 3u] = static_cast<std::uint8_t>((bits >> 24u) & 0xFFu);
+    };
+
+    const std::size_t brushCount = registry.BrushCount();
+    GradientEvalPod brushDesc{};
+    for (std::size_t idx = 0u; idx < brushCount; ++idx) {
+        if (atlasSize < 4u + static_cast<std::uint32_t>(idx * 2u)) {
+            break;
+        }
+        const std::uint32_t rampRow = atlasSize - 2u - static_cast<std::uint32_t>(idx * 2u);
+        if (rampRow == 0u || rampRow - 1u < minAllowedRow || rampRow - 1u < firstRow) {
+            break;
+        }
+        const std::uint32_t localRampRow = rampRow - firstRow;
+        const std::uint32_t localMetaRow = localRampRow - 1u;
+        const auto brushId = static_cast<std::uint32_t>(idx + 1u);
+        if (!registry.TryGetEvalPod(brushId, brushDesc)) {
+            continue;
+        }
+        const std::uint32_t rampWidth = std::min<std::uint32_t>(atlasSize, GradientEvalPod::kLutWidth);
+        if (rampWidth == GradientEvalPod::kLutWidth) {
+            std::memcpy(
+                buf + static_cast<std::size_t>(localRampRow) * atlasSize * 4u,
+                brushDesc.bakedRampRgba8.data(),
+                GradientEvalPod::kLutWidth * 4u);
+        } else if (rampWidth > 1u) {
+            for (std::uint32_t x = 0u; x < rampWidth; ++x) {
+                const float t = static_cast<float>(x) / static_cast<float>(rampWidth - 1u);
+                const Color c = SampleGradientPodAtT(brushDesc, t);
+                const std::uint32_t packed = PackColorRgba8(c, 1.0f);
+                const std::size_t off = (static_cast<std::size_t>(localRampRow) * atlasSize + x) * 4u;
+                buf[off + 0u] = static_cast<std::uint8_t>(packed & 0xFFu);
+                buf[off + 1u] = static_cast<std::uint8_t>((packed >> 8u) & 0xFFu);
+                buf[off + 2u] = static_cast<std::uint8_t>((packed >> 16u) & 0xFFu);
+                buf[off + 3u] = static_cast<std::uint8_t>((packed >> 24u) & 0xFFu);
+            }
+        }
+        const std::size_t m0Off = static_cast<std::size_t>(localMetaRow) * atlasSize * 4u;
+        buf[m0Off + 0u] = static_cast<std::uint8_t>(brushDesc.kind);
+        buf[m0Off + 1u] = static_cast<std::uint8_t>(brushDesc.mappingMode);
+        buf[m0Off + 2u] = static_cast<std::uint8_t>(brushDesc.spreadMethod);
+        buf[m0Off + 3u] = static_cast<std::uint8_t>(
+            std::clamp(brushDesc.opacity, 0.0f, 1.0f) * 255.0f + 0.5f);
+        if (brushDesc.kind == GradientBrushKind::Linear) {
+            writeFloatTexel(1u, localMetaRow, brushDesc.startPoint.x);
+            writeFloatTexel(2u, localMetaRow, brushDesc.startPoint.y);
+            writeFloatTexel(3u, localMetaRow, brushDesc.endPoint.x);
+            writeFloatTexel(4u, localMetaRow, brushDesc.endPoint.y);
+        } else {
+            writeFloatTexel(1u, localMetaRow, brushDesc.center.x);
+            writeFloatTexel(2u, localMetaRow, brushDesc.center.y);
+            writeFloatTexel(3u, localMetaRow, brushDesc.gradientOrigin.x);
+            writeFloatTexel(4u, localMetaRow, brushDesc.gradientOrigin.y);
+        }
+        writeFloatTexel(5u, localMetaRow, brushDesc.radiusX);
+        writeFloatTexel(6u, localMetaRow, brushDesc.radiusY);
+    }
+}
+
 [[nodiscard]] RectU32 QuantizeRectToU32(
     const Rect& r,
     std::uint32_t maxW,
@@ -198,6 +323,7 @@ void BakeGradientRowsForPacket(
 
 struct PageCoalesceGroup {
     std::uint32_t textureId = 0u;
+    bool hasImageTexture = false;
     std::uint32_t customBrushId = 0u;
     BlendingMode blendMode = BlendingMode::Normal;
     bool scissorActive = false;
@@ -288,6 +414,7 @@ void AppendPageToCoalesceGroups(
     const PagedRenderTree& tree,
     std::uint32_t pageIdx,
     std::uint32_t textureId,
+    bool usesImageTex,
     std::uint32_t customBrushId,
     BlendingMode blendMode,
     bool scissorActive,
@@ -311,15 +438,25 @@ void AppendPageToCoalesceGroups(
     }
 
     // Walk backward across strictly disjoint groups within the same barrier segment.
+    // Note: textureId == 0 is ImageAtlas::kSharedUiAtlasTextureId (NOT "no texture"!).
+    // Only pages WITHOUT CommandPageFlag_UsesImageTexture ignore t1 and can act as a wildcard.
     for (std::size_t idx = ioGroups.size(); idx > 0u; --idx) {
         PageCoalesceGroup& cand = ioGroups[idx - 1u];
+        const bool texCompatible =
+            (customBrushId == 0u && cand.customBrushId == 0u)
+                ? (!usesImageTex || !cand.hasImageTexture || cand.textureId == textureId)
+                : (cand.textureId == textureId);
         const bool sameState =
-            cand.textureId == textureId &&
+            texCompatible &&
             cand.customBrushId == customBrushId &&
             cand.blendMode == blendMode &&
             cand.scissorActive == scissorActive &&
             (!scissorActive || cand.scissorRectPx == scissorRectPx);
         if (sameState) {
+            if (usesImageTex && !cand.hasImageTexture) {
+                cand.textureId = textureId;
+                cand.hasImageTexture = true;
+            }
             cand.pageIndices.push_back(pageIdx);
             if (hasBounds && cand.hasValidBounds) {
                 cand.unionBounds = UnionRect(cand.unionBounds, pageBounds);
@@ -335,6 +472,7 @@ void AppendPageToCoalesceGroups(
 
     PageCoalesceGroup newGroup{};
     newGroup.textureId = textureId;
+    newGroup.hasImageTexture = usesImageTex || (customBrushId > 0u);
     newGroup.customBrushId = customBrushId;
     newGroup.blendMode = blendMode;
     newGroup.scissorActive = scissorActive;
@@ -352,6 +490,17 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
     const RenderFramePacketBuildDesc& desc,
     AtlasSyncTracker* ioTracker) {
     auto packet = std::make_shared<RenderFramePacket>();
+    BuildInto(*packet, tree, desc, ioTracker);
+    return packet;
+}
+
+void RenderFramePacketBuilder::BuildInto(
+    RenderFramePacket& outPacket,
+    const PagedRenderTree& tree,
+    const RenderFramePacketBuildDesc& desc,
+    AtlasSyncTracker* ioTracker) {
+    outPacket.ClearKeepCapacity();
+    RenderFramePacket* const packet = &outPacket;
     packet->frameSequence = desc.frameSequence;
     packet->sourceTreeId = tree.TreeId();
     packet->viewportWidth = desc.viewportWidth;
@@ -504,7 +653,14 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
     const auto& pages = tree.Pages();
     const std::size_t pageCount = pages.size();
     std::size_t totalActiveVertEstimate = 0u;
-    std::unordered_set<std::uint32_t> referencedImageSlots;
+    std::vector<std::uint32_t> referencedImageSlots;
+    referencedImageSlots.reserve(16u);
+    auto addReferencedSlot = [&](std::uint32_t slotId) {
+        for (const std::uint32_t existing : referencedImageSlots) {
+            if (existing == slotId) return;
+        }
+        referencedImageSlots.push_back(slotId);
+    };
     for (std::size_t p = 0u; p < pageCount; ++p) {
         const std::uint32_t av = std::min<std::uint32_t>(
             pages[p].header.vertexCount,
@@ -534,9 +690,62 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
         return matched;
     };
 
+    // Propagate child paddedBoundsPx up to enclosing parent passes so nested blur/aberration halos are never clipped.
+    for (std::size_t i = packet->offscreenPasses.size(); i > 0u; --i) {
+        const OffscreenPassNode& childPass = packet->offscreenPasses[i - 1u];
+        if (childPass.parentPassIndex >= 0 &&
+            static_cast<std::size_t>(childPass.parentPassIndex) < packet->offscreenPasses.size()) {
+            OffscreenPassNode& parentPass = packet->offscreenPasses[static_cast<std::size_t>(childPass.parentPassIndex)];
+            const RectU32& cpb = (childPass.paddedBoundsPx.width > 0u && childPass.paddedBoundsPx.height > 0u)
+                ? childPass.paddedBoundsPx
+                : childPass.boundsPx;
+            if (cpb.width > 0u && cpb.height > 0u) {
+                auto unionU32 = [&](const RectU32& a, const RectU32& b) noexcept -> RectU32 {
+                    if (a.width == 0u || a.height == 0u) return b;
+                    const std::uint32_t x0 = std::min(a.x, b.x);
+                    const std::uint32_t y0 = std::min(a.y, b.y);
+                    const std::uint32_t x1 = std::min(clipMaxW, std::max(a.x + a.width, b.x + b.width));
+                    const std::uint32_t y1 = std::min(clipMaxH, std::max(a.y + a.height, b.y + b.height));
+                    return (x1 > x0 && y1 > y0) ? RectU32{x0, y0, x1 - x0, y1 - y0} : RectU32{};
+                };
+                parentPass.boundsPx = unionU32(parentPass.boundsPx, cpb);
+                const int logicalPadPx = (static_cast<std::size_t>(childPass.parentPassIndex) < spans.size())
+                    ? 0
+                    : 0;
+                (void)logicalPadPx;
+                std::uint32_t extraPad = 0u;
+                for (const BlurLayerSpan& sp : spans) {
+                    if (sp.firstNodeId == parentPass.firstNodeId &&
+                        sp.endNodeId == parentPass.endNodeId &&
+                        sp.effectMode == parentPass.effectKind) {
+                        extraPad = static_cast<std::uint32_t>(
+                            std::ceil(static_cast<float>(render::detail::ComputeSpanPaddingPx(sp)) * effDpiScale));
+                        break;
+                    }
+                }
+                const std::uint32_t px0 = (parentPass.boundsPx.x > extraPad) ? (parentPass.boundsPx.x - extraPad) : 0u;
+                const std::uint32_t py0 = (parentPass.boundsPx.y > extraPad) ? (parentPass.boundsPx.y - extraPad) : 0u;
+                const std::uint32_t px1 = std::min(clipMaxW, parentPass.boundsPx.x + parentPass.boundsPx.width + extraPad);
+                const std::uint32_t py1 = std::min(clipMaxH, parentPass.boundsPx.y + parentPass.boundsPx.height + extraPad);
+                if (px1 > px0 && py1 > py0) {
+                    parentPass.paddedBoundsPx = unionU32(parentPass.paddedBoundsPx, RectU32{px0, py0, px1 - px0, py1 - py0});
+                }
+            }
+        }
+    }
+
     std::size_t currentMainSegment = static_cast<std::size_t>(-1);
     std::vector<PageCoalesceGroup> mainSegmentGroups;
-    std::vector<std::vector<PageCoalesceGroup>> offscreenPassGroups(packet->offscreenPasses.size());
+    const std::size_t numPasses = packet->offscreenPasses.size();
+    std::vector<std::vector<PageCoalesceGroup>> offscreenPassGroups(numPasses);
+    std::vector<std::vector<std::uint32_t>> childPassLists(numPasses);
+    std::vector<std::size_t> nextChildCursors(numPasses, 0u);
+    for (std::size_t ci = 0u; ci < numPasses; ++ci) {
+        const std::int32_t pIdx = packet->offscreenPasses[ci].parentPassIndex;
+        if (pIdx >= 0 && static_cast<std::size_t>(pIdx) < numPasses) {
+            childPassLists[static_cast<std::size_t>(pIdx)].push_back(static_cast<std::uint32_t>(ci));
+        }
+    }
     std::size_t nextPassInsertCursor = 0u;
 
     auto flushMainGroupsToPacket = [&]() {
@@ -550,6 +759,44 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
             packet->mainPassItems.push_back(MainPassDrawItem{
                 MainPassOpKind::DrawBatch,
                 static_cast<std::uint32_t>(bi)});
+        }
+    };
+
+    auto flushOffscreenGroupsToPacket = [&](std::size_t passIdx) {
+        auto& groups = offscreenPassGroups[passIdx];
+        if (groups.empty()) {
+            return;
+        }
+        const std::size_t prevBatchCount = packet->offscreenBatches.size();
+        EmitBatchGroups(tree, groups, *packet, packet->offscreenBatches);
+        groups.clear();
+        OffscreenPassNode& passNode = packet->offscreenPasses[passIdx];
+        for (std::size_t bi = prevBatchCount; bi < packet->offscreenBatches.size(); ++bi) {
+            if (passNode.offscreenBatchCount == 0u) {
+                passNode.firstOffscreenBatchIndex = static_cast<std::uint32_t>(bi);
+            }
+            passNode.offscreenBatchCount += 1u;
+            passNode.passItems.push_back(MainPassDrawItem{
+                MainPassOpKind::DrawBatch,
+                static_cast<std::uint32_t>(bi)});
+        }
+    };
+
+    auto emitChildPassesUpTo = [&](std::size_t parentIdx, std::uint32_t nodeIdThreshold) {
+        auto& children = childPassLists[parentIdx];
+        std::size_t& cur = nextChildCursors[parentIdx];
+        while (cur < children.size()) {
+            const std::uint32_t childIdx = children[cur];
+            const OffscreenPassNode& childNode = packet->offscreenPasses[childIdx];
+            if (childNode.firstNodeId > nodeIdThreshold) {
+                break;
+            }
+            flushOffscreenGroupsToPacket(parentIdx);
+            const MainPassOpKind opKind = (childNode.effectKind == UIEffectKind::BackdropBlur)
+                ? MainPassOpKind::CompositeBackdropBlur
+                : MainPassOpKind::CompositeOffscreenPass;
+            packet->offscreenPasses[parentIdx].passItems.push_back(MainPassDrawItem{opKind, childIdx});
+            ++cur;
         }
     };
 
@@ -602,22 +849,35 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
         const BlendingMode blendMode = (hdr.blendMode <= 3u)
             ? static_cast<BlendingMode>(hdr.blendMode)
             : BlendingMode::Normal;
-        referencedImageSlots.insert(hdr.textureId);
+        const bool usesImageTex = (hdr.flags & CommandPageFlag_UsesImageTexture) != 0u;
+        if (usesImageTex) {
+            addReferencedSlot(hdr.textureId);
+        }
         if (hdr.customBrushId > 0u) {
             if (const CustomBrushBatchState* cb = tree.GetCustomBrushState(hdr.customBrushId)) {
-                referencedImageSlots.insert(cb->textureId0);
+                addReferencedSlot(cb->textureId0);
                 if (cb->textureId1 > 0u) {
-                    referencedImageSlots.insert(cb->textureId1);
+                    addReferencedSlot(cb->textureId1);
                 }
             }
         }
 
         const std::int32_t offscreenPassIdx = findOwningOffscreenPass(hdr.firstNodeId);
         if (offscreenPassIdx >= 0) {
+            // Ensure ancestor passes record their child pass composites in exact Painter's order.
+            std::vector<std::size_t> ancestorChain;
+            for (std::int32_t anc = offscreenPassIdx; anc >= 0 && static_cast<std::size_t>(anc) < numPasses;
+                 anc = packet->offscreenPasses[static_cast<std::size_t>(anc)].parentPassIndex) {
+                ancestorChain.push_back(static_cast<std::size_t>(anc));
+            }
+            for (auto it = ancestorChain.rbegin(); it != ancestorChain.rend(); ++it) {
+                emitChildPassesUpTo(*it, hdr.firstNodeId);
+            }
             AppendPageToCoalesceGroups(
                 tree,
                 static_cast<std::uint32_t>(p),
                 hdr.textureId,
+                usesImageTex,
                 hdr.customBrushId,
                 blendMode,
                 scissorActive,
@@ -637,6 +897,7 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
             tree,
             static_cast<std::uint32_t>(p),
             hdr.textureId,
+            usesImageTex,
             hdr.customBrushId,
             blendMode,
             scissorActive,
@@ -648,12 +909,9 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
     flushMainGroupsToPacket();
     emitTopLevelPassesUpTo(0xFFFFFFFFu, true);
 
-    for (std::size_t passIdx = 0u; passIdx < offscreenPassGroups.size(); ++passIdx) {
-        const std::uint32_t firstBatch = static_cast<std::uint32_t>(packet->offscreenBatches.size());
-        EmitBatchGroups(tree, offscreenPassGroups[passIdx], *packet, packet->offscreenBatches);
-        const std::uint32_t endBatch = static_cast<std::uint32_t>(packet->offscreenBatches.size());
-        packet->offscreenPasses[passIdx].firstOffscreenBatchIndex = firstBatch;
-        packet->offscreenPasses[passIdx].offscreenBatchCount = endBatch - firstBatch;
+    for (std::size_t passIdx = 0u; passIdx < numPasses; ++passIdx) {
+        emitChildPassesUpTo(passIdx, 0xFFFFFFFFu);
+        flushOffscreenGroupsToPacket(passIdx);
     }
 
     // 3. Extract Unit 0 UnifiedUiAtlas delta (Font [0..511] + MTSDF [512..959] + Gradient [min..1023])
@@ -673,29 +931,7 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
         (mtsdfRows != ioTracker->mtsdfRows);
     const bool gradDirty = unifiedUninit || (gradRev != ioTracker->gradientRevision);
 
-    if (fontDirty && !mtsdfDirty && !gradDirty && ioTracker != nullptr) {
-        std::vector<std::uint8_t> dirtyBand;
-        std::uint32_t fontW = 0u;
-        std::uint32_t dirtyY = 0u;
-        std::uint32_t dirtyRows = 0u;
-        bool isFullBand = false;
-        std::uint64_t trackerFontRev = ioTracker->fontRevision;
-        fontAtlas.CopyGlyphDirtyBandRgba8(512u, trackerFontRev, dirtyBand, fontW, dirtyY, dirtyRows, isFullBand);
-        if (fontW == kUnifiedUiAtlasSize && dirtyRows > 0u && !dirtyBand.empty()) {
-            AtlasDeltaUpload up{};
-            up.target = AtlasUploadTarget::UnifiedUiAtlas;
-            up.slotId = 0u;
-            up.region = RectU32{0u, dirtyY, kUnifiedUiAtlasSize, dirtyRows};
-            up.fullWidth = kUnifiedUiAtlasSize;
-            up.fullHeight = kUnifiedUiAtlasSize;
-            up.format = TextureFormat::RGBA8_UNORM;
-            up.isFullReplace = false;
-            up.sourceRevision = fontRev;
-            up.inlinePixels = std::move(dirtyBand);
-            packet->atlasUploads.push_back(std::move(up));
-        }
-        ioTracker->fontRevision = fontRev;
-    } else if (fontDirty || mtsdfDirty || gradDirty) {
+    if (unifiedUninit) {
         AtlasDeltaUpload up{};
         up.target = AtlasUploadTarget::UnifiedUiAtlas;
         up.slotId = 0u;
@@ -705,7 +941,7 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
         up.format = TextureFormat::RGBA8_UNORM;
         up.isFullReplace = true;
         up.sourceRevision = fontRev ^ (mtsdfRev * 1315423911ULL) ^ (gradRev * 2654435761ULL);
-        up.inlinePixels.assign(
+        auto fullBuf = std::make_shared<std::vector<std::uint8_t>>(
             static_cast<std::size_t>(kUnifiedUiAtlasSize) * kUnifiedUiAtlasSize * 4u,
             0u);
 
@@ -716,7 +952,7 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
         if (fontW == kUnifiedUiAtlasSize && fontRows > 0u) {
             const std::size_t copyBytes =
                 static_cast<std::size_t>(kUnifiedUiAtlasSize) * std::min<std::uint32_t>(512u, fontRows) * 4u;
-            std::memcpy(up.inlinePixels.data(), fontRegion.data(), copyBytes);
+            std::memcpy(fullBuf->data(), fontRegion.data(), copyBytes);
         }
 
         if (mtsdfRows > 0u) {
@@ -724,14 +960,15 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
             const std::size_t mtsdfBytes = static_cast<std::size_t>(mtsdfRows) * kUnifiedUiAtlasSize * 4u;
             if (mtsdfBuf.size() >= mtsdfBytes) {
                 std::memcpy(
-                    up.inlinePixels.data() + static_cast<std::size_t>(512u) * kUnifiedUiAtlasSize * 4u,
+                    fullBuf->data() + static_cast<std::size_t>(512u) * kUnifiedUiAtlasSize * 4u,
                     mtsdfBuf.data(),
                     mtsdfBytes);
             }
         }
 
         const std::uint32_t minAllowedRow = 512u + mtsdfRows;
-        BakeGradientRowsForPacket(gradReg, kUnifiedUiAtlasSize, minAllowedRow, up.inlinePixels.data());
+        BakeGradientRowsForPacket(gradReg, kUnifiedUiAtlasSize, minAllowedRow, fullBuf->data());
+        up.sharedFullPixels = std::move(fullBuf);
         packet->atlasUploads.push_back(std::move(up));
 
         if (ioTracker != nullptr) {
@@ -740,14 +977,109 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
             ioTracker->mtsdfRevision = mtsdfRev;
             ioTracker->mtsdfRows = mtsdfRows;
             ioTracker->gradientRevision = gradRev;
+            ioTracker->gradientRows = ComputeActiveGradientRowCount(gradReg, kUnifiedUiAtlasSize, minAllowedRow);
             ioTracker->unifiedInitialized = true;
+        }
+    } else {
+        if (fontDirty) {
+            std::vector<std::uint8_t> dirtyBand;
+            std::uint32_t fontW = 0u;
+            std::uint32_t dirtyY = 0u;
+            std::uint32_t dirtyRows = 0u;
+            bool isFullBand = false;
+            std::uint64_t trackerFontRev = ioTracker->fontRevision;
+            fontAtlas.CopyGlyphDirtyBandRgba8(512u, trackerFontRev, dirtyBand, fontW, dirtyY, dirtyRows, isFullBand);
+            if (fontW == kUnifiedUiAtlasSize && dirtyRows > 0u && !dirtyBand.empty()) {
+                AtlasDeltaUpload up{};
+                up.target = AtlasUploadTarget::UnifiedUiAtlas;
+                up.slotId = 0u;
+                up.region = RectU32{0u, dirtyY, kUnifiedUiAtlasSize, dirtyRows};
+                up.fullWidth = kUnifiedUiAtlasSize;
+                up.fullHeight = kUnifiedUiAtlasSize;
+                up.format = TextureFormat::RGBA8_UNORM;
+                up.isFullReplace = false;
+                up.sourceRevision = fontRev;
+                up.sharedFullPixels = std::make_shared<std::vector<std::uint8_t>>(std::move(dirtyBand));
+                packet->atlasUploads.push_back(std::move(up));
+            }
+            ioTracker->fontRevision = fontRev;
+        }
+
+        const std::uint32_t minAllowedRow = 512u + mtsdfRows;
+        bool gradOverlappedByMtsdf = false;
+        if (mtsdfDirty) {
+            const bool sameOwner = (mtsdfOwnerId == ioTracker->mtsdfOwnerId);
+            const std::uint32_t prevRows = ioTracker->mtsdfRows;
+            const std::uint32_t uploadRows = std::min<std::uint32_t>(
+                448u,
+                sameOwner ? std::max(mtsdfRows, prevRows) : std::max(mtsdfRows, prevRows));
+            if (uploadRows > 0u) {
+                auto mtsdfBand = std::make_shared<std::vector<std::uint8_t>>(
+                    static_cast<std::size_t>(uploadRows) * kUnifiedUiAtlasSize * 4u,
+                    0u);
+                if (mtsdfRows > 0u) {
+                    const auto& mtsdfBuf = tree.MtsdfAtlasRgba8();
+                    const std::size_t mtsdfBytes = static_cast<std::size_t>(mtsdfRows) * kUnifiedUiAtlasSize * 4u;
+                    if (mtsdfBuf.size() >= mtsdfBytes) {
+                        std::memcpy(mtsdfBand->data(), mtsdfBuf.data(), mtsdfBytes);
+                    }
+                }
+                AtlasDeltaUpload up{};
+                up.target = AtlasUploadTarget::UnifiedUiAtlas;
+                up.slotId = 0u;
+                up.region = RectU32{0u, 512u, kUnifiedUiAtlasSize, uploadRows};
+                up.fullWidth = kUnifiedUiAtlasSize;
+                up.fullHeight = kUnifiedUiAtlasSize;
+                up.format = TextureFormat::RGBA8_UNORM;
+                up.isFullReplace = false;
+                up.sourceRevision = mtsdfRev;
+                up.sharedFullPixels = std::move(mtsdfBand);
+                packet->atlasUploads.push_back(std::move(up));
+                if (512u + uploadRows > kUnifiedUiAtlasSize - ioTracker->gradientRows) {
+                    gradOverlappedByMtsdf = true;
+                }
+            }
+            ioTracker->mtsdfOwnerId = mtsdfOwnerId;
+            ioTracker->mtsdfRevision = mtsdfRev;
+            ioTracker->mtsdfRows = mtsdfRows;
+        }
+
+        if (gradDirty || gradOverlappedByMtsdf) {
+            std::uint32_t firstGradRow = 0u;
+            std::uint32_t gradBandRows = 0u;
+            std::uint32_t activeGradRows = 0u;
+            std::vector<std::uint8_t> gradBand;
+            BakeGradientBandForPacket(
+                gradReg,
+                kUnifiedUiAtlasSize,
+                minAllowedRow,
+                ioTracker->gradientRows,
+                firstGradRow,
+                gradBandRows,
+                activeGradRows,
+                gradBand);
+            if (gradBandRows > 0u && !gradBand.empty()) {
+                AtlasDeltaUpload up{};
+                up.target = AtlasUploadTarget::UnifiedUiAtlas;
+                up.slotId = 0u;
+                up.region = RectU32{0u, firstGradRow, kUnifiedUiAtlasSize, gradBandRows};
+                up.fullWidth = kUnifiedUiAtlasSize;
+                up.fullHeight = kUnifiedUiAtlasSize;
+                up.format = TextureFormat::RGBA8_UNORM;
+                up.isFullReplace = false;
+                up.sourceRevision = gradRev;
+                up.sharedFullPixels = std::make_shared<std::vector<std::uint8_t>>(std::move(gradBand));
+                packet->atlasUploads.push_back(std::move(up));
+            }
+            ioTracker->gradientRevision = gradRev;
+            ioTracker->gradientRows = activeGradRows;
         }
     }
 
     // 4. Extract Unit 1 ImageAtlas slot deltas + released slots
     const ImageAtlas& imageAtlas = ResolveImageAtlasForPacket(tree);
     if (imageAtlas.HasTextureSlot(ImageAtlas::kSharedUiAtlasTextureId)) {
-        referencedImageSlots.insert(ImageAtlas::kSharedUiAtlasTextureId);
+        addReferencedSlot(ImageAtlas::kSharedUiAtlasTextureId);
     }
 
     for (const std::uint32_t slotId : referencedImageSlots) {
@@ -845,7 +1177,7 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
             } else {
                 up.isFullReplace = (dirtyX == 0u && dirtyY == 0u && dirtyW == slotW && dirtyH == slotH);
                 up.region = RectU32{dirtyX, dirtyY, dirtyW, dirtyH};
-                up.inlinePixels = std::move(subRect);
+                up.sharedFullPixels = std::make_shared<std::vector<std::uint8_t>>(std::move(subRect));
             }
             packet->atlasUploads.push_back(std::move(up));
             if (ioTracker != nullptr) {
@@ -864,8 +1196,6 @@ std::shared_ptr<const RenderFramePacket> RenderFramePacketBuilder::Build(
             }
         }
     }
-
-    return packet;
 }
 
 } // namespace aero

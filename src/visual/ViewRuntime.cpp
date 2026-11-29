@@ -539,11 +539,10 @@ public:
             renderTree_.SetRootDpiScale(dpiScale_);
             renderTree_.SetResourceStore(resourceStore_.get());
             VisualRenderAdapter adapter;
-            if (externalWorld_ != nullptr && (renderTree_.NodeCount() == 0u || forceRenderSync_)) {
-                (void)adapter.BuildPagedRenderTree(w, &db, renderTree_, resourceStore_.get());
-            } else {
-                (void)adapter.SyncPagedRenderTree(w, &db, renderTree_, resourceStore_.get());
+            if (forceRenderSync_) {
+                renderTree_.Clear();
             }
+            (void)adapter.SyncPagedRenderTree(w, &db, renderTree_, resourceStore_.get());
             (void)BuildRenderPacket();
             forceRenderSync_ = false;
         }
@@ -565,25 +564,39 @@ public:
         std::shared_ptr<const RenderFramePacket> pkt;
         {
             std::lock_guard<std::mutex> lock(packetBuildMutex_);
-            pkt = RenderFramePacketBuilder::Build(renderTree_, desc, &atlasTracker_);
-            if (pkt) {
-                for (const AtlasDeltaUpload& up : pkt->atlasUploads) {
-                    if (up.target == AtlasUploadTarget::UnifiedUiAtlas && up.isFullReplace) {
-                        pendingAtlasUploads_.erase(
-                            std::remove_if(
-                                pendingAtlasUploads_.begin(),
-                                pendingAtlasUploads_.end(),
-                                [](const AtlasDeltaUpload& prev) {
-                                    return prev.target == AtlasUploadTarget::UnifiedUiAtlas;
-                                }),
-                            pendingAtlasUploads_.end());
-                    }
-                    pendingAtlasUploads_.push_back(up);
+            std::shared_ptr<RenderFramePacket> mutablePkt;
+            for (auto& slotPkt : packetPool_) {
+                if (!slotPkt) {
+                    slotPkt = std::make_shared<RenderFramePacket>();
+                    mutablePkt = slotPkt;
+                    break;
                 }
-                for (std::uint32_t rel : pkt->releasedImageSlots) {
-                    pendingReleasedSlots_.push_back(rel);
+                if (slotPkt.use_count() == 1) {
+                    mutablePkt = slotPkt;
+                    break;
                 }
             }
+            if (!mutablePkt) {
+                mutablePkt = std::make_shared<RenderFramePacket>();
+            }
+            RenderFramePacketBuilder::BuildInto(*mutablePkt, renderTree_, desc, &atlasTracker_);
+            for (const AtlasDeltaUpload& up : mutablePkt->atlasUploads) {
+                if (up.target == AtlasUploadTarget::UnifiedUiAtlas && up.isFullReplace) {
+                    pendingAtlasUploads_.erase(
+                        std::remove_if(
+                            pendingAtlasUploads_.begin(),
+                            pendingAtlasUploads_.end(),
+                            [](const AtlasDeltaUpload& prev) {
+                                return prev.target == AtlasUploadTarget::UnifiedUiAtlas;
+                            }),
+                        pendingAtlasUploads_.end());
+                }
+                pendingAtlasUploads_.push_back(up);
+            }
+            for (std::uint32_t rel : mutablePkt->releasedImageSlots) {
+                pendingReleasedSlots_.push_back(rel);
+            }
+            pkt = std::move(mutablePkt);
         }
         std::atomic_store(&publishedPacket_, pkt);
         return pkt;
@@ -637,8 +650,13 @@ public:
         std::uint32_t capturedPrefixUpToBatch = 0u;
         std::size_t capturedMainItemCursor = 0u;
         bool standaloneSceneCaptured = false;
+        std::vector<bool> passEvaluated(pkt->offscreenPasses.size(), false);
 
-        for (std::size_t passIdx = 0u; passIdx < pkt->offscreenPasses.size(); ++passIdx) {
+        auto evalPass = [&](auto& self, std::size_t passIdx) -> void {
+            if (passIdx >= pkt->offscreenPasses.size() || passEvaluated[passIdx]) {
+                return;
+            }
+            passEvaluated[passIdx] = true;
             const OffscreenPassNode& pass = pkt->offscreenPasses[passIdx];
             if (pass.effectKind == UIEffectKind::BackdropBlur) {
                 const int bx0 = (pass.maskDestRect.width > 0.0f && pass.maskDestRect.height > 0.0f)
@@ -654,14 +672,14 @@ public:
                     ? SafeCeilToInt(pass.maskDestRect.y + pass.maskDestRect.height, by0, static_cast<int>(vpH))
                     : static_cast<int>(std::min(pass.boundsPx.y + pass.boundsPx.height, vpH));
                 if (bx1 <= bx0 || by1 <= by0) {
-                    continue;
+                    return;
                 }
                 const std::uint32_t bw = static_cast<std::uint32_t>(bx1 - bx0);
                 const std::uint32_t bh = static_cast<std::uint32_t>(by1 - by0);
 
                 PooledRenderTarget& outRt = EnsurePassResultRtLocked(passIdx, vpW, vpH);
                 if (!outRt.handle.IsValid()) {
-                    continue;
+                    return;
                 }
 
                 TextureHandle srcSceneTex = optSceneColor;
@@ -679,6 +697,13 @@ public:
                                 }
                             }
                             if (!standaloneSceneCaptured || capturedMainItemCursor < targetMainItemIdx) {
+                                for (std::size_t mi = capturedMainItemCursor; mi < targetMainItemIdx; ++mi) {
+                                    const MainPassDrawItem& item = pkt->mainPassItems[mi];
+                                    if (item.kind == MainPassOpKind::CompositeOffscreenPass ||
+                                        item.kind == MainPassOpKind::CompositeBackdropBlur) {
+                                        self(self, item.index);
+                                    }
+                                }
                                 ClearDesc clearDesc{};
                                 clearDesc.clearColor = !standaloneSceneCaptured;
                                 clearDesc.color = clearColor_;
@@ -728,12 +753,12 @@ public:
                     device_->BeginOffscreenPass(cmdCtx, outRt.handle, tintClr);
                     device_->EndOffscreenPass(cmdCtx, outRt.handle);
                     passResolvedTextures_[passIdx] = device_->GetRenderTargetTexture(outRt.handle);
-                    continue;
+                    return;
                 }
 
                 // Pure GPU 1/2 -> 1/4 -> 1/8 Kawase/Gaussian blur pyramid
                 if (!EnsurePooledRtLocked(backdropCropRt_, bw, bh)) {
-                    continue;
+                    return;
                 }
                 const RectU32 cropRect{
                     static_cast<std::uint32_t>(bx0),
@@ -844,13 +869,21 @@ public:
                     (finEp.passMode == 4u) ? tintOpaque : 0xFFFFFFFFu);
                 device_->EndOffscreenPass(cmdCtx, outRt.handle);
                 passResolvedTextures_[passIdx] = device_->GetRenderTargetTexture(outRt.handle);
-                continue;
+                return;
             }
 
             // Subtree Effect Passes: Blur, DropShadow, OpacityMask, Pixelate, Tint, ChromaticAberration, Saturation
-            if (pass.offscreenBatchCount == 0u) {
-                continue;
+            if (pass.offscreenBatchCount == 0u && pass.passItems.empty()) {
+                return;
             }
+            // Resolve any nested child passes first into their own passResultRts_ so scratch RTs never alias.
+            for (const MainPassDrawItem& item : pass.passItems) {
+                if (item.kind == MainPassOpKind::CompositeOffscreenPass ||
+                    item.kind == MainPassOpKind::CompositeBackdropBlur) {
+                    self(self, item.index);
+                }
+            }
+
             const RectU32& pb = (pass.paddedBoundsPx.width > 0u && pass.paddedBoundsPx.height > 0u)
                 ? pass.paddedBoundsPx
                 : pass.boundsPx;
@@ -859,25 +892,39 @@ public:
             const int cx1 = static_cast<int>(std::min(pb.x + pb.width, vpW));
             const int cy1 = static_cast<int>(std::min(pb.y + pb.height, vpH));
             if (cx1 <= cx0 || cy1 <= cy0) {
-                continue;
+                return;
             }
 
             if (!EnsurePooledRtLocked(effectOrigRt_, vpW, vpH) ||
                 !EnsurePooledRtLocked(effectPingRt_, vpW, vpH) ||
                 !EnsurePooledRtLocked(effectPongRt_, vpW, vpH)) {
-                continue;
+                return;
             }
             PooledRenderTarget& outRt = EnsurePassResultRtLocked(passIdx, vpW, vpH);
             if (!outRt.handle.IsValid()) {
-                continue;
+                return;
             }
 
             device_->BeginOffscreenPass(cmdCtx, effectOrigRt_.handle, ClearDesc{Color{0, 0, 0, 0}, true});
-            const std::uint32_t batchEnd = std::min<std::uint32_t>(
-                pass.firstOffscreenBatchIndex + pass.offscreenBatchCount,
-                static_cast<std::uint32_t>(pkt->offscreenBatches.size()));
-            for (std::uint32_t b = pass.firstOffscreenBatchIndex; b < batchEnd; ++b) {
-                IssuePacketBatchLocked(cmdCtx, *pkt, pkt->offscreenBatches[b], vpW, vpH);
+            if (!pass.passItems.empty()) {
+                for (const MainPassDrawItem& item : pass.passItems) {
+                    if (item.kind == MainPassOpKind::DrawBatch) {
+                        if (item.index < pkt->offscreenBatches.size()) {
+                            IssuePacketBatchLocked(cmdCtx, *pkt, pkt->offscreenBatches[item.index], vpW, vpH);
+                        }
+                    } else if (item.kind == MainPassOpKind::CompositeOffscreenPass) {
+                        DrawCompositePassLocked(cmdCtx, *pkt, item.index, false, vpW, vpH, originTopLeft, whiteFallback);
+                    } else if (item.kind == MainPassOpKind::CompositeBackdropBlur) {
+                        DrawCompositePassLocked(cmdCtx, *pkt, item.index, true, vpW, vpH, originTopLeft, whiteFallback);
+                    }
+                }
+            } else {
+                const std::uint32_t batchEnd = std::min<std::uint32_t>(
+                    pass.firstOffscreenBatchIndex + pass.offscreenBatchCount,
+                    static_cast<std::uint32_t>(pkt->offscreenBatches.size()));
+                for (std::uint32_t b = pass.firstOffscreenBatchIndex; b < batchEnd; ++b) {
+                    IssuePacketBatchLocked(cmdCtx, *pkt, pkt->offscreenBatches[b], vpW, vpH);
+                }
             }
             device_->EndOffscreenPass(cmdCtx, effectOrigRt_.handle);
 
@@ -1116,6 +1163,10 @@ public:
                 runEffectStage(outRt.handle, origTex, whiteFallback, gp, col);
             }
             passResolvedTextures_[passIdx] = device_->GetRenderTargetTexture(outRt.handle);
+        };
+
+        for (std::size_t passIdx = 0u; passIdx < pkt->offscreenPasses.size(); ++passIdx) {
+            evalPass(evalPass, passIdx);
         }
     }
 
@@ -2670,6 +2721,7 @@ private:
 
     std::mutex packetBuildMutex_;
     AtlasSyncTracker atlasTracker_{};
+    std::array<std::shared_ptr<RenderFramePacket>, 4> packetPool_{};
     std::vector<AtlasDeltaUpload> pendingAtlasUploads_;
     std::vector<std::uint32_t> pendingReleasedSlots_;
     std::shared_ptr<const RenderFramePacket> publishedPacket_;

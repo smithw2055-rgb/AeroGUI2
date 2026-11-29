@@ -563,22 +563,21 @@ bool UIResourceStore::GetOrRasterizePathMask(
                 return true;
             }
             static constexpr std::uint32_t kBuckets[] = {
-                32u, 64u, 128u, 256u, 512u, 1024u
+                16u, 32u, 48u, 64u, 96u, 128u, 192u, 256u, 384u, 512u, 768u, 1024u
             };
-            const std::uint32_t maxDim = std::max(clampedW, clampedH);
-            std::uint32_t bucketMax = kMaxPathMaskDim;
-            for (const std::uint32_t b : kBuckets) {
-                if (b >= maxDim) {
-                    bucketMax = b;
-                    break;
+            auto roundToBucket = [&](std::uint32_t v) noexcept -> std::uint32_t {
+                for (const std::uint32_t b : kBuckets) {
+                    if (b >= v) {
+                        return b;
+                    }
                 }
-            }
-            if (maxDim > 0u && bucketMax != maxDim) {
-                const float scale = static_cast<float>(bucketMax) / static_cast<float>(maxDim);
-                effW = std::clamp<std::uint32_t>(
-                    static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedW) * scale)), 1u, 2048u);
-                effH = std::clamp<std::uint32_t>(
-                    static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedH) * scale)), 1u, 2048u);
+                return std::min<std::uint32_t>(v, 2048u);
+            };
+            const std::uint32_t bw = roundToBucket(clampedW);
+            const std::uint32_t bh = roundToBucket(clampedH);
+            if (bw != clampedW || bh != clampedH) {
+                effW = bw;
+                effH = bh;
                 key = makeMaskKey(effW, effH);
                 if (const auto bit = pathMaskEntries_.find(key); bit != pathMaskEntries_.end()) {
                     bit->second.lastUsedTick = ++pathMaskAccessSeq_;
@@ -667,35 +666,38 @@ bool UIResourceStore::GetOrRasterizePathStrokeMask(
             }
         }
         if (hasSameGroup) {
-            static constexpr std::uint32_t kBuckets[] = {
-                32u, 64u, 128u, 256u, 512u, 1024u
+            static constexpr std::uint32_t kPow2Buckets[] = {
+                16u, 32u, 64u, 128u, 256u, 512u, 1024u
             };
             const std::uint32_t maxDim = std::max(clampedW, clampedH);
-            std::uint32_t bucketMax = kMaxStrokeMaskDim;
-            for (const std::uint32_t b : kBuckets) {
+            std::uint32_t bucketMax = maxDim;
+            for (const std::uint32_t b : kPow2Buckets) {
                 if (b >= maxDim) {
                     bucketMax = b;
                     break;
                 }
             }
-            if (maxDim > 0u && bucketMax != maxDim) {
-                const float rawScale = static_cast<float>(bucketMax) / static_cast<float>(maxDim);
-                const float maxPadScale = static_cast<float>(kMaxStrokePad) / static_cast<float>(std::max<std::uint32_t>(1u, clampedPad));
-                const float scale = std::min(rawScale, maxPadScale);
-                if (scale > 1.001f) {
-                    effW = std::clamp<std::uint32_t>(
-                        static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedW) * scale)), 1u, kMaxStrokeMaskDim);
-                    effH = std::clamp<std::uint32_t>(
-                        static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedH) * scale)), 1u, kMaxStrokeMaskDim);
-                    effStrokeW = std::max(0.25f, scaledStrokeW * scale);
-                    effPad = std::clamp<std::uint32_t>(
-                        static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedPad) * scale)), 1u, kMaxStrokePad);
-                    key = makeStrokeKey(effW, effH, effStrokeW, effPad);
-                    if (const auto bit = pathMaskEntries_.find(key); bit != pathMaskEntries_.end()) {
-                        bit->second.lastUsedTick = ++pathMaskAccessSeq_;
-                        outEntry = bit->second;
-                        return true;
-                    }
+            bucketMax = std::min<std::uint32_t>(bucketMax, kMaxStrokeMaskDim);
+            if (bucketMax != maxDim && maxDim > 0u) {
+                const float scale = static_cast<float>(bucketMax) / static_cast<float>(maxDim);
+                effW = std::clamp<std::uint32_t>(
+                    static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedW) * scale)),
+                    1u,
+                    kMaxStrokeMaskDim);
+                effH = std::clamp<std::uint32_t>(
+                    static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedH) * scale)),
+                    1u,
+                    kMaxStrokeMaskDim);
+                effStrokeW = std::max(0.25f, scaledStrokeW * scale);
+                effPad = std::clamp<std::uint32_t>(
+                    static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedPad) * scale)),
+                    1u,
+                    kMaxStrokePad);
+                key = makeStrokeKey(effW, effH, effStrokeW, effPad);
+                if (const auto bit = pathMaskEntries_.find(key); bit != pathMaskEntries_.end()) {
+                    bit->second.lastUsedTick = ++pathMaskAccessSeq_;
+                    outEntry = bit->second;
+                    return true;
                 }
             }
         }

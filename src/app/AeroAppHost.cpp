@@ -1855,10 +1855,17 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
     // 3. Queued pointer / keyboard / text input dispatch
     std::size_t flushedInputCount = 0u;
     if (inputRouter_.HasPendingEvents()) {
+        const std::uint64_t prevObsEpoch = domains_.globalObservableEpoch();
         flushedInputCount = inputRouter_.FlushQueuedEvents();
-        if (flushedInputCount > 0u) {
+        if (flushedInputCount > 0u &&
+            (world_.HasAnyDirty() ||
+             domains_.globalObservableEpoch() != prevObsEpoch ||
+             pendingScriptSync_ ||
+             scriptWakeRequested_)) {
             desktopHost_.NotifyDirtyObjects();
-            desktopHost_.NotifyDirtyLayout();
+            if (world_.HasLayoutOrTransformDirty()) {
+                desktopHost_.NotifyDirtyLayout();
+            }
         }
     }
 
@@ -2053,7 +2060,9 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
                 ? ((windowHost_.Mode() == NativeWindowMode::Win32GdiSoftware) ? windowHost_.LogicalHeight() : windowHost_.Height())
                 : std::max<std::uint32_t>(1u, config_.viewportHeight);
             view_->Resize(vW, vH, vDpi);
-            view_->ForceSync();
+            if (forceRenderSync) {
+                view_->ForceSync();
+            }
         }
         if (!willTickWindowHost) {
             logTrace("TickUi RenderRecord");
@@ -2190,6 +2199,16 @@ bool AeroAppHost::SaveScreenshotPpm(
             capW > 0u && capH > 0u &&
             rgba.size() == static_cast<std::size_t>(capW) * static_cast<std::size_t>(capH) * 4u) {
             return WritePpmP6(filePath, capW, capH, rgba.data());
+        }
+        if (IRenderContext* rc = windowHost_.RenderContext()) {
+            rc->SetRetainPresentedBackbuffer(true);
+            (void)windowHost_.TickAndPresentFrame(0.0f, true, UiPhase_None);
+            rc->SetRetainPresentedBackbuffer(false);
+            if (windowHost_.CaptureFramebufferRgba8(rgba, capW, capH) &&
+                capW > 0u && capH > 0u &&
+                rgba.size() == static_cast<std::size_t>(capW) * static_cast<std::size_t>(capH) * 4u) {
+                return WritePpmP6(filePath, capW, capH, rgba.data());
+            }
         }
         if (RenderHeadlessRgba(windowHost_.Width(), windowHost_.Height(), rgba)) {
             return WritePpmP6(filePath, windowHost_.Width(), windowHost_.Height(), rgba.data());
@@ -2344,6 +2363,17 @@ std::uint64_t AeroAppHost::RunWindowedLoop(std::uint64_t maxFrames) {
     if (!initialized_ && !InitializeRuntime()) {
         return 0u;
     }
+    struct ScopedLivePresentNoRetain {
+        IRenderContext* rc = nullptr;
+        explicit ScopedLivePresentNoRetain(IRenderContext* ctx) noexcept : rc(ctx) {
+            if (rc) rc->SetRetainPresentedBackbuffer(false);
+        }
+        ~ScopedLivePresentNoRetain() noexcept {
+            if (rc) rc->SetRetainPresentedBackbuffer(true);
+        }
+    } noRetainGuard(
+        (!config_.headless && !windowHost_.IsHeadless()) ? windowHost_.RenderContext() : nullptr);
+
     const Size expectedVp{
         static_cast<float>(std::max<std::uint32_t>(1u, config_.viewportWidth)),
         static_cast<float>(std::max<std::uint32_t>(1u, config_.viewportHeight))};
@@ -2488,6 +2518,7 @@ std::uint64_t AeroAppHost::RunWindowedLoop(std::uint64_t maxFrames) {
         if (world_.FlushTrackB() > 0u) {
             followUpDirty = true;
         }
+        const std::uint64_t framesRenderedBeforeStep = windowHost_.Telemetry().framesRendered;
         const bool hadActiveBeforePump = !idleAllowed;
         if (followUpDirty ||
             hadActiveBeforePump ||
@@ -2508,7 +2539,13 @@ std::uint64_t AeroAppHost::RunWindowedLoop(std::uint64_t maxFrames) {
         } else if (!idleAllowed) {
             RunUiHeapGcMaintenance(4, false);
         }
-        if (!idleAllowed && maxFrames == 0u && !windowHost_.ShouldClose()) {
+        const bool pacedByHardwareVsync =
+            hasLiveWin &&
+            windowHost_.RenderContext() != nullptr &&
+            windowHost_.Mode() != NativeWindowMode::Win32GdiSoftware &&
+            windowHost_.Mode() != NativeWindowMode::LinuxX11Software &&
+            (windowHost_.Telemetry().framesRendered > framesRenderedBeforeStep);
+        if (!idleAllowed && !pacedByHardwareVsync && maxFrames == 0u && !windowHost_.ShouldClose()) {
             const auto elapsed = std::chrono::steady_clock::now() - iterStart;
             if (elapsed < std::chrono::milliseconds(16)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(16) - elapsed);

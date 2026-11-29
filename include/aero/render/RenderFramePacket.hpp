@@ -41,6 +41,7 @@ struct AtlasSyncTracker {
     std::uint64_t mtsdfRevision = 0u;
     std::uint32_t mtsdfRows = 0u;
     std::uint64_t gradientRevision = 0u;
+    std::uint32_t gradientRows = 0u;
     bool unifiedInitialized = false;
     std::unordered_map<std::uint32_t, std::uint32_t> imageSlotRevisions;
 
@@ -50,9 +51,21 @@ struct AtlasSyncTracker {
         mtsdfRevision = 0u;
         mtsdfRows = 0u;
         gradientRevision = 0u;
+        gradientRows = 0u;
         unifiedInitialized = false;
         imageSlotRevisions.clear();
     }
+};
+
+enum class MainPassOpKind : std::uint8_t {
+    DrawBatch = 0,
+    CompositeOffscreenPass = 1,
+    CompositeBackdropBlur = 2,
+};
+
+struct MainPassDrawItem {
+    MainPassOpKind kind = MainPassOpKind::DrawBatch;
+    std::uint32_t index = 0u;
 };
 
 struct OffscreenPassNode {
@@ -90,17 +103,7 @@ struct OffscreenPassNode {
     std::uint32_t firstOffscreenBatchIndex = 0u;
     std::uint32_t offscreenBatchCount = 0u;
     std::uint32_t mainBatchInsertionIndex = 0u;
-};
-
-enum class MainPassOpKind : std::uint8_t {
-    DrawBatch = 0,
-    CompositeOffscreenPass = 1,
-    CompositeBackdropBlur = 2,
-};
-
-struct MainPassDrawItem {
-    MainPassOpKind kind = MainPassOpKind::DrawBatch;
-    std::uint32_t index = 0u;
+    std::vector<MainPassDrawItem> passItems;
 };
 
 struct RenderBatchRecord {
@@ -159,11 +162,37 @@ struct RenderFramePacket {
     [[nodiscard]] std::size_t TotalActiveVertices() const noexcept {
         return vertices.size();
     }
+
+    void ClearKeepCapacity() noexcept {
+        frameSequence = 0u;
+        sourceTreeId = 0u;
+        viewportWidth = 0u;
+        viewportHeight = 0u;
+        dpiScale = 1.0f;
+        outputEncoding = OutputColorEncoding::GammaSRGB;
+        paperWhiteNits = 80.0f;
+        clearColor = Color{0.06f, 0.08f, 0.11f, 1.0f};
+        hasAnyPerspective3D = false;
+        vertices.clear();
+        clipW.clear();
+        atlasUploads.clear();
+        releasedImageSlots.clear();
+        offscreenPasses.clear();
+        offscreenBatches.clear();
+        mainBatches.clear();
+        mainPassItems.clear();
+    }
 };
 
 class RenderFramePacketBuilder final {
 public:
     RenderFramePacketBuilder() = delete;
+
+    static void BuildInto(
+        RenderFramePacket& outPacket,
+        const PagedRenderTree& tree,
+        const RenderFramePacketBuildDesc& desc,
+        AtlasSyncTracker* ioTracker = nullptr);
 
     [[nodiscard]] static std::shared_ptr<const RenderFramePacket> Build(
         const PagedRenderTree& tree,

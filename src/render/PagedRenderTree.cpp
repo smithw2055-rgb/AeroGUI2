@@ -2087,6 +2087,7 @@ std::uint32_t PagedRenderTree::AllocateTexturedNode(
         activeClipEnabled_,
         textureId);
     CommandPage& page = pages_[pageIdx];
+    page.header.flags |= CommandPageFlag_UsesImageTexture;
     const auto vOffset = static_cast<std::uint16_t>(page.header.vertexCount);
     page.header.vertexCount += 4u;
     page.header.nodeCount += 1u;
@@ -2173,6 +2174,7 @@ std::uint32_t PagedRenderTree::AllocateCustomBrushNode(
         textureId0,
         brushId);
     CommandPage& page = pages_[pageIdx];
+    page.header.flags |= CommandPageFlag_UsesImageTexture;
     const auto vOffset = static_cast<std::uint16_t>(page.header.vertexCount);
     page.header.vertexCount += 4u;
     page.header.nodeCount += 1u;
@@ -2369,6 +2371,133 @@ bool PagedRenderTree::UpdateSolidBoxNodeInPlace(
     node.width = rect.width;
     node.height = rect.height;
     node.baseRgba = PackColorRgba8(fillColor, 1.0f);
+    node.opacity = 1.0f;
+    node.m00 = world2D.m00;
+    node.m01 = world2D.m01;
+    node.m10 = world2D.m10;
+    node.m11 = world2D.m11;
+    node.baseTx = world2D.tx;
+    node.baseTy = world2D.ty;
+    node.tx = nextTx;
+    node.ty = nextTy;
+    WriteQuadVertices(node);
+    MarkPageDirty(node.pageIndex, node.vertexOffsetInPage);
+    return true;
+}
+
+bool PagedRenderTree::UpdateGradientBoxNodeInPlace(
+    std::uint32_t nodeId,
+    const Rect& rect,
+    std::uint32_t gradientBrushId,
+    const Color& tintModulator,
+    const CornerRadius& cornerRadii,
+    const Matrix2D& world2D,
+    BlendingMode blend) noexcept {
+    if (nodeId >= nodes_.size() || gradientBrushId == 0u) {
+        return false;
+    }
+    RenderNodeDescriptor& node = nodes_[nodeId];
+    if (node.pageIndex >= pages_.size() || node.primType != AeroPrimType::GradientRoundedRect) {
+        return false;
+    }
+    if (node.isEllipseShape || node.hasPerspective3D ||
+        node.sdfPadPx > 0.0f || node.softFeatherPx > 0.0f ||
+        rect.width <= 0.0f || rect.height <= 0.0f) {
+        return false;
+    }
+    if (node.blendMode != blend ||
+        pages_[node.pageIndex].header.BlendMode() != static_cast<std::uint32_t>(blend) ||
+        std::fabs(world2D.m01) > 1e-5f || std::fabs(world2D.m10) > 1e-5f) {
+        return false;
+    }
+    const float nextTx = world2D.tx + rect.x * (world2D.m00 - 1.0f) + rect.y * world2D.m01;
+    const float nextTy = world2D.ty + rect.x * world2D.m10 + rect.y * (world2D.m11 - 1.0f);
+    if (hasOutOfOrderCoalesce_) {
+        if (std::fabs(node.x - rect.x) > 1e-4f ||
+            std::fabs(node.y - rect.y) > 1e-4f ||
+            std::fabs(node.width - rect.width) > 1e-4f ||
+            std::fabs(node.height - rect.height) > 1e-4f ||
+            std::fabs(node.m00 - world2D.m00) > 1e-4f ||
+            std::fabs(node.m11 - world2D.m11) > 1e-4f ||
+            std::fabs(node.tx - nextTx) > 1e-4f ||
+            std::fabs(node.ty - nextTy) > 1e-4f) {
+            return false;
+        }
+    }
+    const CornerRadius cr = SanitizeCornerRadius(cornerRadii);
+    node.gradientBrushId = gradientBrushId;
+    node.cornerRadius = cr.topLeft;
+    node.cornerRadii = cr;
+    PackGradientRoundedRectVertexParams(
+        gradientBrushId,
+        cr.topLeft,
+        false,
+        node.encodedPrimExtra,
+        node.encodedSdfParams);
+    node.x = rect.x;
+    node.y = rect.y;
+    node.width = rect.width;
+    node.height = rect.height;
+    node.baseRgba = PackColorRgba8(tintModulator, 1.0f);
+    node.opacity = 1.0f;
+    node.m00 = world2D.m00;
+    node.m01 = world2D.m01;
+    node.m10 = world2D.m10;
+    node.m11 = world2D.m11;
+    node.baseTx = world2D.tx;
+    node.baseTy = world2D.ty;
+    node.tx = nextTx;
+    node.ty = nextTy;
+    WriteQuadVertices(node);
+    MarkPageDirty(node.pageIndex, node.vertexOffsetInPage);
+    return true;
+}
+
+bool PagedRenderTree::UpdateBorderRingNodeInPlace(
+    std::uint32_t nodeId,
+    const Rect& rect,
+    const Color& borderColor,
+    const CornerRadius& cornerRadii,
+    const Thickness& borderThickness,
+    const Matrix2D& world2D,
+    BlendingMode blend) noexcept {
+    if (nodeId >= nodes_.size()) {
+        return false;
+    }
+    RenderNodeDescriptor& node = nodes_[nodeId];
+    if (node.pageIndex >= pages_.size() || node.primType != AeroPrimType::SdfRoundedRect || !node.isHollowBorder) {
+        return false;
+    }
+    if (node.gradientBrushId > 0 || node.hasPerspective3D ||
+        node.sdfPadPx > 0.0f || node.softFeatherPx > 0.0f ||
+        rect.width <= 0.0f || rect.height <= 0.0f) {
+        return false;
+    }
+    if (node.blendMode != blend ||
+        pages_[node.pageIndex].header.BlendMode() != static_cast<std::uint32_t>(blend) ||
+        std::fabs(world2D.m01) > 1e-5f || std::fabs(world2D.m10) > 1e-5f) {
+        return false;
+    }
+    const float nextTx = world2D.tx + rect.x * (world2D.m00 - 1.0f) + rect.y * world2D.m01;
+    const float nextTy = world2D.ty + rect.x * world2D.m10 + rect.y * (world2D.m11 - 1.0f);
+    if (hasOutOfOrderCoalesce_) {
+        if (std::fabs(node.x - rect.x) > 1e-4f ||
+            std::fabs(node.y - rect.y) > 1e-4f ||
+            std::fabs(node.width - rect.width) > 1e-4f ||
+            std::fabs(node.height - rect.height) > 1e-4f ||
+            std::fabs(node.m00 - world2D.m00) > 1e-4f ||
+            std::fabs(node.m11 - world2D.m11) > 1e-4f ||
+            std::fabs(node.tx - nextTx) > 1e-4f ||
+            std::fabs(node.ty - nextTy) > 1e-4f) {
+            return false;
+        }
+    }
+    ConfigureRoundedRectDescriptor(node, SanitizeCornerRadius(cornerRadii), SanitizeThickness(borderThickness), true);
+    node.x = rect.x;
+    node.y = rect.y;
+    node.width = rect.width;
+    node.height = rect.height;
+    node.baseRgba = PackColorRgba8(borderColor, 1.0f);
     node.opacity = 1.0f;
     node.m00 = world2D.m00;
     node.m01 = world2D.m01;

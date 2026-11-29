@@ -210,6 +210,7 @@ std::size_t ImageAtlas::SharedAtlasPageCount() const noexcept {
 void ImageAtlas::SetBaseDirectory(std::string_view baseDir) {
     std::lock_guard<std::mutex> lock(mutex_);
     baseDirectory_ = NormalizeImageUriPath(baseDir);
+    resolvedPathCache_.clear();
 }
 
 std::string ImageAtlas::GetBaseDirectory() const {
@@ -225,12 +226,14 @@ void ImageAtlas::AddSearchDirectory(std::string_view dirPath) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (std::find(searchDirectories_.begin(), searchDirectories_.end(), norm) == searchDirectories_.end()) {
         searchDirectories_.push_back(std::move(norm));
+        resolvedPathCache_.clear();
     }
 }
 
 void ImageAtlas::ClearSearchDirectories() noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     searchDirectories_.clear();
+    resolvedPathCache_.clear();
 }
 
 void ImageAtlas::SetStreamProvider(IStreamProvider* provider) noexcept {
@@ -904,12 +907,31 @@ bool ImageAtlas::TryGetExternalGpuTextureHandle(
     return true;
 }
 
+bool ImageAtlas::TryLookupVisualBrushSlot(
+    std::uint64_t cacheKey,
+    std::uint64_t contentHash,
+    ImageAtlasEntry& outEntry) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = visualBrushSlots_.find(cacheKey);
+    if (it == visualBrushSlots_.end() ||
+        !it->second.hasLastPoseHash ||
+        it->second.lastPoseHash != contentHash ||
+        textureSlots_.find(it->second.entry.textureId) == textureSlots_.end()) {
+        return false;
+    }
+    it->second.lastUsedTick = ++dynamicSlotTick_;
+    outEntry = it->second.entry;
+    return true;
+}
+
 bool ImageAtlas::RegisterOrUpdateVisualBrushSlot(
     std::uint64_t cacheKey,
     std::uint32_t width,
     std::uint32_t height,
     std::vector<std::uint8_t>&& rgbaPixels,
-    ImageAtlasEntry& outEntry) {
+    ImageAtlasEntry& outEntry,
+    std::uint64_t contentHash,
+    bool hasContentHash) {
     constexpr std::size_t kMaxVisualBrushSlotCache = 64u;
     if (width == 0u || height == 0u ||
         rgbaPixels.size() != static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u) {
@@ -948,6 +970,8 @@ bool ImageAtlas::RegisterOrUpdateVisualBrushSlot(
     }
     cached.currentExactUri = cached.slotKey;
     cached.lastUsedTick = ++dynamicSlotTick_;
+    cached.lastPoseHash = contentHash;
+    cached.hasLastPoseHash = hasContentHash;
     cached.entry.uriKey = cached.slotKey;
     cached.entry.textureId = finalTexId;
     cached.entry.width = width;
@@ -971,26 +995,45 @@ std::string ImageAtlas::ResolveExistingFileLocked(
     if (cleanRelOrAbs.empty()) {
         return {};
     }
+    std::string cacheKey;
+    if (localBaseDir.empty()) {
+        cacheKey.assign(cleanRelOrAbs.data(), cleanRelOrAbs.size());
+    } else {
+        cacheKey.reserve(localBaseDir.size() + 1u + cleanRelOrAbs.size());
+        cacheKey.append(localBaseDir.data(), localBaseDir.size());
+        cacheKey.push_back('|');
+        cacheKey.append(cleanRelOrAbs.data(), cleanRelOrAbs.size());
+    }
+    if (const auto cachedIt = resolvedPathCache_.find(cacheKey); cachedIt != resolvedPathCache_.end()) {
+        return cachedIt->second;
+    }
+    auto cacheHit = [&](std::string resolved) -> std::string {
+        if (resolvedPathCache_.size() >= 2048u) {
+            resolvedPathCache_.clear();
+        }
+        resolvedPathCache_.emplace(std::move(cacheKey), resolved);
+        return resolved;
+    };
     const std::string direct(cleanRelOrAbs);
     if (FileExistsOnDisk(direct)) {
-        return direct;
+        return cacheHit(direct);
     }
     if (!localBaseDir.empty()) {
         const std::string cand = NormalizeImageUriPath(cleanRelOrAbs, localBaseDir);
         if (FileExistsOnDisk(cand)) {
-            return cand;
+            return cacheHit(cand);
         }
     }
     if (!baseDirectory_.empty()) {
         const std::string cand = NormalizeImageUriPath(cleanRelOrAbs, baseDirectory_);
         if (FileExistsOnDisk(cand)) {
-            return cand;
+            return cacheHit(cand);
         }
     }
     for (const std::string& dir : searchDirectories_) {
         const std::string cand = NormalizeImageUriPath(cleanRelOrAbs, dir);
         if (FileExistsOnDisk(cand)) {
-            return cand;
+            return cacheHit(cand);
         }
     }
     return {};
@@ -1834,6 +1877,24 @@ const ImageAtlasEntry* ImageAtlas::LoadOrGet(
         if (const auto it = entries_.find(clean); it != entries_.end()) {
             return &it->second;
         }
+        if (!localBaseDir.empty()) {
+            const std::string relCand = NormalizeImageUriPath(clean, localBaseDir);
+            if (const auto it = entries_.find(relCand); it != entries_.end()) {
+                return &it->second;
+            }
+        }
+        if (!baseDirectory_.empty()) {
+            const std::string baseCand = NormalizeImageUriPath(clean, baseDirectory_);
+            if (const auto it = entries_.find(baseCand); it != entries_.end()) {
+                return &it->second;
+            }
+        }
+        for (const std::string& dir : searchDirectories_) {
+            const std::string dirCand = NormalizeImageUriPath(clean, dir);
+            if (const auto it = entries_.find(dirCand); it != entries_.end()) {
+                return &it->second;
+            }
+        }
         texProvider = textureProvider_;
         streamProvider = streamProvider_;
         capsSnapshot = deviceCaps_;
@@ -2598,6 +2659,7 @@ void ImageAtlas::Clear() noexcept {
     visualBrushSlots_.clear();
     dynamicSlotTick_ = 0u;
     textureSlots_.clear();
+    resolvedPathCache_.clear();
     freeStandaloneTextureIds_.clear();
     nextStandaloneTextureId_ = 1u;
     revision_.fetch_add(1u, std::memory_order_release);

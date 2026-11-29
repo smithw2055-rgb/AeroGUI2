@@ -599,7 +599,11 @@ void NativeWindowHost::OnPlatformMouseMove(float x, float y, std::uint8_t modifi
     activeModifiers_ = modifiers;
     telemetry_.osEventsTranslated += 1u;
     if (inputRouter_) (void)inputRouter_->QueuePointerMove(lastPointerPos_, modifiers);
-    NotifyHostInputArrived();
+    if (desktopHost_) {
+        desktopHost_->NotifyInputEvent();
+    } else {
+        NotifyHostInputArrived();
+    }
 }
 
 void NativeWindowHost::OnPlatformMouseButton(
