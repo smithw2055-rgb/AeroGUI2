@@ -868,7 +868,7 @@ public class DropShadowEffect : Effect {
 }
 
 public class BackdropBlurEffect : Effect {
-    public BackdropBlurEffect(float radius = 16.0f) { Kind = UIEffectKind.BackdropBlur; Radius = radius; }
+    public BackdropBlurEffect(float radius = 16.0f) { Kind = UIEffectKind.BackdropBlur; Radius = radius; ColorRgba = 0u; }
 }
 
 public class TintEffect : Effect {

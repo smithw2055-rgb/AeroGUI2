@@ -78,6 +78,26 @@ void TestExternalGpuTextureSlotAndViewportSurface() {
 
     CHECK(atlas.UnregisterExternalGpuTexture("viewport://scene_main"));
     CHECK(!atlas.TryGetExternalGpuTextureHandle(firstSlotId, resolvedGlId, w, h));
+
+    // Verify 64-bit NativeTextureHandle pointer/descriptor preservation (>32-bit addresses)
+    aero::NativeTextureHandle handle64{};
+    handle64.backend = aero::BackendKind::D3D12;
+    handle64.primary = static_cast<std::uintptr_t>(0x0000123456789ABCULL);
+    handle64.descriptor = 0xCAFEBABEDEADBEEFULL;
+    handle64.format = aero::TextureFormat::RGBA8_UNORM;
+    handle64.width = 64u;
+    handle64.height = 32u;
+    handle64.mipLevels = 1u;
+    handle64.flipY = false;
+    const aero::ImageAtlasEntry* entry64 = atlas.RegisterExternalTexture("viewport://d3d12_64bit", handle64);
+    CHECK(entry64 != nullptr && entry64->isStandalone && entry64->textureId > 0u);
+    aero::NativeTextureHandle roundTrip64{};
+    CHECK(atlas.TryGetExternalTextureHandle(entry64->textureId, roundTrip64));
+    CHECK(roundTrip64.backend == aero::BackendKind::D3D12);
+    CHECK(roundTrip64.primary == static_cast<std::uintptr_t>(0x0000123456789ABCULL));
+    CHECK(roundTrip64.descriptor == 0xCAFEBABEDEADBEEFULL);
+    CHECK(roundTrip64.width == 64u && roundTrip64.height == 32u);
+    CHECK(atlas.UnregisterExternalGpuTexture("viewport://d3d12_64bit"));
 }
 
 void TestLosslessXamlDomAndSurgicalPatches() {

@@ -61,6 +61,7 @@ struct GradientBrushDesc {
     // Pre-baked 256-texel RGBA8 1D ramp for O(1) GPU LUT row upload & CPU bilinear evaluation
     std::array<std::uint8_t, kLutWidth * 4u> bakedRampRgba8{};
     bool isMutableClone = false;
+    std::uint32_t contentRevision = 1u;
 };
 
 void BakeGradientBrushRamp(GradientBrushDesc& ioBrush) noexcept;
@@ -143,6 +144,7 @@ public:
         std::uint32_t brushId,
         GradientEvalPod& outPod,
         std::uint32_t& outRevision) const noexcept;
+    [[nodiscard]] std::uint32_t BrushContentRevision(std::uint32_t brushId) const noexcept;
     [[nodiscard]] std::size_t BrushCount() const noexcept;
     [[nodiscard]] std::uint32_t Revision() const noexcept {
         return revision_.load(std::memory_order_acquire);

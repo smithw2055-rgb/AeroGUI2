@@ -92,10 +92,14 @@ bool VisualInputRouter::EnqueueEvent(const NativeInputEvent& ev) noexcept {
     return true;
 }
 
-bool VisualInputRouter::QueuePointerMove(Point position, std::uint8_t modifiers) noexcept {
+bool VisualInputRouter::QueuePointerMove(
+    Point position,
+    std::uint8_t modifiers,
+    std::uint32_t pointerId) noexcept {
     NativeInputEvent ev{};
     ev.kind = NativeInputEventKind::PointerMove;
     ev.modifiers = modifiers;
+    ev.pointerId = pointerId;
     ev.x = position.x;
     ev.y = position.y;
     return EnqueueEvent(ev);
@@ -105,12 +109,14 @@ bool VisualInputRouter::QueuePointerButton(
     Point position,
     PointerButton button,
     bool isDown,
-    std::uint8_t modifiers) noexcept {
+    std::uint8_t modifiers,
+    std::uint32_t pointerId) noexcept {
     NativeInputEvent ev{};
     ev.kind = NativeInputEventKind::PointerButton;
     ev.button = button;
     ev.isDown = isDown;
     ev.modifiers = modifiers;
+    ev.pointerId = pointerId;
     ev.x = position.x;
     ev.y = position.y;
     return EnqueueEvent(ev);
@@ -152,6 +158,34 @@ bool VisualInputRouter::QueueTextInput(std::string_view utf8Text) noexcept {
     return EnqueueEvent(ev);
 }
 
+bool VisualInputRouter::QueueGamepadButton(
+    GamepadButton button,
+    bool isDown,
+    std::uint32_t gamepadIndex) noexcept {
+    NativeInputEvent ev{};
+    ev.kind = NativeInputEventKind::GamepadButton;
+    ev.gamepadButton = button;
+    ev.isDown = isDown;
+    ev.pointerId = gamepadIndex;
+    return EnqueueEvent(ev);
+}
+
+bool VisualInputRouter::QueueGamepadAxes(
+    float leftX,
+    float leftY,
+    float rightX,
+    float rightY,
+    std::uint32_t gamepadIndex) noexcept {
+    NativeInputEvent ev{};
+    ev.kind = NativeInputEventKind::GamepadAxes;
+    ev.pointerId = gamepadIndex;
+    ev.x = leftX;
+    ev.y = leftY;
+    ev.deltaX = rightX;
+    ev.deltaY = rightY;
+    return EnqueueEvent(ev);
+}
+
 std::size_t VisualInputRouter::FlushQueuedEvents() {
     std::size_t processed = 0u;
     while (queueCount_ > 0u) {
@@ -161,13 +195,13 @@ std::size_t VisualInputRouter::FlushQueuedEvents() {
         ++processed;
         switch (ev.kind) {
         case NativeInputEventKind::PointerMove:
-            (void)DispatchPointerMove(Point{ev.x, ev.y}, ev.modifiers);
+            (void)DispatchPointerMove(Point{ev.x, ev.y}, ev.modifiers, ev.pointerId);
             break;
         case NativeInputEventKind::PointerButton:
             if (ev.isDown) {
-                (void)DispatchPointerDown(Point{ev.x, ev.y}, ev.button, ev.modifiers);
+                (void)DispatchPointerDown(Point{ev.x, ev.y}, ev.button, ev.modifiers, ev.pointerId);
             } else {
-                (void)DispatchPointerUp(Point{ev.x, ev.y}, ev.button, ev.modifiers);
+                (void)DispatchPointerUp(Point{ev.x, ev.y}, ev.button, ev.modifiers, ev.pointerId);
             }
             break;
         case NativeInputEventKind::MouseWheel:
@@ -178,6 +212,12 @@ std::size_t VisualInputRouter::FlushQueuedEvents() {
             break;
         case NativeInputEventKind::TextInput:
             (void)DispatchTextInput(std::string_view(ev.utf8Bytes.data(), ev.utf8Length));
+            break;
+        case NativeInputEventKind::GamepadButton:
+            (void)DispatchGamepadButton(ev.gamepadButton, ev.isDown, ev.pointerId);
+            break;
+        case NativeInputEventKind::GamepadAxes:
+            (void)DispatchGamepadAxes(ev.x, ev.y, ev.deltaX, ev.deltaY, 1.0f / 60.0f, ev.pointerId);
             break;
         }
     }
@@ -434,7 +474,8 @@ void SyncHoverTransition(
     VisualNodeId capturedNode,
     VisualNodeId rawHit,
     Point position,
-    std::uint8_t modifiers) {
+    std::uint8_t modifiers,
+    std::uint32_t pointerId) {
     const VisualNodeId effectiveHover = capturedNode.IsValid()
         ? (IsNodeDescendantOrSelf(world, capturedNode, rawHit) ? rawHit : VisualNodeId{})
         : rawHit;
@@ -443,6 +484,7 @@ void SyncHoverTransition(
     }
     NativeInputEvent transitionEv{};
     transitionEv.kind = NativeInputEventKind::PointerMove;
+    transitionEv.pointerId = pointerId;
     transitionEv.x = position.x;
     transitionEv.y = position.y;
     transitionEv.modifiers = modifiers;
@@ -464,54 +506,245 @@ void SyncHoverTransition(
     }
 }
 
+[[nodiscard]] bool IsTextEditingKey(KeyCode key) noexcept {
+    if (key >= KeyCode::A && key <= KeyCode::D9) {
+        return true;
+    }
+    switch (key) {
+        case KeyCode::Space:
+        case KeyCode::Enter:
+        case KeyCode::Backspace:
+        case KeyCode::Delete:
+        case KeyCode::Left:
+        case KeyCode::Right:
+        case KeyCode::Home:
+        case KeyCode::End:
+            return true;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] bool IsNodeScrollableViewport(const VisualNode& node) noexcept {
+    return node.layout.layoutMode == LayoutMode::ScrollViewport &&
+           node.layout.visibility == Visibility::Visible &&
+           node.layout.isEnabled;
+}
+
+[[nodiscard]] VisualNodeId FindFirstScrollViewportRecursive(
+    const VisualWorld& world,
+    VisualNodeId id,
+    bool requireExtentOverflow) noexcept {
+    const VisualNode* node = world.GetNode(id);
+    if (!node || node->layout.visibility != Visibility::Visible || !node->layout.isEnabled) {
+        return VisualNodeId{};
+    }
+    if (IsNodeScrollableViewport(*node)) {
+        const bool hasOverflow =
+            (node->layout.scrollExtent.width > node->layout.layoutRect.width + 0.5f) ||
+            (node->layout.scrollExtent.height > node->layout.layoutRect.height + 0.5f);
+        if (!requireExtentOverflow || hasOverflow) {
+            return id;
+        }
+    }
+    for (VisualNodeId cid : node->children) {
+        const VisualNodeId found = FindFirstScrollViewportRecursive(world, cid, requireExtentOverflow);
+        if (found.IsValid()) {
+            return found;
+        }
+    }
+    return VisualNodeId{};
+}
+
+[[nodiscard]] VisualNodeId FindScrollViewportForNode(
+    const VisualWorld* world,
+    VisualNodeId focused,
+    VisualNodeId hovered) noexcept {
+    if (!world || !world->Root().IsValid()) {
+        return VisualNodeId{};
+    }
+    const std::size_t maxHops = world->LiveNodeCount() + 1u;
+    auto walkAncestors = [&](VisualNodeId start) -> VisualNodeId {
+        VisualNodeId cur = start;
+        std::size_t hops = 0u;
+        while (cur.IsValid() && hops < maxHops) {
+            const VisualNode* n = world->GetNode(cur);
+            if (!n) break;
+            if (IsNodeScrollableViewport(*n)) {
+                return cur;
+            }
+            cur = n->parent;
+            ++hops;
+        }
+        return VisualNodeId{};
+    };
+    if (focused.IsValid()) {
+        if (const VisualNodeId anc = walkAncestors(focused); anc.IsValid()) {
+            return anc;
+        }
+        if (const VisualNodeId desc = FindFirstScrollViewportRecursive(*world, focused, false); desc.IsValid()) {
+            return desc;
+        }
+    }
+    if (hovered.IsValid()) {
+        if (const VisualNodeId anc = walkAncestors(hovered); anc.IsValid()) {
+            return anc;
+        }
+    }
+    if (const VisualNodeId overflowSv = FindFirstScrollViewportRecursive(*world, world->Root(), true); overflowSv.IsValid()) {
+        return overflowSv;
+    }
+    return FindFirstScrollViewportRecursive(*world, world->Root(), false);
+}
+
+struct ActivePointerScope {
+    std::uint32_t& target;
+    std::uint32_t prev;
+    ActivePointerScope(std::uint32_t& slot, std::uint32_t next) noexcept : target(slot), prev(slot) {
+        target = next;
+    }
+    ~ActivePointerScope() noexcept {
+        target = prev;
+    }
+};
+
 } // namespace
 
-bool VisualInputRouter::DispatchPointerMove(Point position, std::uint8_t modifiers) {
-    lastPointerPos_ = position;
-    if (world_ && hoveredNode_.IsValid() && !world_->IsAlive(hoveredNode_)) {
-        hoveredNode_ = VisualNodeId{};
+VisualInputRouter::PointerSlot* VisualInputRouter::FindPointerSlot(std::uint32_t pointerId) noexcept {
+    for (PointerSlot& slot : pointers_) {
+        if (slot.active && slot.pointerId == pointerId) {
+            return &slot;
+        }
     }
-    if (world_ && capturedNode_.IsValid() && !world_->IsAlive(capturedNode_)) {
-        capturedNode_ = VisualNodeId{};
+    return nullptr;
+}
+
+const VisualInputRouter::PointerSlot* VisualInputRouter::FindPointerSlot(std::uint32_t pointerId) const noexcept {
+    for (const PointerSlot& slot : pointers_) {
+        if (slot.active && slot.pointerId == pointerId) {
+            return &slot;
+        }
     }
+    return nullptr;
+}
+
+VisualInputRouter::PointerSlot* VisualInputRouter::FindOrAllocPointerSlot(std::uint32_t pointerId) noexcept {
+    if (PointerSlot* existing = FindPointerSlot(pointerId)) {
+        return existing;
+    }
+    for (PointerSlot& slot : pointers_) {
+        if (!slot.active) {
+            slot = PointerSlot{};
+            slot.active = true;
+            slot.pointerId = pointerId;
+            return &slot;
+        }
+    }
+    return nullptr;
+}
+
+void VisualInputRouter::SanitizeSlot(PointerSlot& slot) noexcept {
+    if (world_) {
+        if (slot.hoveredNode.IsValid() && !world_->IsAlive(slot.hoveredNode)) {
+            slot.hoveredNode = VisualNodeId{};
+        }
+        if (slot.capturedNode.IsValid() && !world_->IsAlive(slot.capturedNode)) {
+            slot.capturedNode = VisualNodeId{};
+        }
+    }
+}
+
+CursorKind VisualInputRouter::ResolveCursorForNode(VisualNodeId id) const noexcept {
+    if (!world_ || !id.IsValid()) {
+        return CursorKind::Arrow;
+    }
+    return world_->EffectiveCursor(id);
+}
+
+InputDispatchResult VisualInputRouter::DispatchPointerMove(
+    Point position,
+    std::uint8_t modifiers,
+    std::uint32_t pointerId) {
+    PointerSlot* slot = FindOrAllocPointerSlot(pointerId);
+    if (!slot) {
+        return InputDispatchResult{false, CursorKind::Arrow};
+    }
+    ActivePointerScope scope(activeDispatchPointerId_, pointerId);
+    slot->lastPos = position;
+    SanitizeSlot(*slot);
     const VisualNodeId rawHit = HitTest(position);
-    SyncHoverTransition(world_, scriptDispatcher_, hoveredNode_, capturedNode_, rawHit, position, modifiers);
-    const VisualNodeId target = capturedNode_.IsValid() ? capturedNode_ : rawHit;
+    SyncHoverTransition(
+        world_,
+        scriptDispatcher_,
+        slot->hoveredNode,
+        slot->capturedNode,
+        rawHit,
+        position,
+        modifiers,
+        pointerId);
+    const VisualNodeId target = slot->capturedNode.IsValid() ? slot->capturedNode : rawHit;
     if (target.IsValid()) {
         NativeInputEvent ev{};
         ev.kind = NativeInputEventKind::PointerMove;
+        ev.pointerId = pointerId;
         ev.x = position.x;
         ev.y = position.y;
         ev.modifiers = modifiers;
-        return DispatchWithCallbackMask(
+        (void)DispatchWithCallbackMask(
             world_, scriptDispatcher_, target, VisualCallback_PointerMove, ev, true);
+        return InputDispatchResult{true, ResolveCursorForNode(target)};
     }
-    return false;
+    if (!slot->isDown && !slot->capturedNode.IsValid() && !slot->hoveredNode.IsValid()) {
+        slot->active = false;
+    }
+    return InputDispatchResult{false, CursorKind::Arrow};
 }
 
-bool VisualInputRouter::DispatchPointerDown(Point position, PointerButton button, std::uint8_t modifiers) {
-    lastPointerPos_ = position;
-    if (world_ && hoveredNode_.IsValid() && !world_->IsAlive(hoveredNode_)) {
-        hoveredNode_ = VisualNodeId{};
+InputDispatchResult VisualInputRouter::DispatchPointerDown(
+    Point position,
+    PointerButton button,
+    std::uint8_t modifiers,
+    std::uint32_t pointerId) {
+    PointerSlot* slot = FindOrAllocPointerSlot(pointerId);
+    if (!slot) {
+        return InputDispatchResult{false, CursorKind::Arrow};
     }
-    if (world_ && capturedNode_.IsValid() && !world_->IsAlive(capturedNode_)) {
-        capturedNode_ = VisualNodeId{};
-    }
+    ActivePointerScope scope(activeDispatchPointerId_, pointerId);
+    slot->lastPos = position;
+    slot->isDown = true;
+    SanitizeSlot(*slot);
     const VisualNodeId rawHit = HitTest(position);
-    SyncHoverTransition(world_, scriptDispatcher_, hoveredNode_, capturedNode_, rawHit, position, modifiers);
-    const VisualNodeId target = capturedNode_.IsValid() ? capturedNode_ : rawHit;
+    SyncHoverTransition(
+        world_,
+        scriptDispatcher_,
+        slot->hoveredNode,
+        slot->capturedNode,
+        rawHit,
+        position,
+        modifiers,
+        pointerId);
+    const VisualNodeId target = slot->capturedNode.IsValid() ? slot->capturedNode : rawHit;
     if (!target.IsValid()) {
+        bool handled = false;
         if (scriptDispatcher_) {
             NativeInputEvent ev{};
             ev.kind = NativeInputEventKind::PointerButton;
             ev.button = button;
             ev.isDown = true;
+            ev.pointerId = pointerId;
             ev.x = position.x;
             ev.y = position.y;
             ev.modifiers = modifiers;
-            return scriptDispatcher_(VisualNodeId{}, VisualCallback_PointerDown, ev);
+            handled = scriptDispatcher_(VisualNodeId{}, VisualCallback_PointerDown, ev);
         }
-        return false;
+        if (!handled) {
+            slot->isDown = false;
+            SanitizeSlot(*slot);
+            if (!slot->capturedNode.IsValid() && !slot->hoveredNode.IsValid()) {
+                slot->active = false;
+            }
+        }
+        return InputDispatchResult{handled, CursorKind::Arrow};
     }
 
     if (button == PointerButton::Left && world_) {
@@ -534,31 +767,47 @@ bool VisualInputRouter::DispatchPointerDown(Point position, PointerButton button
     ev.kind = NativeInputEventKind::PointerButton;
     ev.button = button;
     ev.isDown = true;
+    ev.pointerId = pointerId;
     ev.x = position.x;
     ev.y = position.y;
     ev.modifiers = modifiers;
-    return DispatchWithCallbackMask(
+    (void)DispatchWithCallbackMask(
         world_, scriptDispatcher_, target, VisualCallback_PointerDown, ev, true);
+    return InputDispatchResult{true, ResolveCursorForNode(target)};
 }
 
-bool VisualInputRouter::DispatchPointerUp(Point position, PointerButton button, std::uint8_t modifiers) {
-    lastPointerPos_ = position;
-    if (world_ && hoveredNode_.IsValid() && !world_->IsAlive(hoveredNode_)) {
-        hoveredNode_ = VisualNodeId{};
+InputDispatchResult VisualInputRouter::DispatchPointerUp(
+    Point position,
+    PointerButton button,
+    std::uint8_t modifiers,
+    std::uint32_t pointerId) {
+    PointerSlot* slot = FindPointerSlot(pointerId);
+    if (!slot) {
+        return InputDispatchResult{false, CursorKind::Arrow};
     }
-    if (world_ && capturedNode_.IsValid() && !world_->IsAlive(capturedNode_)) {
-        capturedNode_ = VisualNodeId{};
-    }
+    ActivePointerScope scope(activeDispatchPointerId_, pointerId);
+    slot->lastPos = position;
+    slot->isDown = false;
+    SanitizeSlot(*slot);
     const VisualNodeId rawHit = HitTest(position);
-    SyncHoverTransition(world_, scriptDispatcher_, hoveredNode_, capturedNode_, rawHit, position, modifiers);
+    SyncHoverTransition(
+        world_,
+        scriptDispatcher_,
+        slot->hoveredNode,
+        slot->capturedNode,
+        rawHit,
+        position,
+        modifiers,
+        pointerId);
     NativeInputEvent ev{};
     ev.kind = NativeInputEventKind::PointerButton;
     ev.button = button;
     ev.isDown = false;
+    ev.pointerId = pointerId;
     ev.x = position.x;
     ev.y = position.y;
     ev.modifiers = modifiers;
-    const VisualNodeId target = capturedNode_.IsValid() ? capturedNode_ : rawHit;
+    const VisualNodeId target = slot->capturedNode.IsValid() ? slot->capturedNode : rawHit;
     bool handled = false;
     if (!target.IsValid()) {
         if (scriptDispatcher_) {
@@ -568,28 +817,38 @@ bool VisualInputRouter::DispatchPointerUp(Point position, PointerButton button, 
         handled = DispatchWithCallbackMask(
             world_, scriptDispatcher_, target, VisualCallback_PointerUp, ev, true);
     }
-    if (world_ && capturedNode_.IsValid() && !world_->IsAlive(capturedNode_)) {
-        capturedNode_ = VisualNodeId{};
-    }
-    if (!capturedNode_.IsValid()) {
-        if (world_ && hoveredNode_.IsValid() && !world_->IsAlive(hoveredNode_)) {
-            hoveredNode_ = VisualNodeId{};
+    SanitizeSlot(*slot);
+    if (pointerId != 0u) {
+        if (slot->capturedNode.IsValid()) {
+            ReleasePointerCaptureFor(pointerId, slot->capturedNode);
         }
+        if (slot->hoveredNode.IsValid()) {
+            SyncHoverTransition(
+                world_, scriptDispatcher_, slot->hoveredNode, VisualNodeId{}, VisualNodeId{}, position, modifiers, pointerId);
+        }
+        slot->active = false;
+    } else if (!slot->capturedNode.IsValid()) {
         SyncHoverTransition(
-            world_, scriptDispatcher_, hoveredNode_, VisualNodeId{}, HitTest(position), position, modifiers);
+            world_, scriptDispatcher_, slot->hoveredNode, VisualNodeId{}, HitTest(position), position, modifiers, pointerId);
+        if (!slot->hoveredNode.IsValid()) {
+            slot->active = false;
+        }
     }
-    return handled;
+    const bool consumed = handled || target.IsValid();
+    return InputDispatchResult{consumed, target.IsValid() ? ResolveCursorForNode(target) : CursorKind::Arrow};
 }
 
-bool VisualInputRouter::DispatchMouseWheel(
+InputDispatchResult VisualInputRouter::DispatchMouseWheel(
     Point position,
     float scrollDeltaX,
     float scrollDeltaY,
     std::uint8_t modifiers) {
-    lastPointerPos_ = position;
+    if (PointerSlot* slot0 = FindPointerSlot(0u)) {
+        slot0->lastPos = position;
+    }
     const VisualNodeId target = HitTest(position);
     if (!target.IsValid()) {
-        return false;
+        return InputDispatchResult{false, CursorKind::Arrow};
     }
     NativeInputEvent ev{};
     ev.kind = NativeInputEventKind::MouseWheel;
@@ -598,11 +857,12 @@ bool VisualInputRouter::DispatchMouseWheel(
     ev.deltaX = scrollDeltaX;
     ev.deltaY = scrollDeltaY;
     ev.modifiers = modifiers;
-    return DispatchWithCallbackMask(
+    const bool handled = DispatchWithCallbackMask(
         world_, scriptDispatcher_, target, VisualCallback_MouseWheel, ev, true);
+    return InputDispatchResult{handled || target.IsValid(), ResolveCursorForNode(target)};
 }
 
-bool VisualInputRouter::DispatchKey(KeyCode key, bool isDown, std::uint8_t modifiers) {
+InputDispatchResult VisualInputRouter::DispatchKey(KeyCode key, bool isDown, std::uint8_t modifiers) {
     if (world_ && focusedNode_.IsValid() && !world_->IsAlive(focusedNode_)) {
         focusedNode_ = VisualNodeId{};
     }
@@ -628,25 +888,171 @@ bool VisualInputRouter::DispatchKey(KeyCode key, bool isDown, std::uint8_t modif
         const FocusDirection dir = (modifiers & KeyMod_Shift) != 0u
             ? FocusDirection::Previous
             : FocusDirection::Next;
-        return MoveFocus(dir);
+        handled = MoveFocus(dir);
     }
-    return handled;
+    if (!handled && HasTextInputFocus() && IsTextEditingKey(key)) {
+        handled = true;
+    }
+    const CursorKind cur = HasTextInputFocus()
+        ? CursorKind::IBeam
+        : ResolveCursorForNode(focusedNode_);
+    return InputDispatchResult{handled, cur};
 }
 
-bool VisualInputRouter::DispatchTextInput(std::string_view utf8Text) {
+InputDispatchResult VisualInputRouter::DispatchTextInput(std::string_view utf8Text) {
     if (world_ && focusedNode_.IsValid() && !world_->IsAlive(focusedNode_)) {
         focusedNode_ = VisualNodeId{};
     }
     if (!focusedNode_.IsValid() || utf8Text.empty()) {
-        return false;
+        return InputDispatchResult{false, CursorKind::Arrow};
     }
     NativeInputEvent ev{};
     ev.kind = NativeInputEventKind::TextInput;
     const std::size_t len = std::min<std::size_t>(utf8Text.size(), ev.utf8Bytes.size());
     std::memcpy(ev.utf8Bytes.data(), utf8Text.data(), len);
     ev.utf8Length = static_cast<std::uint8_t>(len);
-    return DispatchWithCallbackMask(
+    const bool handled = DispatchWithCallbackMask(
         world_, scriptDispatcher_, focusedNode_, VisualCallback_TextInput, ev, true);
+    const bool textFocused = HasTextInputFocus();
+    return InputDispatchResult{
+        handled || textFocused,
+        textFocused ? CursorKind::IBeam : ResolveCursorForNode(focusedNode_)};
+}
+
+InputDispatchResult VisualInputRouter::DispatchGamepadButton(
+    GamepadButton button,
+    bool isDown,
+    std::uint32_t gamepadIndex) {
+    if (world_ && focusedNode_.IsValid() && !world_->IsAlive(focusedNode_)) {
+        focusedNode_ = VisualNodeId{};
+    }
+    const VisualNodeId target = focusedNode_.IsValid()
+        ? focusedNode_
+        : ((world_ && world_->Root().IsValid()) ? world_->Root() : VisualNodeId{});
+    bool handled = false;
+    if (target.IsValid() && scriptDispatcher_) {
+        NativeInputEvent gpEv{};
+        gpEv.kind = NativeInputEventKind::GamepadButton;
+        gpEv.gamepadButton = button;
+        gpEv.isDown = isDown;
+        gpEv.pointerId = gamepadIndex;
+        handled = DispatchWithCallbackMask(
+            world_, scriptDispatcher_, target, VisualCallback_GamepadButton, gpEv, true);
+    }
+    if (!handled) {
+        switch (button) {
+            case GamepadButton::DPadUp:
+                if (isDown) handled = MoveFocus(FocusDirection::Up);
+                break;
+            case GamepadButton::DPadDown:
+                if (isDown) handled = MoveFocus(FocusDirection::Down);
+                break;
+            case GamepadButton::DPadLeft:
+                if (isDown) handled = MoveFocus(FocusDirection::Left);
+                break;
+            case GamepadButton::DPadRight:
+                if (isDown) handled = MoveFocus(FocusDirection::Right);
+                break;
+            case GamepadButton::Accept:
+                if (focusedNode_.IsValid()) {
+                    const InputDispatchResult keyRes = DispatchKey(KeyCode::Enter, isDown, KeyMod_None);
+                    handled = keyRes.consumed;
+                    if (!handled && isDown && world_) {
+                        if (const VisualNode* fn = world_->GetNode(focusedNode_)) {
+                            handled = fn->layout.isFocusable && fn->layout.isEnabled;
+                        }
+                    }
+                }
+                break;
+            case GamepadButton::Cancel:
+                if (focusedNode_.IsValid()) {
+                    handled = DispatchKey(KeyCode::Escape, isDown, KeyMod_None).consumed;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+    return InputDispatchResult{handled, ResolveCursorForNode(focusedNode_)};
+}
+
+InputDispatchResult VisualInputRouter::DispatchGamepadAxes(
+    float leftX,
+    float leftY,
+    float rightX,
+    float rightY,
+    float dtSeconds,
+    std::uint32_t gamepadIndex) {
+    if (world_ && focusedNode_.IsValid() && !world_->IsAlive(focusedNode_)) {
+        focusedNode_ = VisualNodeId{};
+    }
+    const float lx = std::isfinite(leftX) ? std::clamp(leftX, -1.0f, 1.0f) : 0.0f;
+    const float ly = std::isfinite(leftY) ? std::clamp(leftY, -1.0f, 1.0f) : 0.0f;
+    const float rx = std::isfinite(rightX) ? std::clamp(rightX, -1.0f, 1.0f) : 0.0f;
+    const float ry = std::isfinite(rightY) ? std::clamp(rightY, -1.0f, 1.0f) : 0.0f;
+    const float dt = (std::isfinite(dtSeconds) && dtSeconds > 0.0f)
+        ? std::min(dtSeconds, 0.25f)
+        : (1.0f / 60.0f);
+
+    bool consumed = false;
+    constexpr float kLeftDeadzone = 0.35f;
+    const float absLx = std::fabs(lx);
+    const float absLy = std::fabs(ly);
+    if (absLx >= kLeftDeadzone || absLy >= kLeftDeadzone) {
+        const FocusDirection dir = (absLx >= absLy)
+            ? ((lx > 0.0f) ? FocusDirection::Right : FocusDirection::Left)
+            : ((ly > 0.0f) ? FocusDirection::Up : FocusDirection::Down);
+        if (dir != lastStickDir_) {
+            consumed |= MoveFocus(dir);
+            lastStickDir_ = dir;
+            leftStickHoldTimer_ = 0.35f;
+        } else {
+            leftStickHoldTimer_ -= dt;
+            if (leftStickHoldTimer_ <= 0.0f) {
+                consumed |= MoveFocus(dir);
+                leftStickHoldTimer_ = 0.15f;
+            }
+        }
+    } else {
+        lastStickDir_ = FocusDirection::Next;
+        leftStickHoldTimer_ = 0.0f;
+    }
+
+    constexpr float kRightDeadzone = 0.15f;
+    if ((std::fabs(rx) >= kRightDeadzone || std::fabs(ry) >= kRightDeadzone) && world_) {
+        const VisualNodeId svId = FindScrollViewportForNode(world_, focusedNode_, HoveredNode(0u));
+        if (svId.IsValid()) {
+            const VisualNode* sv = world_->GetNode(svId);
+            if (sv) {
+                constexpr float kScrollSpeedPxPerSec = 420.0f;
+                const float stepX = (std::fabs(rx) >= kRightDeadzone) ? (rx * kScrollSpeedPxPerSec * dt) : 0.0f;
+                const float stepY = (std::fabs(ry) >= kRightDeadzone) ? (-ry * kScrollSpeedPxPerSec * dt) : 0.0f;
+                bool wheelHandled = false;
+                if (scriptDispatcher_) {
+                    const Point center = NodeViewportCenter(*sv);
+                    NativeInputEvent wheelEv{};
+                    wheelEv.kind = NativeInputEventKind::MouseWheel;
+                    wheelEv.pointerId = gamepadIndex;
+                    wheelEv.x = center.x;
+                    wheelEv.y = center.y;
+                    wheelEv.deltaX = -stepX / 48.0f;
+                    wheelEv.deltaY = -stepY / 48.0f;
+                    wheelHandled = DispatchWithCallbackMask(
+                        world_, scriptDispatcher_, svId, VisualCallback_MouseWheel, wheelEv, true);
+                }
+                if (!wheelHandled) {
+                    const float maxOffX = std::max(0.0f, sv->layout.scrollExtent.width - sv->layout.layoutRect.width);
+                    const float maxOffY = std::max(0.0f, sv->layout.scrollExtent.height - sv->layout.layoutRect.height);
+                    const float nextX = std::clamp(sv->layout.scrollOffsetX + stepX, 0.0f, maxOffX);
+                    const float nextY = std::clamp(sv->layout.scrollOffsetY + stepY, 0.0f, maxOffY);
+                    (void)world_->SetScrollOffsets(svId, nextX, nextY);
+                }
+                consumed = true;
+            }
+        }
+    }
+
+    return InputDispatchResult{consumed, ResolveCursorForNode(focusedNode_)};
 }
 
 VisualNodeId VisualInputRouter::HitTest(Point viewportPoint) const noexcept {
@@ -657,33 +1063,91 @@ VisualNodeId VisualInputRouter::HitTest(Point viewportPoint) const noexcept {
 }
 
 void VisualInputRouter::SetPointerCapture(VisualNodeId node) noexcept {
-    capturedNode_ = (world_ && world_->IsAlive(node)) ? node : VisualNodeId{};
-    if (platformHooks_ && platformHooks_->setPointerCapture && capturedNode_.IsValid()) {
-        platformHooks_->setPointerCapture(capturedNode_);
-    }
+    SetPointerCaptureFor(activeDispatchPointerId_, node);
 }
 
 void VisualInputRouter::ReleasePointerCapture(VisualNodeId node) noexcept {
-    if (!node.IsValid() || capturedNode_ == node) {
-        const VisualNodeId prev = capturedNode_;
-        capturedNode_ = VisualNodeId{};
-        if (platformHooks_ && platformHooks_->releasePointerCapture) {
+    ReleasePointerCaptureFor(activeDispatchPointerId_, node);
+}
+
+void VisualInputRouter::SetPointerCaptureFor(std::uint32_t pointerId, VisualNodeId node) noexcept {
+    PointerSlot* slot = FindOrAllocPointerSlot(pointerId);
+    if (!slot) {
+        return;
+    }
+    slot->capturedNode = (world_ && world_->IsAlive(node)) ? node : VisualNodeId{};
+    if (platformHooks_ && platformHooks_->setPointerCapture && slot->capturedNode.IsValid()) {
+        platformHooks_->setPointerCapture(slot->capturedNode);
+    }
+}
+
+void VisualInputRouter::ReleasePointerCaptureFor(std::uint32_t pointerId, VisualNodeId node) noexcept {
+    PointerSlot* slot = FindPointerSlot(pointerId);
+    if (!slot) {
+        return;
+    }
+    if (!node.IsValid() || slot->capturedNode == node) {
+        const VisualNodeId prev = slot->capturedNode;
+        slot->capturedNode = VisualNodeId{};
+        if (platformHooks_ && platformHooks_->releasePointerCapture && prev.IsValid()) {
             platformHooks_->releasePointerCapture(prev);
         }
     }
 }
 
 void VisualInputRouter::CancelPointerInteraction() noexcept {
-    if (capturedNode_.IsValid()) {
-        ReleasePointerCapture(capturedNode_);
+    for (PointerSlot& slot : pointers_) {
+        if (!slot.active) {
+            continue;
+        }
+        if (slot.capturedNode.IsValid()) {
+            ReleasePointerCaptureFor(slot.pointerId, slot.capturedNode);
+        }
+        if (slot.hoveredNode.IsValid() && world_ && world_->IsAlive(slot.hoveredNode)) {
+            NativeInputEvent leaveEv{};
+            leaveEv.kind = NativeInputEventKind::PointerMove;
+            leaveEv.pointerId = slot.pointerId;
+            (void)DispatchWithCallbackMask(
+                world_, scriptDispatcher_, slot.hoveredNode, VisualCallback_PointerLeave, leaveEv, false);
+        }
+        slot = PointerSlot{};
     }
-    if (hoveredNode_.IsValid() && world_ && world_->IsAlive(hoveredNode_)) {
-        NativeInputEvent leaveEv{};
-        leaveEv.kind = NativeInputEventKind::PointerMove;
-        (void)DispatchWithCallbackMask(
-            world_, scriptDispatcher_, hoveredNode_, VisualCallback_PointerLeave, leaveEv, false);
+}
+
+VisualNodeId VisualInputRouter::CapturedNode(std::uint32_t pointerId) const noexcept {
+    const PointerSlot* slot = FindPointerSlot(pointerId);
+    return slot ? slot->capturedNode : VisualNodeId{};
+}
+
+VisualNodeId VisualInputRouter::HoveredNode(std::uint32_t pointerId) const noexcept {
+    const PointerSlot* slot = FindPointerSlot(pointerId);
+    return slot ? slot->hoveredNode : VisualNodeId{};
+}
+
+bool VisualInputRouter::WantsMouseCapture() const noexcept {
+    for (const PointerSlot& slot : pointers_) {
+        if (!slot.active) {
+            continue;
+        }
+        if (slot.capturedNode.IsValid() && (!world_ || world_->IsAlive(slot.capturedNode))) {
+            return true;
+        }
+        if (slot.hoveredNode.IsValid() && (!world_ || world_->IsAlive(slot.hoveredNode))) {
+            return true;
+        }
     }
-    hoveredNode_ = VisualNodeId{};
+    return false;
+}
+
+bool VisualInputRouter::HasTextInputFocus() const noexcept {
+    if (imeActive_) {
+        return true;
+    }
+    if (world_ && focusedNode_.IsValid() && world_->IsAlive(focusedNode_)) {
+        const VisualNode* node = world_->GetNode(focusedNode_);
+        return node && node->layout.isTextInput;
+    }
+    return false;
 }
 
 bool VisualInputRouter::SetFocus(VisualNodeId node) {
@@ -698,13 +1162,17 @@ bool VisualInputRouter::SetFocus(VisualNodeId node) {
         (void)DispatchWithCallbackMask(
             world_, scriptDispatcher_, oldFocus, VisualCallback_FocusChanged, ev, false);
     }
+    if (imeActive_) {
+        const VisualNode* newNode = (world_ && focusedNode_.IsValid()) ? world_->GetNode(focusedNode_) : nullptr;
+        if (!newNode || !newNode->layout.isTextInput) {
+            SyncImeCaretRect(Rect{}, false);
+        }
+    }
     if (focusedNode_.IsValid()) {
         NativeInputEvent ev{};
         ev.isDown = true;
         (void)DispatchWithCallbackMask(
             world_, scriptDispatcher_, focusedNode_, VisualCallback_FocusChanged, ev, false);
-    } else if (imeActive_) {
-        SyncImeCaretRect(Rect{}, false);
     }
     return true;
 }
@@ -739,6 +1207,16 @@ bool VisualInputRouter::MoveFocus(FocusDirection direction) {
     if (it == focusables.end()) {
         return SetFocus(focusables.front());
     }
+
+    const VisualNodeId explicitTarget = world_->GetXYFocusTarget(focusedNode_, direction);
+    if (explicitTarget.IsValid()) {
+        const VisualNode* tn = world_->GetNode(explicitTarget);
+        if (tn && tn->layout.visibility == Visibility::Visible &&
+            tn->layout.isEnabled && tn->layout.isFocusable) {
+            return SetFocus(explicitTarget);
+        }
+    }
+
     const VisualNode* curNode = world_->GetNode(focusedNode_);
     if (!curNode) {
         return SetFocus(focusables.front());

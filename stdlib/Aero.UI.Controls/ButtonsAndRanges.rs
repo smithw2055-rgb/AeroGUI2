@@ -553,17 +553,31 @@ public class ToggleButton : ButtonBase {
         }
     }
 
+    protected override void OnVisualStatePropertyChanged() {
+        base.OnVisualStatePropertyChanged();
+        UpdateVisualCheckedState();
+    }
+
     protected virtual void UpdateVisualCheckedState() {
         if (Style == null && _appliedStyle == null && Template == null && IsTemplateApplied()) {
+            if (!HasLocalProperty("Opacity")) {
+                Opacity = IsEnabled ? 1.0f : 0.45f;
+            }
             if (_isIndeterminate) {
                 if (!HasLocalProperty("Background")) { Background = new SolidColorBrush("#FF334155"); }
                 if (!HasLocalProperty("BorderBrush")) { BorderBrush = new SolidColorBrush("#FF94A3B8"); }
             } else {
                 if (!HasLocalProperty("Background")) {
-                    Background = new SolidColorBrush(_isChecked ? "#FF3B82F6" : "#FF242B38");
+                    string bg = _isChecked
+                        ? (IsPressed ? "#FF1D4ED8" : (IsMouseOver ? "#FF2563EB" : "#FF3B82F6"))
+                        : (IsPressed ? "#FF1C222D" : (IsMouseOver ? "#FF303A4D" : "#FF242B38"));
+                    Background = new SolidColorBrush(bg);
                 }
                 if (!HasLocalProperty("BorderBrush")) {
-                    BorderBrush = new SolidColorBrush(_isChecked ? "#FF60A5FA" : "#FF3B465C");
+                    string br = _isChecked
+                        ? (IsMouseOver ? "#FF93C5FD" : "#FF60A5FA")
+                        : (IsMouseOver ? "#FF3B82F6" : "#FF3B465C");
+                    BorderBrush = new SolidColorBrush(br);
                 }
             }
         }
@@ -632,21 +646,65 @@ public class CheckBox : ToggleButton {
 
     public override string GetTypeName() { return "CheckBox"; }
 
+    public override void OnApplyTemplate() {
+        if (Template != null) {
+            _box = null;
+            _checkMark = null;
+        }
+        base.OnApplyTemplate();
+    }
+
     protected override void UpdateVisualCheckedState() {
+        if (Style == null && _appliedStyle == null && Template == null && !HasLocalProperty("Opacity")) {
+            Opacity = IsEnabled ? 1.0f : 0.4f;
+        }
         if (_box != null) {
             bool active = IsChecked || IsIndeterminate;
-            string bg = active
-                ? (IsMouseOver ? "#FF1C92E0" : "#FF1382CE")
-                : (IsMouseOver ? "#FF5D6369" : "#FF4E5358");
-            _box.Background = new SolidColorBrush(bg);
-            _box.BorderBrush = Brushes.Transparent();
+            if (!IsEnabled) {
+                _box.Background = new SolidColorBrush(active ? "#FF0B80C1" : "#FF343C42");
+                _box.BorderBrush = Brushes.Transparent();
+                _box.BorderThickness = new Thickness(0.0f);
+                _box.CornerRadius = new CornerRadius(1.75f);
+            } else if (active) {
+                _box.Background = new SolidColorBrush("#FF0B80C1");
+                if (IsPressed) {
+                    _box.BorderBrush = Brushes.Transparent();
+                    _box.BorderThickness = new Thickness(0.0f);
+                    _box.CornerRadius = new CornerRadius(1.75f);
+                } else if (IsMouseOver) {
+                    _box.BorderBrush = new SolidColorBrush("#FF2EAEEB");
+                    _box.BorderThickness = new Thickness(2.0f);
+                    _box.CornerRadius = new CornerRadius(0.75f);
+                } else {
+                    _box.BorderBrush = Brushes.Transparent();
+                    _box.BorderThickness = new Thickness(0.0f);
+                    _box.CornerRadius = new CornerRadius(1.75f);
+                }
+            } else {
+                if (IsPressed) {
+                    _box.Background = new SolidColorBrush("#FF6D7378");
+                    _box.BorderBrush = Brushes.Transparent();
+                    _box.BorderThickness = new Thickness(0.0f);
+                    _box.CornerRadius = new CornerRadius(1.75f);
+                } else if (IsMouseOver) {
+                    _box.Background = new SolidColorBrush("#FF4B5258");
+                    _box.BorderBrush = new SolidColorBrush("#FF9FA3A7");
+                    _box.BorderThickness = new Thickness(2.0f);
+                    _box.CornerRadius = new CornerRadius(0.75f);
+                } else {
+                    _box.Background = new SolidColorBrush("#FF4B5258");
+                    _box.BorderBrush = Brushes.Transparent();
+                    _box.BorderThickness = new Thickness(0.0f);
+                    _box.CornerRadius = new CornerRadius(1.75f);
+                }
+            }
         }
         if (_checkMark != null) {
             if (IsIndeterminate) {
-                _checkMark.Data = "M 3.5,8.5 H 13.5";
+                _checkMark.Data = "M 4.0,9.0 H 14.0";
                 _checkMark.Visibility = Visibility.Visible;
             } else if (IsChecked) {
-                _checkMark.Data = "M 3.2,8.8 L 6.8,12.5 L 13.8,4.8";
+                _checkMark.Data = "M 3.5,9.2 L 7.2,13.0 L 14.5,5.0";
                 _checkMark.Visibility = Visibility.Visible;
             } else {
                 _checkMark.Visibility = Visibility.Collapsed;
@@ -658,21 +716,30 @@ public class CheckBox : ToggleButton {
         var row = new StackPanel(Orientation.Horizontal, 8.0f);
         row.VerticalAlignment = VerticalAlignment.Center;
 
+        var markHost = new Grid();
+        markHost.Width = 18.0f;
+        markHost.Height = 18.0f;
+        markHost.VerticalAlignment = VerticalAlignment.Center;
+
         _box = new Border();
         _box.Name = "PART_CheckBox";
-        _box.Width = 17.0f;
-        _box.Height = 17.0f;
-        _box.CornerRadius = new CornerRadius(2.0f);
+        _box.Width = 18.0f;
+        _box.Height = 18.0f;
+        _box.CornerRadius = new CornerRadius(1.75f);
         _box.BorderThickness = new Thickness(0.0f);
         _box.VerticalAlignment = VerticalAlignment.Center;
 
-        _checkMark = new Path("M 3.2,8.8 L 6.8,12.5 L 13.8,4.8");
-        _checkMark.Width = 17.0f;
-        _checkMark.Height = 17.0f;
-        _checkMark.Stroke = new SolidColorBrush("#FF181C20");
+        _checkMark = new Path("M 3.5,9.2 L 7.2,13.0 L 14.5,5.0");
+        _checkMark.Name = "PART_CheckMark";
+        _checkMark.Width = 18.0f;
+        _checkMark.Height = 18.0f;
+        _checkMark.Stroke = new SolidColorBrush("#FF20282F");
         _checkMark.StrokeThickness = 2.1f;
         _checkMark.Stretch = Stretch.None;
-        _box.Child = _checkMark;
+        _checkMark.IsHitTestVisible = false;
+
+        markHost.AddChild(_box);
+        markHost.AddChild(_checkMark);
 
         _presenter = new ContentPresenter();
         _presenter.Name = "PART_ContentPresenter";
@@ -680,7 +747,7 @@ public class CheckBox : ToggleButton {
         _presenter.SetContentBox(ContentBox);
         _presenter.VerticalAlignment = VerticalAlignment.Center;
 
-        row.AddChild(_box);
+        row.AddChild(markHost);
         row.AddChild(_presenter);
         UpdateVisualCheckedState();
         return row;
@@ -766,13 +833,50 @@ public class RadioButton : ToggleButton {
         if (!IsChecked) { IsChecked = true; }
     }
 
+    public override void OnApplyTemplate() {
+        if (Template != null) {
+            _ring = null;
+            _dot = null;
+        }
+        base.OnApplyTemplate();
+    }
+
     protected override void UpdateVisualCheckedState() {
+        if (Style == null && _appliedStyle == null && Template == null && !HasLocalProperty("Opacity")) {
+            Opacity = IsEnabled ? 1.0f : 0.4f;
+        }
         if (_ring != null) {
-            _ring.BorderBrush = Brushes.Transparent();
-            string bg = IsChecked
-                ? (IsMouseOver ? "#FF1C92E0" : "#FF1382CE")
-                : (IsMouseOver ? "#FF5D6369" : "#FF4E5358");
-            _ring.Background = new SolidColorBrush(bg);
+            if (!IsEnabled) {
+                _ring.Background = new SolidColorBrush(IsChecked ? "#FF0B80C1" : "#FF343C42");
+                _ring.BorderBrush = Brushes.Transparent();
+                _ring.BorderThickness = new Thickness(0.0f);
+            } else if (IsChecked) {
+                _ring.Background = new SolidColorBrush("#FF0B80C1");
+                if (IsPressed) {
+                    _ring.BorderBrush = Brushes.Transparent();
+                    _ring.BorderThickness = new Thickness(0.0f);
+                } else if (IsMouseOver) {
+                    _ring.BorderBrush = new SolidColorBrush("#FF2EAEEB");
+                    _ring.BorderThickness = new Thickness(2.0f);
+                } else {
+                    _ring.BorderBrush = Brushes.Transparent();
+                    _ring.BorderThickness = new Thickness(0.0f);
+                }
+            } else {
+                if (IsPressed) {
+                    _ring.Background = new SolidColorBrush("#FF6D7378");
+                    _ring.BorderBrush = Brushes.Transparent();
+                    _ring.BorderThickness = new Thickness(0.0f);
+                } else if (IsMouseOver) {
+                    _ring.Background = new SolidColorBrush("#FF4B5258");
+                    _ring.BorderBrush = new SolidColorBrush("#FF9FA3A7");
+                    _ring.BorderThickness = new Thickness(2.0f);
+                } else {
+                    _ring.Background = new SolidColorBrush("#FF4B5258");
+                    _ring.BorderBrush = Brushes.Transparent();
+                    _ring.BorderThickness = new Thickness(0.0f);
+                }
+            }
         }
         if (_dot != null) {
             _dot.Visibility = IsChecked ? Visibility.Visible : Visibility.Collapsed;
@@ -783,21 +887,29 @@ public class RadioButton : ToggleButton {
         var row = new StackPanel(Orientation.Horizontal, 8.0f);
         row.VerticalAlignment = VerticalAlignment.Center;
 
+        var ringHost = new Grid();
+        ringHost.Width = 18.0f;
+        ringHost.Height = 18.0f;
+        ringHost.VerticalAlignment = VerticalAlignment.Center;
+
         _ring = new Border();
         _ring.Name = "PART_RadioRing";
-        _ring.Width = 17.0f;
-        _ring.Height = 17.0f;
-        _ring.CornerRadius = new CornerRadius(8.5f);
+        _ring.Width = 18.0f;
+        _ring.Height = 18.0f;
+        _ring.CornerRadius = new CornerRadius(9.0f);
         _ring.BorderThickness = new Thickness(0.0f);
         _ring.VerticalAlignment = VerticalAlignment.Center;
 
         _dot = new Ellipse();
-        _dot.Width = 7.0f;
-        _dot.Height = 7.0f;
-        _dot.Fill = new SolidColorBrush("#FF181C20");
+        _dot.Width = 8.0f;
+        _dot.Height = 8.0f;
+        _dot.Fill = new SolidColorBrush("#FF20282F");
         _dot.HorizontalAlignment = HorizontalAlignment.Center;
         _dot.VerticalAlignment = VerticalAlignment.Center;
-        _ring.Child = _dot;
+        _dot.IsHitTestVisible = false;
+
+        ringHost.AddChild(_ring);
+        ringHost.AddChild(_dot);
 
         _presenter = new ContentPresenter();
         _presenter.Name = "PART_ContentPresenter";
@@ -805,7 +917,7 @@ public class RadioButton : ToggleButton {
         _presenter.SetContentBox(ContentBox);
         _presenter.VerticalAlignment = VerticalAlignment.Center;
 
-        row.AddChild(_ring);
+        row.AddChild(ringHost);
         row.AddChild(_presenter);
         UpdateVisualCheckedState();
         return row;

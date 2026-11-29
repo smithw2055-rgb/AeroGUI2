@@ -14,6 +14,7 @@
 
 #include "aero/asset/GradientBrush.hpp"
 #include "aero/asset/MtsdfPathBaker.hpp"
+#include "aero/render/BakedShaders.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/FontAtlas.hpp"
 #include "aero/render/ImageAtlas.hpp"
@@ -341,25 +342,182 @@ void VisualRenderAdapter::ApplyNodeTransform(
                 break;
             }
             RenderNodeDescriptor& desc = tree.nodes_[nid];
+            // Local 3D plane clipping (e.g. ScrollViewer inside a 3D-rotated panel)
+            // Clips quads in the tilted 3D plane BEFORE projection and AA padding, so
+            // partially clipped items align flush along the tilted 3D clip edge instead
+            // of getting sliced by an axis-aligned 2D screen scissor.
+            if (has3D && tree.activeLocal3DClipEnabled_ && desc.width > 0.0f && desc.height > 0.0f) {
+                const Matrix2D& clipRef = tree.activeLocal3DClipRefWorld2D_;
+                const Rect& clipRect = tree.activeLocal3DClipRect_;
+                const float det = clipRef.m00 * clipRef.m11 - clipRef.m01 * clipRef.m10;
+                if (std::fabs(det) > 1e-6f) {
+                    const float invDet = 1.0f / det;
+                    const float i00 =  clipRef.m11 * invDet;
+                    const float i01 = -clipRef.m01 * invDet;
+                    const float i10 = -clipRef.m10 * invDet;
+                    const float i11 =  clipRef.m00 * invDet;
+                    const float itx = -(i00 * clipRef.tx + i01 * clipRef.ty);
+                    const float ity = -(i10 * clipRef.tx + i11 * clipRef.ty);
+                    const float r00 = i00 * world2D.m00 + i01 * world2D.m10;
+                    const float r01 = i00 * world2D.m01 + i01 * world2D.m11;
+                    const float r10 = i10 * world2D.m00 + i11 * world2D.m10;
+                    const float r11 = i10 * world2D.m01 + i11 * world2D.m11;
+                    const float rtx = i00 * world2D.tx + i01 * world2D.ty + itx;
+                    const float rty = i10 * world2D.tx + i11 * world2D.ty + ity;
+                    const bool relAxisAligned =
+                        std::fabs(r01) < 1e-4f && std::fabs(r10) < 1e-4f &&
+                        r00 > 1e-5f && r11 > 1e-5f;
+                    if (relAxisAligned) {
+                        const float cMinX = (clipRect.x - rtx) / r00;
+                        const float cMaxX = (clipRect.x + clipRect.width - rtx) / r00;
+                        const float cMinY = (clipRect.y - rty) / r11;
+                        const float cMaxY = (clipRect.y + clipRect.height - rty) / r11;
+                        const float oldX0 = desc.x;
+                        const float oldY0 = desc.y;
+                        const float oldW = desc.width;
+                        const float oldH = desc.height;
+                        const float newX0 = std::max(oldX0, cMinX);
+                        const float newY0 = std::max(oldY0, cMinY);
+                        const float newX1 = std::min(oldX0 + oldW, cMaxX);
+                        const float newY1 = std::min(oldY0 + oldH, cMaxY);
+                        if (newX1 <= newX0 + 1e-4f || newY1 <= newY0 + 1e-4f) {
+                            desc.width = 0.0f;
+                            desc.height = 0.0f;
+                            desc.opacity = 0.0f;
+                            desc.hasPerspective3D = has3D;
+                            tree.SetNodeWorldMatrix3D(desc, world3D);
+                            desc.blendMode = blend;
+                            tree.WriteQuadVertices(desc);
+                            continue;
+                        }
+                        const bool clipL = newX0 > oldX0 + 1e-4f;
+                        const bool clipT = newY0 > oldY0 + 1e-4f;
+                        const bool clipR = newX1 < oldX0 + oldW - 1e-4f;
+                        const bool clipB = newY1 < oldY0 + oldH - 1e-4f;
+                        if (clipL || clipT || clipR || clipB) {
+                            const float tx0 = (newX0 - oldX0) / oldW;
+                            const float tx1 = (newX1 - oldX0) / oldW;
+                            const float ty0 = (newY0 - oldY0) / oldH;
+                            const float ty1 = (newY1 - oldY0) / oldH;
+                            if (desc.primType == AeroPrimType::TexturedQuad ||
+                                desc.primType == AeroPrimType::SdfTextGlyph ||
+                                desc.primType == AeroPrimType::MsdfVectorPath) {
+                                const float u0 = desc.uv0X;
+                                const float u1 = desc.uv1X;
+                                const float v0 = desc.uv0Y;
+                                const float v1 = desc.uv1Y;
+                                desc.uv0X = u0 + (u1 - u0) * tx0;
+                                desc.uv1X = u0 + (u1 - u0) * tx1;
+                                desc.uv0Y = v0 + (v1 - v0) * ty0;
+                                desc.uv1Y = v0 + (v1 - v0) * ty1;
+                            } else if (desc.primType == AeroPrimType::SdfRoundedRect) {
+                                CornerRadius cr = desc.cornerRadii;
+                                Thickness bt = desc.borderThicknesses;
+                                if (clipL) { cr.topLeft = 0.0f; cr.bottomLeft = 0.0f; bt.left = 0.0f; }
+                                if (clipR) { cr.topRight = 0.0f; cr.bottomRight = 0.0f; bt.right = 0.0f; }
+                                if (clipT) { cr.topLeft = 0.0f; cr.topRight = 0.0f; bt.top = 0.0f; }
+                                if (clipB) { cr.bottomLeft = 0.0f; cr.bottomRight = 0.0f; bt.bottom = 0.0f; }
+                                desc.cornerRadius = cr.topLeft;
+                                desc.cornerRadii = cr;
+                                desc.borderThickness = bt.left;
+                                desc.borderThicknesses = bt;
+                                PackSdfRoundedRectVertexParams(
+                                    cr, bt, desc.isHollowBorder, desc.encodedPrimExtra, desc.encodedSdfParams);
+                            } else if (desc.primType == AeroPrimType::GradientRoundedRect) {
+                                desc.cornerRadius = 0.0f;
+                                desc.cornerRadii = CornerRadius{0.0f, 0.0f, 0.0f, 0.0f};
+                                desc.encodedSdfParams = static_cast<std::uint16_t>(desc.encodedSdfParams & 0x8000u);
+                            }
+                            desc.x = newX0;
+                            desc.y = newY0;
+                            desc.width = newX1 - newX0;
+                            desc.height = newY1 - newY0;
+                        }
+                    } else {
+                        // Rotated child inside 3D clip: cull if all 4 corners lie outside clipRect.
+                        const float xs[4] = {desc.x, desc.x + desc.width, desc.x + desc.width, desc.x};
+                        const float ys[4] = {desc.y, desc.y, desc.y + desc.height, desc.y + desc.height};
+                        float minCx = std::numeric_limits<float>::max();
+                        float minCy = std::numeric_limits<float>::max();
+                        float maxCx = -std::numeric_limits<float>::max();
+                        float maxCy = -std::numeric_limits<float>::max();
+                        for (int k = 0; k < 4; ++k) {
+                            const float cx = r00 * xs[k] + r01 * ys[k] + rtx;
+                            const float cy = r10 * xs[k] + r11 * ys[k] + rty;
+                            minCx = std::min(minCx, cx);
+                            minCy = std::min(minCy, cy);
+                            maxCx = std::max(maxCx, cx);
+                            maxCy = std::max(maxCy, cy);
+                        }
+                        if (maxCx <= clipRect.x || minCx >= clipRect.x + clipRect.width ||
+                            maxCy <= clipRect.y || minCy >= clipRect.y + clipRect.height) {
+                            desc.width = 0.0f;
+                            desc.height = 0.0f;
+                            desc.opacity = 0.0f;
+                            desc.hasPerspective3D = has3D;
+                            tree.SetNodeWorldMatrix3D(desc, world3D);
+                            desc.blendMode = blend;
+                            tree.WriteQuadVertices(desc);
+                            continue;
+                        }
+                    }
+                }
+            }
+
             const bool isRotatedOr3D =
                 has3D ||
                 std::fabs(world2D.m01) > 1e-4f ||
                 std::fabs(world2D.m10) > 1e-4f;
             if (isRotatedOr3D &&
-                desc.primType == AeroPrimType::SolidQuad &&
                 desc.sdfPadPx <= 0.0f &&
                 desc.width > 0.0f &&
                 desc.height > 0.0f) {
                 constexpr float aaPad = 1.0f;
-                desc.x -= aaPad;
-                desc.y -= aaPad;
-                desc.width += 2.0f * aaPad;
-                desc.height += 2.0f * aaPad;
-                desc.primType = AeroPrimType::SdfRoundedRect;
-                desc.softFeatherPx = 0.0f;
-                desc.sdfPadPx = aaPad;
-                desc.encodedSdfParams = 0u;
-                desc.encodedPrimExtra = static_cast<std::uint16_t>(2u << 5u);
+                if (desc.primType == AeroPrimType::SolidQuad) {
+                    desc.x -= aaPad;
+                    desc.y -= aaPad;
+                    desc.width += 2.0f * aaPad;
+                    desc.height += 2.0f * aaPad;
+                    desc.primType = AeroPrimType::SdfRoundedRect;
+                    desc.softFeatherPx = 0.0f;
+                    desc.sdfPadPx = aaPad;
+                    desc.encodedSdfParams = 0u;
+                    desc.encodedPrimExtra = static_cast<std::uint16_t>(2u << 5u);
+                } else if (desc.primType == AeroPrimType::SdfRoundedRect) {
+                    const std::uint16_t sdfMode = static_cast<std::uint16_t>((desc.encodedPrimExtra >> 3u) & 0x3u);
+                    if (sdfMode == 0u && ((desc.encodedPrimExtra >> 5u) & 0x07FFu) == 0u) {
+                        desc.x -= aaPad;
+                        desc.y -= aaPad;
+                        desc.width += 2.0f * aaPad;
+                        desc.height += 2.0f * aaPad;
+                        desc.softFeatherPx = 0.0f;
+                        desc.sdfPadPx = aaPad;
+                        desc.encodedPrimExtra = static_cast<std::uint16_t>(desc.encodedPrimExtra | (2u << 5u));
+                    } else if (sdfMode == 1u && (desc.encodedPrimExtra & 0xC000u) == 0u) {
+                        desc.x -= aaPad;
+                        desc.y -= aaPad;
+                        desc.width += 2.0f * aaPad;
+                        desc.height += 2.0f * aaPad;
+                        desc.sdfPadPx = aaPad;
+                        desc.encodedPrimExtra = static_cast<std::uint16_t>(desc.encodedPrimExtra | 0x4000u);
+                    } else if (sdfMode == 2u && (desc.encodedPrimExtra & 0x8000u) == 0u) {
+                        desc.x -= aaPad;
+                        desc.y -= aaPad;
+                        desc.width += 2.0f * aaPad;
+                        desc.height += 2.0f * aaPad;
+                        desc.sdfPadPx = aaPad;
+                        desc.encodedPrimExtra = static_cast<std::uint16_t>(desc.encodedPrimExtra | 0x8000u);
+                    }
+                } else if ((desc.primType == AeroPrimType::GradientRoundedRect ||
+                            desc.primType == AeroPrimType::SdfEllipse) &&
+                           (desc.encodedSdfParams & 0x4000u) == 0u) {
+                    desc.x -= aaPad;
+                    desc.y -= aaPad;
+                    desc.width += 2.0f * aaPad;
+                    desc.height += 2.0f * aaPad;
+                    desc.sdfPadPx = aaPad;
+                    desc.encodedSdfParams = static_cast<std::uint16_t>(desc.encodedSdfParams | 0x4000u);
+                }
             }
             desc.m00 = world2D.m00;
             desc.m01 = world2D.m01;
@@ -685,8 +843,51 @@ std::size_t VisualRenderAdapter::EmitSvgPathPrimitive(
         const std::uint32_t innerH = std::clamp<std::uint32_t>(
             static_cast<std::uint32_t>(std::lround(fitted.height * sy)), 1u, 2048u);
 
+        auto resolvePathGrad = [&](std::int32_t rawGradId, float originX, float originY, float spanW, float spanH) -> std::int32_t {
+            if (rawGradId <= 0 || spanW <= 1e-4f || spanH <= 1e-4f) {
+                return rawGradId;
+            }
+            GradientBrushDesc gDesc{};
+            const auto bid = static_cast<std::uint32_t>(rawGradId);
+            const bool found =
+                (store != nullptr && store->GradientBrushes().TryGetBrush(bid, gDesc)) ||
+                GradientBrushRegistry::Instance().TryGetBrush(bid, gDesc);
+            if (!found || gDesc.mappingMode != BrushMappingMode::Absolute) {
+                return rawGradId;
+            }
+            gDesc.mappingMode = BrushMappingMode::RelativeToBoundingBox;
+            if (gDesc.kind == GradientBrushKind::Linear) {
+                gDesc.startPoint.x = (gDesc.startPoint.x - originX) / spanW;
+                gDesc.startPoint.y = (gDesc.startPoint.y - originY) / spanH;
+                gDesc.endPoint.x = (gDesc.endPoint.x - originX) / spanW;
+                gDesc.endPoint.y = (gDesc.endPoint.y - originY) / spanH;
+            } else if (gDesc.kind == GradientBrushKind::Radial) {
+                gDesc.center.x = (gDesc.center.x - originX) / spanW;
+                gDesc.center.y = (gDesc.center.y - originY) / spanH;
+                gDesc.gradientOrigin.x = (gDesc.gradientOrigin.x - originX) / spanW;
+                gDesc.gradientOrigin.y = (gDesc.gradientOrigin.y - originY) / spanH;
+                gDesc.radiusX /= spanW;
+                gDesc.radiusY /= spanH;
+            } else if (gDesc.kind == GradientBrushKind::Conic) {
+                gDesc.center.x = (gDesc.center.x - originX) / spanW;
+                gDesc.center.y = (gDesc.center.y - originY) / spanH;
+            }
+            const std::uint32_t mappedId = (store != nullptr)
+                ? store->GradientBrushes().RegisterBrush(std::move(gDesc))
+                : GradientBrushRegistry::Instance().RegisterBrush(std::move(gDesc));
+            return (mappedId > 0u) ? static_cast<std::int32_t>(mappedId) : rawGradId;
+        };
+
+        const float gradOriginX = (stretch == Stretch::None && rawBounds.width > 0.0f && rawBounds.height > 0.0f)
+            ? rawBounds.x
+            : (fitted.x - destBox.x);
+        const float gradOriginY = (stretch == Stretch::None && rawBounds.width > 0.0f && rawBounds.height > 0.0f)
+            ? rawBounds.y
+            : (fitted.y - destBox.y);
+        const std::int32_t effFillGradId = resolvePathGrad(fillGradId, gradOriginX, gradOriginY, fitted.width, fitted.height);
+
         if (hasFill) {
-            const Color fillColor = (fillGradId > 0)
+            const Color fillColor = (effFillGradId > 0)
                 ? Color{1.0f, 1.0f, 1.0f, effFillOp}
                 : UnpackRgba32(fillRgba, effFillOp);
 
@@ -707,7 +908,7 @@ std::size_t VisualRenderAdapter::EmitSvgPathPrimitive(
                     1.0f,
                     owner,
                     maskEntry.textureId);
-                AttachNodeGradientBrush(tree, nid, fillGradId);
+                AttachNodeGradientBrush(tree, nid, effFillGradId);
                 const auto endNid = static_cast<std::uint32_t>(tree.nodes_.size());
                 ApplyNodeTransform(tree, beginNid, endNid, world2D, world3D, has3D, blend);
                 count += (endNid - beginNid);
@@ -735,7 +936,7 @@ std::size_t VisualRenderAdapter::EmitSvgPathPrimitive(
                         0.0f,
                         1.0f,
                         owner);
-                    AttachNodeGradientBrush(tree, nid, fillGradId);
+                    AttachNodeGradientBrush(tree, nid, effFillGradId);
                     const auto endNid = static_cast<std::uint32_t>(tree.nodes_.size());
                     ApplyNodeTransform(tree, beginNid, endNid, world2D, world3D, has3D, blend);
                     count += (endNid - beginNid);
@@ -789,7 +990,13 @@ std::size_t VisualRenderAdapter::EmitSvgPathPrimitive(
                         1.0f,
                         owner,
                         strokeMask.textureId);
-                    AttachNodeGradientBrush(tree, nid, strokeGradId);
+                    const std::int32_t effStrokeGradId = resolvePathGrad(
+                        strokeGradId,
+                        gradOriginX - worldPadX,
+                        gradOriginY - worldPadY,
+                        fitted.width + 2.0f * worldPadX,
+                        fitted.height + 2.0f * worldPadY);
+                    AttachNodeGradientBrush(tree, nid, effStrokeGradId);
                     const auto endNid = static_cast<std::uint32_t>(tree.nodes_.size());
                     ApplyNodeTransform(tree, beginNid, endNid, world2D, world3D, has3D, blend);
                     count += (endNid - beginNid);
@@ -1523,6 +1730,59 @@ std::size_t VisualRenderAdapter::EmitImageVisual(
             entry = &vbTempEntry;
         }
     }
+    if (!entry && img.plasma.active && tree.UseGpuCustomShaders()) {
+        const float vw = std::clamp(img.plasma.vw, 32.0f, 512.0f);
+        const float vh = std::clamp(img.plasma.vh, 16.0f, 512.0f);
+        Rect cellRect = rect;
+        if (img.hasExplicitViewport) {
+            cellRect = img.viewportAbsolute
+                ? Rect{rect.x + img.viewportX, rect.y + img.viewportY,
+                       std::max(1e-4f, img.viewportW), std::max(1e-4f, img.viewportH)}
+                : Rect{rect.x + img.viewportX * rect.width, rect.y + img.viewportY * rect.height,
+                       std::max(1e-4f, img.viewportW * rect.width), std::max(1e-4f, img.viewportH * rect.height)};
+        }
+        const ImageStretchPlacement place = ComputeImageStretchPlacement(
+            cellRect, vw, vh, img.stretch, img.stretchDir, 0.0f, 0.0f, 1.0f, 1.0f);
+        if (!place.valid || place.destRect.width <= 1e-6f || place.destRect.height <= 1e-6f) {
+            return 0u;
+        }
+        struct PlasmaUserParamsCB {
+            float sx, sy, timeSec, seed;
+            float baseR, baseG, baseB, baseA;
+            float vw, vh, tileWrap, hasMask;
+            float uvOffX, uvOffY, uvScaleX, uvScaleY;
+        };
+        static_assert(sizeof(PlasmaUserParamsCB) == 64u, "PlasmaUserParamsCB must be 64 bytes.");
+        const std::uint32_t rgba = (img.plasma.colorRgba == 0u) ? 0xFFFFBC01u : img.plasma.colorRgba;
+        constexpr float kInv255 = 1.0f / 255.0f;
+        PlasmaUserParamsCB cb{};
+        cb.sx = std::max(4.0f, img.plasma.sx);
+        cb.sy = std::max(4.0f, img.plasma.sy);
+        cb.timeSec = img.plasma.timeSec;
+        cb.seed = img.plasma.seed;
+        cb.baseR = static_cast<float>(rgba & 0xFFu) * kInv255;
+        cb.baseG = static_cast<float>((rgba >> 8u) & 0xFFu) * kInv255;
+        cb.baseB = static_cast<float>((rgba >> 16u) & 0xFFu) * kInv255;
+        cb.baseA = static_cast<float>((rgba >> 24u) & 0xFFu) * kInv255;
+        cb.vw = vw;
+        cb.vh = vh;
+        cb.tileWrap = img.tileWrap ? 1.0f : 0.0f;
+        cb.hasMask = 0.0f;
+        cb.uvOffX = (rect.x - place.destRect.x) / place.destRect.width;
+        cb.uvOffY = (rect.y - place.destRect.y) / place.destRect.height;
+        cb.uvScaleX = rect.width / place.destRect.width;
+        cb.uvScaleY = rect.height / place.destRect.height;
+        const Color tintedColor = UnpackRgba32(img.tintRgba, effOpacity);
+        const auto beginNid = static_cast<std::uint32_t>(tree.nodes_.size());
+        (void)tree.AllocateCustomBrushNode(
+            rect.x, rect.y, rect.width, rect.height,
+            0.0f, 0.0f, 1.0f, 1.0f,
+            tintedColor, 1.0f, &node,
+            kBuiltinPlasmaShaderKey, &cb, static_cast<std::uint8_t>(sizeof(cb)), 0u, 0u);
+        const auto endNid = static_cast<std::uint32_t>(tree.nodes_.size());
+        ApplyNodeTransform(tree, beginNid, endNid, world2D, world3D, has3D, blend);
+        return endNid - beginNid;
+    }
     if (!entry && img.plasma.active) {
         PlasmaRenderParams p{};
         p.sx = img.plasma.sx;
@@ -1542,6 +1802,24 @@ std::size_t VisualRenderAdapter::EmitImageVisual(
         req.tStateSec = img.rive.tStateSec;
         req.reqW = img.rive.reqW;
         req.reqH = img.rive.reqH;
+        req.stretch = img.stretch;
+        const float sx = std::hypot(world2D.m00, world2D.m10);
+        const float sy = std::hypot(world2D.m01, world2D.m11);
+        bool hasBlur = (node.Effect().kind == UIEffectKind::Blur && node.Effect().radius > 1.0f);
+        if (!hasBlur && optWorld != nullptr && node.parent.IsValid()) {
+            if (const VisualNode* pNode = optWorld->GetNode(node.parent)) {
+                hasBlur = (pNode->Effect().kind == UIEffectKind::Blur && pNode->Effect().radius > 1.0f);
+            }
+        }
+        const float blurScale = hasBlur ? 0.5f : 1.0f;
+        const float physW = rect.width * sx * blurScale;
+        const float physH = rect.height * sy * blurScale;
+        if (physW >= 16.0f && physH >= 16.0f) {
+            const int qw = ((static_cast<int>(std::ceil(physW)) + 31) / 32) * 32;
+            const int qh = ((static_cast<int>(std::ceil(physH)) + 31) / 32) * 32;
+            req.reqW = static_cast<float>(std::max(64, qw));
+            req.reqH = static_cast<float>(std::max(64, qh));
+        }
         req.inputs = img.rive.inputs.data();
         req.inputCount = img.rive.inputs.size();
         entry = store->Images().LoadOrGetRive(req, img.rive.inputsRevision);
@@ -1780,6 +2058,7 @@ std::size_t VisualRenderAdapter::EmitVectorVisual(
                 req.tStateSec = fillImg.rive.tStateSec;
                 req.reqW = fillImg.rive.reqW;
                 req.reqH = fillImg.rive.reqH;
+                req.stretch = fillImg.stretch;
                 req.inputs = fillImg.rive.inputs.data();
                 req.inputCount = fillImg.rive.inputs.size();
                 if (const ImageAtlasEntry* loaded = store->Images().LoadOrGetRive(req, fillImg.rive.inputsRevision)) {
@@ -1812,6 +2091,81 @@ std::size_t VisualRenderAdapter::EmitVectorVisual(
                                           effFillOp > 0.001f &&
                                           rect.width > 0.0f && rect.height > 0.0f;
                 if (hasImageFill) {
+                    if (fillImg.plasma.active && tree.UseGpuCustomShaders() && !vec.pathOrParams.empty()) {
+                        if (!vec.svgBoundsCached) {
+                            vec.cachedPathHash = ComputeSvgPathHash(vec.pathOrParams);
+                            vec.cachedSvgBounds = MeasureSvgPathBounds(vec.pathOrParams);
+                            vec.svgBoundsCached = true;
+                        }
+                        const Rect rawBounds = vec.cachedSvgBounds;
+                        Rect fitted = rect;
+                        if (rawBounds.width > 0.0f && rawBounds.height > 0.0f) {
+                            fitted = (vec.stretch == Stretch::None)
+                                ? Rect{rect.x + rawBounds.x, rect.y + rawBounds.y, rawBounds.width, rawBounds.height}
+                                : ComputeStretchedBox(rect, rawBounds.width, rawBounds.height, vec.stretch);
+                        }
+                        const Rect imgCellRect = computeFillCellRect();
+                        const float dpi = std::max(0.25f, tree.RootDpiScale());
+                        const float sx = std::max(0.25f, std::hypot(world2D.m00, world2D.m01) * dpi);
+                        const float sy = std::max(0.25f, std::hypot(world2D.m10, world2D.m11) * dpi);
+                        const std::uint32_t innerW = std::clamp<std::uint32_t>(
+                            static_cast<std::uint32_t>(std::lround(fitted.width * sx)), 1u, 2048u);
+                        const std::uint32_t innerH = std::clamp<std::uint32_t>(
+                            static_cast<std::uint32_t>(std::lround(fitted.height * sy)), 1u, 2048u);
+                        RasterizedPathMaskEntry maskEntry{};
+                        if (store->GetOrRasterizePathMask(
+                                vec.cachedPathHash, vec.pathOrParams, rawBounds,
+                                innerW, innerH, 1u, maskEntry) &&
+                            maskEntry.textureId > 0u) {
+                            const float vw = std::clamp(fillImg.plasma.vw, 32.0f, 512.0f);
+                            const float vh = std::clamp(fillImg.plasma.vh, 16.0f, 512.0f);
+                            const ImageStretchPlacement place = ComputeImageStretchPlacement(
+                                imgCellRect, vw, vh, fillImg.stretch, StretchDirection::Both,
+                                0.0f, 0.0f, 1.0f, 1.0f);
+                            if (place.valid && place.destRect.width > 1e-6f && place.destRect.height > 1e-6f) {
+                                struct PlasmaUserParamsCB {
+                                    float sx, sy, timeSec, seed;
+                                    float baseR, baseG, baseB, baseA;
+                                    float vw, vh, tileWrap, hasMask;
+                                    float uvOffX, uvOffY, uvScaleX, uvScaleY;
+                                };
+                                const std::uint32_t rgba = (fillImg.plasma.colorRgba == 0u) ? 0xFFFFBC01u : fillImg.plasma.colorRgba;
+                                constexpr float kInv255 = 1.0f / 255.0f;
+                                PlasmaUserParamsCB cb{};
+                                cb.sx = std::max(4.0f, fillImg.plasma.sx);
+                                cb.sy = std::max(4.0f, fillImg.plasma.sy);
+                                cb.timeSec = fillImg.plasma.timeSec;
+                                cb.seed = fillImg.plasma.seed;
+                                cb.baseR = static_cast<float>(rgba & 0xFFu) * kInv255;
+                                cb.baseG = static_cast<float>((rgba >> 8u) & 0xFFu) * kInv255;
+                                cb.baseB = static_cast<float>((rgba >> 16u) & 0xFFu) * kInv255;
+                                cb.baseA = static_cast<float>((rgba >> 24u) & 0xFFu) * kInv255;
+                                cb.vw = vw;
+                                cb.vh = vh;
+                                cb.tileWrap = fillImg.tileWrap ? 1.0f : 0.0f;
+                                cb.hasMask = 1.0f;
+                                cb.uvOffX = (fitted.x - place.destRect.x) / place.destRect.width;
+                                cb.uvOffY = (fitted.y - place.destRect.y) / place.destRect.height;
+                                cb.uvScaleX = fitted.width / place.destRect.width;
+                                cb.uvScaleY = fitted.height / place.destRect.height;
+                                const Color tintCol = (fillImg.tintRgba != 0u)
+                                    ? UnpackRgba32(fillImg.tintRgba, effFillOp)
+                                    : Color{1.0f, 1.0f, 1.0f, effFillOp};
+                                const auto beginNid = static_cast<std::uint32_t>(tree.nodes_.size());
+                                (void)tree.AllocateCustomBrushNode(
+                                    fitted.x, fitted.y, fitted.width, fitted.height,
+                                    maskEntry.u0, maskEntry.v0, maskEntry.u1, maskEntry.v1,
+                                    tintCol, 1.0f, &node,
+                                    kBuiltinPlasmaShaderKey, &cb, static_cast<std::uint8_t>(sizeof(cb)),
+                                    maskEntry.textureId, 0u);
+                                const auto endNid = static_cast<std::uint32_t>(tree.nodes_.size());
+                                ApplyNodeTransform(tree, beginNid, endNid, world2D, world3D, has3D, blend);
+                                count += (endNid - beginNid);
+                            }
+                        } else {
+                            count += EmitImageVisual(tree, node, rect, effFillOp, world2D, world3D, has3D, blend, optWorld, optDrawBuffer);
+                        }
+                    } else {
                     ImageAtlasEntry fillEntry{};
                     if (!vec.pathOrParams.empty() && resolveFillEntry(fillEntry)) {
                         if (!vec.svgBoundsCached) {
@@ -1855,6 +2209,7 @@ std::size_t VisualRenderAdapter::EmitVectorVisual(
                     } else {
                         count += EmitImageVisual(tree, node, rect, effFillOp, world2D, world3D, has3D, blend, optWorld, optDrawBuffer);
                     }
+                    }
                 }
                 count += EmitSvgPathPrimitive(
                     tree,
@@ -1892,6 +2247,69 @@ std::size_t VisualRenderAdapter::EmitVectorVisual(
                         "M 0.5,0 A 0.5,0.5 0 1 1 0.5,1 A 0.5,0.5 0 1 1 0.5,0 Z";
                     static const std::uint64_t kUnitCircleHash = ComputeSvgPathHash(kUnitCirclePath);
                     static constexpr Rect kUnitCircleBounds{0.0f, 0.0f, 1.0f, 1.0f};
+                    if (fillImg.plasma.active && tree.UseGpuCustomShaders()) {
+                        const Rect imgCellRect = computeFillCellRect();
+                        const float dpi = std::max(0.25f, tree.RootDpiScale());
+                        const float sx = std::max(0.25f, std::hypot(world2D.m00, world2D.m01) * dpi);
+                        const float sy = std::max(0.25f, std::hypot(world2D.m10, world2D.m11) * dpi);
+                        const std::uint32_t innerW = std::clamp<std::uint32_t>(
+                            static_cast<std::uint32_t>(std::lround(rect.width * sx)), 1u, 2048u);
+                        const std::uint32_t innerH = std::clamp<std::uint32_t>(
+                            static_cast<std::uint32_t>(std::lround(rect.height * sy)), 1u, 2048u);
+                        RasterizedPathMaskEntry maskEntry{};
+                        if (store->GetOrRasterizePathMask(
+                                kUnitCircleHash, kUnitCirclePath, kUnitCircleBounds,
+                                innerW, innerH, 1u, maskEntry) &&
+                            maskEntry.textureId > 0u) {
+                            const float vw = std::clamp(fillImg.plasma.vw, 32.0f, 512.0f);
+                            const float vh = std::clamp(fillImg.plasma.vh, 16.0f, 512.0f);
+                            const ImageStretchPlacement place = ComputeImageStretchPlacement(
+                                imgCellRect, vw, vh, fillImg.stretch, StretchDirection::Both,
+                                0.0f, 0.0f, 1.0f, 1.0f);
+                            if (place.valid && place.destRect.width > 1e-6f && place.destRect.height > 1e-6f) {
+                                struct PlasmaUserParamsCB {
+                                    float sx, sy, timeSec, seed;
+                                    float baseR, baseG, baseB, baseA;
+                                    float vw, vh, tileWrap, hasMask;
+                                    float uvOffX, uvOffY, uvScaleX, uvScaleY;
+                                };
+                                const std::uint32_t rgba = (fillImg.plasma.colorRgba == 0u) ? 0xFFFFBC01u : fillImg.plasma.colorRgba;
+                                constexpr float kInv255 = 1.0f / 255.0f;
+                                PlasmaUserParamsCB cb{};
+                                cb.sx = std::max(4.0f, fillImg.plasma.sx);
+                                cb.sy = std::max(4.0f, fillImg.plasma.sy);
+                                cb.timeSec = fillImg.plasma.timeSec;
+                                cb.seed = fillImg.plasma.seed;
+                                cb.baseR = static_cast<float>(rgba & 0xFFu) * kInv255;
+                                cb.baseG = static_cast<float>((rgba >> 8u) & 0xFFu) * kInv255;
+                                cb.baseB = static_cast<float>((rgba >> 16u) & 0xFFu) * kInv255;
+                                cb.baseA = static_cast<float>((rgba >> 24u) & 0xFFu) * kInv255;
+                                cb.vw = vw;
+                                cb.vh = vh;
+                                cb.tileWrap = fillImg.tileWrap ? 1.0f : 0.0f;
+                                cb.hasMask = 1.0f;
+                                cb.uvOffX = (rect.x - place.destRect.x) / place.destRect.width;
+                                cb.uvOffY = (rect.y - place.destRect.y) / place.destRect.height;
+                                cb.uvScaleX = rect.width / place.destRect.width;
+                                cb.uvScaleY = rect.height / place.destRect.height;
+                                const Color tintCol = (fillImg.tintRgba != 0u)
+                                    ? UnpackRgba32(fillImg.tintRgba, effFillOp)
+                                    : Color{1.0f, 1.0f, 1.0f, effFillOp};
+                                const auto beginNid = static_cast<std::uint32_t>(tree.nodes_.size());
+                                (void)tree.AllocateCustomBrushNode(
+                                    rect.x, rect.y, rect.width, rect.height,
+                                    maskEntry.u0, maskEntry.v0, maskEntry.u1, maskEntry.v1,
+                                    tintCol, 1.0f, &node,
+                                    kBuiltinPlasmaShaderKey, &cb, static_cast<std::uint8_t>(sizeof(cb)),
+                                    maskEntry.textureId, 0u);
+                                const auto endNid = static_cast<std::uint32_t>(tree.nodes_.size());
+                                ApplyNodeTransform(tree, beginNid, endNid, world2D, world3D, has3D, blend);
+                                count += (endNid - beginNid);
+                            }
+                        } else {
+                            count += EmitImageVisual(tree, node, rect, effFillOp, world2D, world3D, has3D, blend, optWorld, optDrawBuffer);
+                        }
+                    } else {
                     ImageAtlasEntry fillEntry{};
                     if (resolveFillEntry(fillEntry)) {
                         const Rect imgCellRect = computeFillCellRect();
@@ -1922,6 +2340,7 @@ std::size_t VisualRenderAdapter::EmitVectorVisual(
                         }
                     } else {
                         count += EmitImageVisual(tree, node, rect, effFillOp, world2D, world3D, has3D, blend, optWorld, optDrawBuffer);
+                    }
                     }
                 } else if (hasFill) {
                     const auto beginNid = static_cast<std::uint32_t>(tree.nodes_.size());
@@ -2890,7 +3309,7 @@ std::size_t VisualRenderAdapter::EmitNodeRecursive(
             span.effectMode = hasPostProcessEffect ? effStyle.kind : UIEffectKind::OpacityMask;
             span.worldScale = worldScale;
             if (useTranslucentDropShadowSpan) {
-                span.radiusPx = std::max(0.0f, effStyle.radius);
+                span.radiusPx = std::max(0.0f, effStyle.radius) * 0.58f;
                 span.angleDeg = effStyle.dirDeg;
                 span.amountX = has3D ? (effStyle.depth / std::max(0.25f, worldScale)) : effStyle.depth;
                 span.effectColor = UnpackRgba32(effStyle.colorRgba, std::clamp(effStyle.opacity, 0.0f, 1.0f));
@@ -2923,11 +3342,15 @@ std::size_t VisualRenderAdapter::EmitNodeRecursive(
                 span.opacityMaskInvWorld2D = invW;
             }
             const Rect worldBounds = TransformRectViewportBounds(rect, world2D, world3D, has3D);
-            span.clipRect = outTree.activeClipEnabled_
-                ? IntersectRects(outTree.activeClipRect_, worldBounds)
-                : worldBounds;
-            span.clipActive = (hasPostProcessEffect && effStyle.kind == UIEffectKind::BackdropBlur) ||
-                              outTree.activeClipEnabled_;
+            if (hasPostProcessEffect && effStyle.kind == UIEffectKind::BackdropBlur) {
+                span.clipRect = outTree.activeClipEnabled_
+                    ? IntersectRects(outTree.activeClipRect_, worldBounds)
+                    : worldBounds;
+                span.clipActive = true;
+            } else {
+                span.clipRect = outTree.activeClipRect_;
+                span.clipActive = outTree.activeClipEnabled_;
+            }
             span.blendMode = (span.effectMode == UIEffectKind::BackdropBlur)
                 ? BlendingMode::Normal
                 : blend;
@@ -2989,19 +3412,61 @@ std::size_t VisualRenderAdapter::EmitNodeRecursive(
         // Push node scissor clip (ClipToBounds or ScrollViewport)
         const bool prevClipEnabled = outTree.activeClipEnabled_;
         const Rect prevClipRect = outTree.activeClipRect_;
+        const bool prevLocal3DClipEnabled = outTree.activeLocal3DClipEnabled_;
+        const Rect prevLocal3DClipRect = outTree.activeLocal3DClipRect_;
+        const Matrix2D prevLocal3DClipRefWorld2D = outTree.activeLocal3DClipRefWorld2D_;
         const bool clipsSelf = node->layout.clipToBounds || node->layout.needsLayoutClip ||
                                (node->layout.layoutMode == LayoutMode::ScrollViewport);
         bool skipClipped = false;
         if (clipsSelf) {
-            const Rect nodeWorldBounds = TransformRectViewportBounds(rect, world2D, world3D, has3D);
-            const Rect newClip = prevClipEnabled
-                ? IntersectRects(prevClipRect, nodeWorldBounds)
-                : nodeWorldBounds;
-            if (newClip.width <= 0.0f || newClip.height <= 0.0f) {
-                skipClipped = true;
-            } else if (!CanSkipLeafTextClip(*node, rect, world2D, has3D, outTree)) {
-                outTree.activeClipEnabled_ = true;
-                outTree.activeClipRect_ = newClip;
+            if (has3D) {
+                Rect localClip = rect;
+                if (prevLocal3DClipEnabled) {
+                    const float det = world2D.m00 * world2D.m11 - world2D.m01 * world2D.m10;
+                    if (std::fabs(det) > 1e-6f) {
+                        const float invDet = 1.0f / det;
+                        const float i00 =  world2D.m11 * invDet;
+                        const float i01 = -world2D.m01 * invDet;
+                        const float i10 = -world2D.m10 * invDet;
+                        const float i11 =  world2D.m00 * invDet;
+                        const float itx = -(i00 * world2D.tx + i01 * world2D.ty);
+                        const float ity = -(i10 * world2D.tx + i11 * world2D.ty);
+                        const Matrix2D& pRef = prevLocal3DClipRefWorld2D;
+                        const float r00 = i00 * pRef.m00 + i01 * pRef.m10;
+                        const float r01 = i00 * pRef.m01 + i01 * pRef.m11;
+                        const float r10 = i10 * pRef.m00 + i11 * pRef.m10;
+                        const float r11 = i10 * pRef.m01 + i11 * pRef.m11;
+                        const float rtx = i00 * pRef.tx + i01 * pRef.ty + itx;
+                        const float rty = i10 * pRef.tx + i11 * pRef.ty + ity;
+                        if (std::fabs(r01) < 1e-4f && std::fabs(r10) < 1e-4f &&
+                            r00 > 1e-5f && r11 > 1e-5f) {
+                            const Rect mappedParent{
+                                r00 * prevLocal3DClipRect.x + rtx,
+                                r11 * prevLocal3DClipRect.y + rty,
+                                r00 * prevLocal3DClipRect.width,
+                                r11 * prevLocal3DClipRect.height};
+                            localClip = IntersectRects(localClip, mappedParent);
+                        }
+                    }
+                }
+                if (localClip.width <= 0.0f || localClip.height <= 0.0f) {
+                    skipClipped = true;
+                } else {
+                    outTree.activeLocal3DClipEnabled_ = true;
+                    outTree.activeLocal3DClipRect_ = localClip;
+                    outTree.activeLocal3DClipRefWorld2D_ = world2D;
+                }
+            } else {
+                const Rect nodeWorldBounds = TransformRectViewportBounds(rect, world2D, world3D, false);
+                const Rect newClip = prevClipEnabled
+                    ? IntersectRects(prevClipRect, nodeWorldBounds)
+                    : nodeWorldBounds;
+                if (newClip.width <= 0.0f || newClip.height <= 0.0f) {
+                    skipClipped = true;
+                } else if (!CanSkipLeafTextClip(*node, rect, world2D, false, outTree)) {
+                    outTree.activeClipEnabled_ = true;
+                    outTree.activeClipRect_ = newClip;
+                }
             }
         }
 
@@ -3143,14 +3608,15 @@ std::size_t VisualRenderAdapter::EmitNodeRecursive(
                     const float blurR = std::max(0.0f, childInheritedShadow->radius);
                     std::size_t shadowSpanIndex = std::numeric_limits<std::size_t>::max();
                     const auto bN = static_cast<std::uint32_t>(outTree.nodes_.size());
-                    if (blurR > 0.5f) {
+                    const bool useBlurSpan = (blurR > 0.5f);
+                    if (useBlurSpan) {
                         BlurLayerSpan shadowSpan{};
                         shadowSpan.firstNodeId = bN;
                         shadowSpan.endNodeId = bN;
                         shadowSpan.effectMode = UIEffectKind::Blur;
-                        shadowSpan.radiusPx = blurR;
+                        shadowSpan.radiusPx = blurR * 0.58f;
                         shadowSpan.worldScale = worldScale;
-                        shadowSpan.effectOpacity = 1.0f;
+                        shadowSpan.effectOpacity = std::clamp(childInheritedShadow->opacity, 0.0f, 1.0f);
                         shadowSpan.blendMode = blend;
                         shadowSpan.clipRect = outTree.activeClipRect_;
                         shadowSpan.clipActive = outTree.activeClipEnabled_;
@@ -3159,13 +3625,19 @@ std::size_t VisualRenderAdapter::EmitNodeRecursive(
                         outTree.activeBlurSpanDepth_ += 1u;
                         outTree.coalesceBarrierPage_ = outTree.pages_.size();
                     }
+                    VisualEffectStyle silhouetteShadow = *childInheritedShadow;
+                    if (useBlurSpan) {
+                        // Draw overlapping subtree silhouettes at full opacity once in the blur RT,
+                        // then modulate by dropShadow.opacity on the final blur composite to avoid double-stacking.
+                        silhouetteShadow.opacity = 1.0f;
+                    }
                     for (const ZChild& item : sorted) {
                         count += EmitDropShadowSubtreeRecursive(
                             world,
                             item.id,
                             effOpacity,
                             outTree,
-                            *childInheritedShadow,
+                            silhouetteShadow,
                             dx,
                             dy,
                             blurR);
@@ -3201,6 +3673,9 @@ std::size_t VisualRenderAdapter::EmitNodeRecursive(
 
         outTree.activeClipEnabled_ = prevClipEnabled;
         outTree.activeClipRect_ = prevClipRect;
+        outTree.activeLocal3DClipEnabled_ = prevLocal3DClipEnabled;
+        outTree.activeLocal3DClipRect_ = prevLocal3DClipRect;
+        outTree.activeLocal3DClipRefWorld2D_ = prevLocal3DClipRefWorld2D;
 
         if (blurSpanIndex < outTree.blurLayerSpans_.size()) {
             const auto spanEndNid = static_cast<std::uint32_t>(outTree.nodes_.size());
@@ -3283,6 +3758,8 @@ std::size_t VisualRenderAdapter::EmitDropShadowLeafSilhouette(
             shadowSpan.clipActive = outTree.activeClipEnabled_;
             shadowSpanIndex = outTree.blurLayerSpans_.size();
             outTree.blurLayerSpans_.push_back(shadowSpan);
+            outTree.activeBlurSpanDepth_ += 1u;
+            outTree.coalesceBarrierPage_ = outTree.pages_.size();
         }
         std::size_t emitted = 0u;
         if (node.kind == VisualKind::Vector) {
@@ -3341,6 +3818,10 @@ std::size_t VisualRenderAdapter::EmitDropShadowLeafSilhouette(
                 outTree.blurLayerSpans_.erase(
                     outTree.blurLayerSpans_.begin() + static_cast<std::ptrdiff_t>(shadowSpanIndex));
             }
+            if (outTree.activeBlurSpanDepth_ > 0u) {
+                outTree.activeBlurSpanDepth_ -= 1u;
+            }
+            outTree.coalesceBarrierPage_ = outTree.pages_.size();
         }
         return emitted;
     }
@@ -3378,6 +3859,8 @@ std::size_t VisualRenderAdapter::EmitDropShadowLeafSilhouette(
         shadowSpan.clipActive = outTree.activeClipEnabled_;
         boxShadowSpanIdx = outTree.blurLayerSpans_.size();
         outTree.blurLayerSpans_.push_back(shadowSpan);
+        outTree.activeBlurSpanDepth_ += 1u;
+        outTree.coalesceBarrierPage_ = outTree.pages_.size();
 
         (void)outTree.AllocateRoundedRectNode(
             rect.x + (has3D ? dx : 0.0f),
@@ -3388,7 +3871,8 @@ std::size_t VisualRenderAdapter::EmitDropShadowLeafSilhouette(
             node.box.cornerRadius,
             &node);
     } else {
-        const float boxBlur = wrapWithBlurSpan ? blurR : 0.0f;
+        const bool useSoftSdf = wrapWithBlurSpan && blurR > 0.5f;
+        const float boxBlur = useSoftSdf ? std::clamp(blurR, 1.5f, 1023.0f) : 0.0f;
         const Rect shadowRect{
             rect.x - boxBlur,
             rect.y - boxBlur,
@@ -3402,9 +3886,22 @@ std::size_t VisualRenderAdapter::EmitDropShadowLeafSilhouette(
             shadowCol,
             node.box.cornerRadius,
             &node);
-        if (wrapWithBlurSpan && shadowNid < outTree.nodes_.size()) {
-            outTree.nodes_[shadowNid].softFeatherPx = std::max(0.5f, blurR);
-            outTree.nodes_[shadowNid].sdfPadPx = blurR;
+        if (useSoftSdf && shadowNid < outTree.nodes_.size()) {
+            RenderNodeDescriptor& sDesc = outTree.nodes_[shadowNid];
+            const float uniformR = std::max({
+                node.box.cornerRadius.topLeft,
+                node.box.cornerRadius.topRight,
+                node.box.cornerRadius.bottomRight,
+                node.box.cornerRadius.bottomLeft});
+            const std::uint16_t hi11 = static_cast<std::uint16_t>(
+                std::clamp<long>(std::lround(boxBlur * 2.0f), 3L, 2047L));
+            sDesc.primType = AeroPrimType::SdfRoundedRect;
+            sDesc.softFeatherPx = boxBlur;
+            sDesc.sdfPadPx = boxBlur;
+            sDesc.cornerRadius = uniformR;
+            sDesc.encodedSdfParams = PackSdfRoundedRectParams(uniformR, 0.0f);
+            sDesc.encodedPrimExtra = static_cast<std::uint16_t>(hi11 << 5u);
+            outTree.WriteQuadVertices(sDesc);
         }
     }
     const auto eN = static_cast<std::uint32_t>(outTree.nodes_.size());
@@ -3415,6 +3912,10 @@ std::size_t VisualRenderAdapter::EmitDropShadowLeafSilhouette(
             outTree.blurLayerSpans_.erase(
                 outTree.blurLayerSpans_.begin() + static_cast<std::ptrdiff_t>(boxShadowSpanIdx));
         }
+        if (outTree.activeBlurSpanDepth_ > 0u) {
+            outTree.activeBlurSpanDepth_ -= 1u;
+        }
+        outTree.coalesceBarrierPage_ = outTree.pages_.size();
     }
     return (eN - bN);
 }

@@ -1,5 +1,7 @@
 #include "aero/render/ImageAtlas.hpp"
 #include "aero/asset/AssetUriResolver.hpp"
+#include "aero/foundation/IStreamProvider.hpp"
+#include "aero/render/ITextureProvider.hpp"
 #include "aero/render/RiveRenderer.hpp"
 #include "aero/render/UIResourceStore.hpp"
 
@@ -229,6 +231,38 @@ void ImageAtlas::AddSearchDirectory(std::string_view dirPath) {
 void ImageAtlas::ClearSearchDirectories() noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     searchDirectories_.clear();
+}
+
+void ImageAtlas::SetStreamProvider(IStreamProvider* provider) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    streamProvider_ = provider;
+}
+
+IStreamProvider* ImageAtlas::StreamProvider() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return streamProvider_;
+}
+
+void ImageAtlas::SetTextureProvider(ITextureProvider* provider) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    textureProvider_ = provider;
+}
+
+ITextureProvider* ImageAtlas::TextureProvider() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return textureProvider_;
+}
+
+void ImageAtlas::SetDeviceCaps(const DeviceCaps& caps) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    deviceCaps_ = caps;
+    hasDeviceCaps_ = true;
+}
+
+void ImageAtlas::ClearDeviceCaps() noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    deviceCaps_ = DeviceCaps{};
+    hasDeviceCaps_ = false;
 }
 
 bool ImageAtlas::RegisterEncodedMemoryAsset(
@@ -662,7 +696,8 @@ std::uint32_t ImageAtlas::RegisterOrUpdateRgbaTextureSlot(
     slot.isAtlas = false;
     slot.isExternalGpuHandle = false;
     slot.isAlpha8 = false;
-    slot.externalGpuHandle = 0u;
+    slot.externalNativeHandle = NativeTextureHandle{};
+    slot.format = TextureFormat::RGBA8_UNORM;
     slot.hasDirtyRect = false;
     slot.dirtyBaseRevision = slot.dirtyRevision;
     slot.rgbaPixels.clear();
@@ -705,7 +740,8 @@ std::uint32_t ImageAtlas::RegisterOrUpdateAlpha8TextureSlot(
     slot.isAtlas = false;
     slot.isExternalGpuHandle = false;
     slot.isAlpha8 = true;
-    slot.externalGpuHandle = 0u;
+    slot.externalNativeHandle = NativeTextureHandle{};
+    slot.format = TextureFormat::R8_UNORM;
     slot.hasDirtyRect = false;
     slot.dirtyBaseRevision = slot.dirtyRevision;
     slot.rgbaPixels.clear();
@@ -731,15 +767,12 @@ void ImageAtlas::ReleaseRgbaTextureSlot(std::uint32_t textureId) noexcept {
     }
 }
 
-const ImageAtlasEntry* ImageAtlas::RegisterExternalGpuTexture(
+const ImageAtlasEntry* ImageAtlas::RegisterExternalTexture(
     std::string_view uriKey,
-    std::uint32_t externalGpuHandle,
-    std::uint32_t width,
-    std::uint32_t height,
-    bool flipY,
+    const NativeTextureHandle& externalHandle,
     std::vector<std::uint8_t> fallbackRgbaPixels) {
     const std::string normKey = NormalizeImageUriPath(uriKey);
-    if (normKey.empty() || width == 0u || height == 0u) {
+    if (normKey.empty() || externalHandle.width == 0u || externalHandle.height == 0u) {
         return nullptr;
     }
     std::lock_guard<std::mutex> lock(mutex_);
@@ -756,16 +789,19 @@ const ImageAtlasEntry* ImageAtlas::RegisterExternalGpuTexture(
     const std::uint64_t pendingRev = revision_.load(std::memory_order_relaxed) + 1u;
     TextureSlotBuffer& slot = textureSlots_[texId];
     slot.textureId = texId;
-    slot.width = width;
-    slot.height = height;
+    slot.width = externalHandle.width;
+    slot.height = externalHandle.height;
     slot.dirtyRevision = static_cast<std::uint32_t>(pendingRev != 0u ? pendingRev : 1u);
     slot.dirtyBaseRevision = slot.dirtyRevision;
     slot.isAtlas = false;
+    slot.isAlpha8 = false;
     slot.hasDirtyRect = false;
-    slot.isExternalGpuHandle = (externalGpuHandle != 0u);
-    slot.externalGpuHandle = externalGpuHandle;
+    slot.isExternalGpuHandle = externalHandle.IsValid();
+    slot.externalNativeHandle = externalHandle;
+    slot.format = externalHandle.format;
     slot.rgbaPixels.clear();
-    const std::size_t expectedBytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u;
+    const std::size_t expectedBytes =
+        static_cast<std::size_t>(externalHandle.width) * static_cast<std::size_t>(externalHandle.height) * 4u;
     if (fallbackRgbaPixels.size() == expectedBytes) {
         slot.pixelSnapshot = std::make_shared<const std::vector<std::uint8_t>>(std::move(fallbackRgbaPixels));
     } else {
@@ -775,20 +811,56 @@ const ImageAtlasEntry* ImageAtlas::RegisterExternalGpuTexture(
     ImageAtlasEntry& entry = entries_[normKey];
     entry.uriKey = normKey;
     entry.textureId = texId;
-    entry.width = width;
-    entry.height = height;
+    entry.width = externalHandle.width;
+    entry.height = externalHandle.height;
     entry.atlasX = 0u;
     entry.atlasY = 0u;
-    entry.atlasWidth = width;
-    entry.atlasHeight = height;
+    entry.atlasWidth = externalHandle.width;
+    entry.atlasHeight = externalHandle.height;
     entry.u0 = 0.0f;
-    entry.v0 = flipY ? 1.0f : 0.0f;
+    entry.v0 = externalHandle.flipY ? 1.0f : 0.0f;
     entry.u1 = 1.0f;
-    entry.v1 = flipY ? 0.0f : 1.0f;
+    entry.v1 = externalHandle.flipY ? 0.0f : 1.0f;
     entry.isStandalone = true;
 
     revision_.fetch_add(1u, std::memory_order_release);
     return &entry;
+}
+
+bool ImageAtlas::TryGetExternalTextureHandle(
+    std::uint32_t textureId,
+    NativeTextureHandle& outHandle) const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = textureSlots_.find(textureId);
+    if (it == textureSlots_.end() ||
+        !it->second.isExternalGpuHandle ||
+        !it->second.externalNativeHandle.IsValid()) {
+        outHandle = NativeTextureHandle{};
+        return false;
+    }
+    outHandle = it->second.externalNativeHandle;
+    return true;
+}
+
+const ImageAtlasEntry* ImageAtlas::RegisterExternalGpuTexture(
+    std::string_view uriKey,
+    std::uint32_t externalGpuHandle,
+    std::uint32_t width,
+    std::uint32_t height,
+    bool flipY,
+    std::vector<std::uint8_t> fallbackRgbaPixels) {
+    NativeTextureHandle nativeHandle{};
+    nativeHandle.backend = BackendKind::OpenGL;
+    nativeHandle.primary = static_cast<std::uintptr_t>(externalGpuHandle);
+    nativeHandle.descriptor = 0u;
+    nativeHandle.format = TextureFormat::RGBA8_UNORM;
+    nativeHandle.width = width;
+    nativeHandle.height = height;
+    nativeHandle.mipLevels = 1u;
+    nativeHandle.isSrgb = false;
+    nativeHandle.isPremultiplied = true;
+    nativeHandle.flipY = flipY;
+    return RegisterExternalTexture(uriKey, nativeHandle, std::move(fallbackRgbaPixels));
 }
 
 bool ImageAtlas::UnregisterExternalGpuTexture(std::string_view uriKey) noexcept {
@@ -819,17 +891,16 @@ bool ImageAtlas::TryGetExternalGpuTextureHandle(
     std::uint32_t& outExternalGpuHandle,
     std::uint32_t& outWidth,
     std::uint32_t& outHeight) const noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = textureSlots_.find(textureId);
-    if (it == textureSlots_.end() || !it->second.isExternalGpuHandle || it->second.externalGpuHandle == 0u) {
+    NativeTextureHandle handle{};
+    if (!TryGetExternalTextureHandle(textureId, handle) || handle.primary == 0u) {
         outExternalGpuHandle = 0u;
         outWidth = 0u;
         outHeight = 0u;
         return false;
     }
-    outExternalGpuHandle = it->second.externalGpuHandle;
-    outWidth = it->second.width;
-    outHeight = it->second.height;
+    outExternalGpuHandle = static_cast<std::uint32_t>(handle.primary);
+    outWidth = handle.width;
+    outHeight = handle.height;
     return true;
 }
 
@@ -1155,20 +1226,20 @@ bool SynthesizePlasmaShaderImageFromParams(const PlasmaRenderParams& params, Dec
     const float seedOx = static_cast<float>((seedU * 17u) % 997u) * 0.37f;
     const float seedOy = static_cast<float>((seedU * 31u) % 997u) * 0.43f;
 
-    const float invSx = 1.30f / std::max(4.0f, params.sx);
-    const float invSy = 1.30f / std::max(4.0f, params.sy);
+    const float invSx = 0.88f / std::max(4.0f, params.sx);
+    const float invSy = 0.88f / std::max(4.0f, params.sy);
     const float tz = params.timeSec * 0.55f;
     const float driftX = params.timeSec * 0.35f;
     const float driftY = -params.timeSec * 0.18f;
 
     auto shadePlasmaField = [&](float field, std::uint8_t* dst) noexcept {
-        const float raw = std::clamp((field + 0.08f) / 0.56f, 0.0f, 1.0f);
-        const float glow = raw * raw * (3.0f - 2.0f * raw);
-        const float invGlow = 1.0f - glow;
-        const float alpha = std::clamp(1.0f - invGlow * invGlow, 0.0f, 1.0f);
-        const float boost = 1.0f + 0.80f * glow;
-        const float coreT = std::clamp((glow - 0.46f) / 0.54f, 0.0f, 1.0f);
-        const float hotCore = coreT * coreT * (3.0f - 2.0f * coreT) * 0.92f;
+        const float band = std::fabs(std::sin(field * 3.5f + 0.40f));
+        const float haloRaw = std::clamp(1.0f - band / 0.68f, 0.0f, 1.0f);
+        const float halo = haloRaw * haloRaw * (3.0f - 2.0f * haloRaw);
+        const float alpha = std::clamp(halo * 1.15f, 0.0f, 1.0f);
+        const float boost = 1.0f + 0.35f * halo;
+        const float coreT = std::clamp(1.0f - band / 0.28f, 0.0f, 1.0f);
+        const float hotCore = coreT * coreT * (3.0f - 2.0f * coreT) * 0.42f;
         const float cR = std::clamp(baseR * boost, 0.0f, 1.0f);
         const float cG = std::clamp(baseG * boost, 0.0f, 1.0f);
         const float cB = std::clamp(baseB * boost, 0.0f, 1.0f);
@@ -1184,10 +1255,10 @@ bool SynthesizePlasmaShaderImageFromParams(const PlasmaRenderParams& params, Dec
     auto evalFieldAt = [&](float pxF, float pyF) noexcept -> float {
         const float x = (pxF + 0.5f) * invSx + seedOx + driftX;
         const float y = (pyF + 0.5f) * invSy + seedOy + driftY;
-        const float wx = Perlin3D(x * 0.75f, y * 0.75f, tz * 0.85f, seedW1);
-        const float wy = Perlin3D(x * 0.75f + 13.7f, y * 0.75f + 7.3f, tz * 0.85f + 5.1f, seedW2);
-        const float n0 = Perlin3D(x + wx * 0.90f, y + wy * 0.90f, tz, seedN0);
-        const float n1 = 0.20f * Perlin3D(x * 1.75f - wx * 0.45f, y * 1.75f + wy * 0.45f, tz * 1.30f + 9.4f, seedN1);
+        const float wx = Perlin3D(x * 0.65f, y * 0.65f, tz * 0.80f, seedW1);
+        const float wy = Perlin3D(x * 0.65f + 13.7f, y * 0.65f + 7.3f, tz * 0.80f + 5.1f, seedW2);
+        const float n0 = Perlin3D(x + wx * 0.60f, y + wy * 0.60f, tz, seedN0);
+        const float n1 = 0.10f * Perlin3D(x * 1.40f - wx * 0.20f, y * 1.40f + wy * 0.20f, tz * 1.20f + 9.4f, seedN1);
         return n0 + n1;
     };
 
@@ -1362,7 +1433,7 @@ const ImageAtlasEntry* ImageAtlas::LoadOrGetRive(
     const RiveRenderRequest& request,
     std::uint64_t inputsRevision,
     std::string_view localBaseDir) {
-    constexpr std::size_t kMaxRiveSlotCache = 16u;
+    constexpr std::size_t kMaxRiveSlotCache = 32u;
     if (request.assetPath.empty()) {
         return nullptr;
     }
@@ -1394,6 +1465,7 @@ const ImageAtlasEntry* ImageAtlas::LoadOrGetRive(
                 it->second.lastRiveTs == request.tStateSec &&
                 it->second.lastRiveW == request.reqW &&
                 it->second.lastRiveH == request.reqH &&
+                it->second.lastRiveStretch == request.stretch &&
                 it->second.lastRiveInputsRev == inputsRevision) {
                 return &it->second.entry;
             }
@@ -1429,6 +1501,7 @@ const ImageAtlasEntry* ImageAtlas::LoadOrGetRive(
             it->second.lastRiveTs = request.tStateSec;
             it->second.lastRiveW = request.reqW;
             it->second.lastRiveH = request.reqH;
+            it->second.lastRiveStretch = request.stretch;
             it->second.lastRiveInputsRev = inputsRevision;
             return &it->second.entry;
         }
@@ -1472,6 +1545,7 @@ const ImageAtlasEntry* ImageAtlas::LoadOrGetRive(
     cached.lastRiveTs = request.tStateSec;
     cached.lastRiveW = request.reqW;
     cached.lastRiveH = request.reqH;
+    cached.lastRiveStretch = request.stretch;
     cached.lastRiveInputsRev = inputsRevision;
     cached.entry.uriKey = riveKey;
     cached.entry.textureId = finalTexId;
@@ -1644,7 +1718,7 @@ const ImageAtlasEntry* ImageAtlas::LoadOrGet(
         return &cached.entry;
     }
     if (IsRiveAssetUri(uri)) {
-        constexpr std::size_t kMaxRiveSlotCache = 16u;
+        constexpr std::size_t kMaxRiveSlotCache = 32u;
         std::string_view pathPart;
         std::string instKey;
         SplitRiveSlotKeyParts(uri, pathPart, instKey);
@@ -1750,12 +1824,20 @@ const ImageAtlasEntry* ImageAtlas::LoadOrGet(
 
     std::vector<std::uint8_t> memCopy;
     std::string resolvedDiskPath;
+    ITextureProvider* texProvider = nullptr;
+    IStreamProvider* streamProvider = nullptr;
+    DeviceCaps capsSnapshot{};
+    bool hasCapsSnapshot = false;
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (const auto it = entries_.find(clean); it != entries_.end()) {
             return &it->second;
         }
+        texProvider = textureProvider_;
+        streamProvider = streamProvider_;
+        capsSnapshot = deviceCaps_;
+        hasCapsSnapshot = hasDeviceCaps_;
         if (const auto memIt = memoryEncodedAssets_.find(clean); memIt != memoryEncodedAssets_.end()) {
             memCopy = memIt->second;
         } else {
@@ -1765,6 +1847,36 @@ const ImageAtlasEntry* ImageAtlas::LoadOrGet(
                     return &diskIt->second;
                 }
             }
+        }
+    }
+
+    if (texProvider != nullptr) {
+        TextureLoadResult loadRes{};
+        if (texProvider->AcquireTexture(clean, loadRes, hasCapsSnapshot ? &capsSnapshot : nullptr)) {
+            if (loadRes.HasNativeHandle()) {
+                const bool formatSupported =
+                    !hasCapsSnapshot || capsSnapshot.SupportsTextureFormat(loadRes.nativeHandle.format);
+                if (formatSupported) {
+                    return RegisterExternalTexture(clean, loadRes.nativeHandle);
+                }
+            }
+            if (loadRes.HasCpuPixels()) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                return InsertDecodedLocked(clean, std::move(loadRes.cpuRgba8), false);
+            }
+        }
+    }
+
+    if (memCopy.empty() && resolvedDiskPath.empty() && streamProvider != nullptr) {
+        std::vector<std::uint8_t> streamBytes;
+        const std::string localJoined = !localBaseDir.empty()
+            ? NormalizeImageUriPath(clean, localBaseDir)
+            : std::string{};
+        const bool loadedFromStream =
+            streamProvider->ReadAll(clean, streamBytes) ||
+            (!localJoined.empty() && streamProvider->ReadAll(localJoined, streamBytes));
+        if (loadedFromStream && !streamBytes.empty()) {
+            memCopy = std::move(streamBytes);
         }
     }
 

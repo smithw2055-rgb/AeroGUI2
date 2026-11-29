@@ -65,6 +65,16 @@ enum VisualCallbackFlags : std::uint32_t {
     VisualCallback_CustomMeasure = 1u << 10u,
     VisualCallback_CustomArrange = 1u << 11u,
     VisualCallback_Draw = 1u << 12u,
+    VisualCallback_GamepadButton = 1u << 13u,
+};
+
+enum class FocusDirection : std::uint8_t {
+    Next = 0,
+    Previous = 1,
+    Left = 2,
+    Right = 3,
+    Up = 4,
+    Down = 5,
 };
 
 enum VisualDirtyFlags : std::uint8_t {
@@ -120,8 +130,10 @@ struct VisualBoxStyle {
     std::uint32_t borderRgba = 0u;
     std::int32_t bgGradId = -1;
     std::int32_t baseBgGradId = -1;
+    std::uint32_t baseBgGradRev = 0u;
     std::int32_t borderGradId = -1;
     std::int32_t baseBorderGradId = -1;
+    std::uint32_t baseBorderGradRev = 0u;
     float bgOpacity = 1.0f;
     bool ownsMutableBgGrad = false;
     bool ownsMutableBorderGrad = false;
@@ -301,9 +313,11 @@ struct VisualVectorData {
     std::uint32_t fillRgba = 0u;
     std::int32_t fillGradId = -1;
     std::int32_t baseFillGradId = -1;
+    std::uint32_t baseFillGradRev = 0u;
     std::uint32_t strokeRgba = 0u;
     std::int32_t strokeGradId = -1;
     std::int32_t baseStrokeGradId = -1;
+    std::uint32_t baseStrokeGradRev = 0u;
     float fillOpacity = 1.0f;
     float strokeOpacity = 1.0f;
     bool ownsMutableFillGrad = false;
@@ -340,7 +354,9 @@ struct VisualLayoutData {
         , suppressNativePadding(false)
         , suppressNativeBoxVisual(false)
         , includeBorderInPadding(false)
-        , hitTestBorderOnly(false) {}
+        , hitTestBorderOnly(false)
+        , hasExplicitCursor(false)
+        , isTextInput(false) {}
 
     float width = std::numeric_limits<float>::quiet_NaN();
     float height = std::numeric_limits<float>::quiet_NaN();
@@ -417,6 +433,8 @@ struct VisualLayoutData {
     bool suppressNativeBoxVisual : 1;
     bool includeBorderInPadding : 1;
     bool hitTestBorderOnly : 1;
+    bool hasExplicitCursor : 1;
+    bool isTextInput : 1;
 };
 
 struct VisualSpatial3DData {
@@ -444,6 +462,7 @@ struct VisualNodeExtras {
     std::unique_ptr<VisualImageData> image;
     std::unique_ptr<VisualVectorData> vector;
     std::unique_ptr<VisualGridDefsData> gridDefs;
+    std::array<VisualNodeId, 4> xyFocusTargets{}; // Left=0, Right=1, Up=2, Down=3
 };
 
 struct VisualNode {
@@ -471,6 +490,7 @@ struct VisualNode {
 
     VisualKind kind = VisualKind::Box;
     std::uint8_t dirtyFlags = VisualDirty_All;
+    CursorKind cursor = CursorKind::Arrow;
     bool alive : 1;
     bool hasScriptOwner : 1;
     bool drawDirty : 1;
@@ -671,6 +691,12 @@ public:
     bool SetClipToBounds(VisualNodeId id, bool clip) noexcept;
     bool SetInteractiveFlags(VisualNodeId id, bool enabled, bool hitTestVisible, bool focusable) noexcept;
     bool SetHitTestBorderOnly(VisualNodeId id, bool borderOnly) noexcept;
+    bool SetCursor(VisualNodeId id, CursorKind cursor) noexcept;
+    [[nodiscard]] CursorKind GetCursor(VisualNodeId id) const noexcept;
+    [[nodiscard]] CursorKind EffectiveCursor(VisualNodeId id) const noexcept;
+    bool SetTextInputNode(VisualNodeId id, bool isTextInput) noexcept;
+    bool SetXYFocusTarget(VisualNodeId id, FocusDirection dir, VisualNodeId target) noexcept;
+    [[nodiscard]] VisualNodeId GetXYFocusTarget(VisualNodeId id, FocusDirection dir) const noexcept;
     bool SetLayoutMode(VisualNodeId id, LayoutMode mode, float p0, float p1, std::int32_t i0, std::int32_t i1) noexcept;
     bool GridClearDefs(VisualNodeId id) noexcept;
     bool GridAddRowDef(VisualNodeId id, GridUnitType unit, float value);

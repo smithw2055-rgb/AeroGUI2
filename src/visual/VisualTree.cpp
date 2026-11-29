@@ -55,6 +55,22 @@ void ReleaseMutableGradIfOwned(
     ioGradId = replacementBaseId;
 }
 
+[[nodiscard]] std::uint32_t QueryGradContentRevision(
+    const VisualWorld& world,
+    std::int32_t gradId) noexcept {
+    if (gradId <= 0) {
+        return 0u;
+    }
+    const auto bid = static_cast<std::uint32_t>(gradId);
+    if (const UIResourceStore* store = world.ResourceStore()) {
+        const std::uint32_t rev = store->GradientBrushes().BrushContentRevision(bid);
+        if (rev != 0u) {
+            return rev;
+        }
+    }
+    return GradientBrushRegistry::Instance().BrushContentRevision(bid);
+}
+
 } // namespace
 
 VisualWorld::VisualWorld(
@@ -673,6 +689,85 @@ bool VisualWorld::SetHitTestBorderOnly(
     return true;
 }
 
+bool VisualWorld::SetCursor(VisualNodeId id, CursorKind cursor) noexcept {
+    VisualNode* node = GetNode(id);
+    if (!node) return false;
+    node->cursor = cursor;
+    node->layout.hasExplicitCursor = true;
+    return true;
+}
+
+CursorKind VisualWorld::GetCursor(VisualNodeId id) const noexcept {
+    const VisualNode* node = GetNode(id);
+    return node ? node->cursor : CursorKind::Arrow;
+}
+
+CursorKind VisualWorld::EffectiveCursor(VisualNodeId id) const noexcept {
+    VisualNodeId cur = id;
+    std::size_t hops = 0u;
+    const std::size_t maxHops = liveCount_ + 1u;
+    while (cur.IsValid() && hops < maxHops) {
+        const VisualNode* node = GetNode(cur);
+        if (!node) {
+            break;
+        }
+        if (node->layout.hasExplicitCursor) {
+            return node->cursor;
+        }
+        cur = node->parent;
+        ++hops;
+    }
+    return CursorKind::Arrow;
+}
+
+bool VisualWorld::SetTextInputNode(VisualNodeId id, bool isTextInput) noexcept {
+    VisualNode* node = GetNode(id);
+    if (!node) return false;
+    node->layout.isTextInput = isTextInput;
+    return true;
+}
+
+bool VisualWorld::SetXYFocusTarget(
+    VisualNodeId id,
+    FocusDirection dir,
+    VisualNodeId target) noexcept {
+    VisualNode* node = GetNode(id);
+    if (!node) return false;
+    std::size_t slot = 4u;
+    switch (dir) {
+        case FocusDirection::Left: slot = 0u; break;
+        case FocusDirection::Right: slot = 1u; break;
+        case FocusDirection::Up: slot = 2u; break;
+        case FocusDirection::Down: slot = 3u; break;
+        default: return false;
+    }
+    const VisualNodeId sanitized = (target.IsValid() && IsAlive(target)) ? target : VisualNodeId{};
+    if (!sanitized.IsValid() && !node->HasExtras()) {
+        return true;
+    }
+    node->EnsureExtras().xyFocusTargets[slot] = sanitized;
+    return true;
+}
+
+VisualNodeId VisualWorld::GetXYFocusTarget(
+    VisualNodeId id,
+    FocusDirection dir) const noexcept {
+    const VisualNode* node = GetNode(id);
+    if (!node || !node->HasExtras()) {
+        return VisualNodeId{};
+    }
+    std::size_t slot = 4u;
+    switch (dir) {
+        case FocusDirection::Left: slot = 0u; break;
+        case FocusDirection::Right: slot = 1u; break;
+        case FocusDirection::Up: slot = 2u; break;
+        case FocusDirection::Down: slot = 3u; break;
+        default: return VisualNodeId{};
+    }
+    const VisualNodeId target = node->extras->xyFocusTargets[slot];
+    return (target.IsValid() && IsAlive(target)) ? target : VisualNodeId{};
+}
+
 bool VisualWorld::SetLayoutMode(
     VisualNodeId id,
     LayoutMode mode,
@@ -1022,19 +1117,35 @@ bool VisualWorld::SetBoxGradients(VisualNodeId id, std::int32_t bgGradId, std::i
     VisualNode* node = GetNode(id);
     if (!node) return false;
     bool changed = false;
-    if (!node->box.ownsMutableBgGrad || node->box.baseBgGradId != bgGradId) {
+    const std::uint32_t bgRev = QueryGradContentRevision(*this, bgGradId);
+    if (!node->box.ownsMutableBgGrad ||
+        node->box.baseBgGradId != bgGradId ||
+        node->box.baseBgGradRev != bgRev) {
+        const bool wasOwned = node->box.ownsMutableBgGrad;
         ReleaseMutableGradIfOwned(*this, node->box.bgGradId, bgGradId, node->box.ownsMutableBgGrad);
-        if (node->box.bgGradId != bgGradId || node->box.baseBgGradId != bgGradId) {
+        if (wasOwned ||
+            node->box.bgGradId != bgGradId ||
+            node->box.baseBgGradId != bgGradId ||
+            node->box.baseBgGradRev != bgRev) {
             node->box.bgGradId = bgGradId;
             node->box.baseBgGradId = bgGradId;
+            node->box.baseBgGradRev = bgRev;
             changed = true;
         }
     }
-    if (!node->box.ownsMutableBorderGrad || node->box.baseBorderGradId != borderGradId) {
+    const std::uint32_t borderRev = QueryGradContentRevision(*this, borderGradId);
+    if (!node->box.ownsMutableBorderGrad ||
+        node->box.baseBorderGradId != borderGradId ||
+        node->box.baseBorderGradRev != borderRev) {
+        const bool wasOwned = node->box.ownsMutableBorderGrad;
         ReleaseMutableGradIfOwned(*this, node->box.borderGradId, borderGradId, node->box.ownsMutableBorderGrad);
-        if (node->box.borderGradId != borderGradId || node->box.baseBorderGradId != borderGradId) {
+        if (wasOwned ||
+            node->box.borderGradId != borderGradId ||
+            node->box.baseBorderGradId != borderGradId ||
+            node->box.baseBorderGradRev != borderRev) {
             node->box.borderGradId = borderGradId;
             node->box.baseBorderGradId = borderGradId;
+            node->box.baseBorderGradRev = borderRev;
             changed = true;
         }
     }
@@ -2057,16 +2168,27 @@ bool VisualWorld::SetVectorShape(
         vec.svgBoundsCached = false;
     }
     vec.fillRgba = fillRgba;
-    if (!vec.ownsMutableFillGrad || vec.baseFillGradId != fillGradId) {
+    bool gradRevChanged = false;
+    const std::uint32_t fillRev = QueryGradContentRevision(*this, fillGradId);
+    if (!vec.ownsMutableFillGrad || vec.baseFillGradId != fillGradId || vec.baseFillGradRev != fillRev) {
+        if (vec.ownsMutableFillGrad || vec.baseFillGradRev != fillRev) {
+            gradRevChanged = true;
+        }
         ReleaseMutableGradIfOwned(*this, vec.fillGradId, fillGradId, vec.ownsMutableFillGrad);
         vec.fillGradId = fillGradId;
         vec.baseFillGradId = fillGradId;
+        vec.baseFillGradRev = fillRev;
     }
     vec.strokeRgba = strokeRgba;
-    if (!vec.ownsMutableStrokeGrad || vec.baseStrokeGradId != strokeGradId) {
+    const std::uint32_t strokeRev = QueryGradContentRevision(*this, strokeGradId);
+    if (!vec.ownsMutableStrokeGrad || vec.baseStrokeGradId != strokeGradId || vec.baseStrokeGradRev != strokeRev) {
+        if (vec.ownsMutableStrokeGrad || vec.baseStrokeGradRev != strokeRev) {
+            gradRevChanged = true;
+        }
         ReleaseMutableGradIfOwned(*this, vec.strokeGradId, strokeGradId, vec.ownsMutableStrokeGrad);
         vec.strokeGradId = strokeGradId;
         vec.baseStrokeGradId = strokeGradId;
+        vec.baseStrokeGradRev = strokeRev;
     }
     vec.strokeWidth = strokeWidth;
     vec.stretch = stretch;
@@ -2075,6 +2197,7 @@ bool VisualWorld::SetVectorShape(
 
     const bool visualChanged =
         layoutRelevantChanged ||
+        gradRevChanged ||
         (prevFillRgba != vec.fillRgba) ||
         (prevFillGrad != vec.fillGradId) ||
         (prevStrokeRgba != vec.strokeRgba) ||

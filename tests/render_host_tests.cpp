@@ -911,6 +911,29 @@ bool TestWindowExactClientSizeNoDpiScaling() {
 }
 
 bool TestRiveRendererAndBackdropBlur() {
+    std::uint16_t packedPrim = 0u;
+    std::uint16_t packedFlags = 0u;
+    aero::PackSdfRoundedRectVertexParams(
+        aero::CornerRadius{0.75f, 0.75f, 0.0f, 0.0f},
+        aero::Thickness{0.0f, 2.0f, 0.0f, 0.0f},
+        true,
+        packedPrim,
+        packedFlags);
+    aero::CornerRadius decodedRadii{};
+    aero::Thickness decodedBt{};
+    bool decodedHollow = false;
+    aero::UnpackSdfRoundedRectVertexParams(
+        static_cast<std::uint16_t>(static_cast<std::uint16_t>(aero::AeroPrimType::SdfRoundedRect) | packedPrim),
+        packedFlags,
+        decodedRadii,
+        decodedBt,
+        decodedHollow);
+    AERO_CHECK(decodedHollow);
+    AERO_CHECK(std::fabs(decodedRadii.topLeft - 0.75f) < 0.01f);
+    AERO_CHECK(std::fabs(decodedRadii.bottomRight) < 0.01f);
+    AERO_CHECK(decodedBt.left == 0.0f && std::fabs(decodedBt.top - 2.0f) < 0.01f &&
+        decodedBt.right == 0.0f && decodedBt.bottom == 0.0f);
+
     AERO_CHECK(aero::IsRiveAssetUri("background.riv"));
     AERO_CHECK(aero::IsRiveAssetUri("rive://start.riv?Hover=0"));
     AERO_CHECK(!aero::IsRiveAssetUri("texture.png"));
@@ -923,6 +946,28 @@ bool TestRiveRendererAndBackdropBlur() {
     AERO_CHECK(riveImg.width >= 640u && riveImg.height >= 360u);
     const std::size_t midTop = (10u * riveImg.width + riveImg.width / 2u) * 4u;
     AERO_CHECK(riveImg.rgbaPixels[midTop + 3u] > 200u);
+
+    std::pair<std::string, float> settingsInput{"States", 3.0f};
+    aero::RiveRenderRequest hqReq{};
+    hqReq.assetPath = "background.riv";
+    hqReq.instanceId = 1u;
+    hqReq.tLoopSec = 1.0f;
+    hqReq.tStateSec = 1.0f;
+    hqReq.reqW = 1280.0f;
+    hqReq.reqH = 720.0f;
+    hqReq.stretch = aero::Stretch::UniformToFill;
+    hqReq.inputs = &settingsInput;
+    hqReq.inputCount = 1u;
+    std::uint64_t poseHash = 0u;
+    bool poseChanged = false;
+    aero::DecodedImage settingsImg{};
+    AERO_CHECK(aero::RenderRiveParamsToImageIfChanged(
+        hqReq, riveAtlas, riveSampleDir, nullptr, poseHash, poseChanged, settingsImg));
+    AERO_CHECK(settingsImg.width >= 1280u && settingsImg.height >= 720u);
+    const std::size_t wfIdx = (static_cast<std::size_t>(settingsImg.height * 60u / 100u) * settingsImg.width + settingsImg.width / 2u) * 4u;
+    const std::uint8_t wfR = settingsImg.rgbaPixels[wfIdx + 0u];
+    const std::uint8_t wfB = settingsImg.rgbaPixels[wfIdx + 2u];
+    AERO_CHECK(wfB > wfR);
 #endif
     return true;
 }
@@ -2208,6 +2253,98 @@ bool TestPhase1SimdBlendSpansAndParallelDirtyTiles() {
     return true;
 }
 
+bool TestRiveStatesCarpetEyesAndConstraints() {
+#ifdef AERO_SAMPLES_DIR
+    aero::ImageAtlas atlas;
+    const std::string riveDir = std::string(AERO_SAMPLES_DIR) + "/Rive/Data";
+
+    auto renderState = [&](float stateVal, float tSec, aero::DecodedImage& outImg) -> bool {
+        std::pair<std::string, float> inp{"States", stateVal};
+        aero::RiveRenderRequest req{};
+        req.assetPath = "background.riv";
+        req.instanceId = 10u + static_cast<std::uint32_t>(stateVal);
+        req.tLoopSec = tSec;
+        req.tStateSec = tSec;
+        req.reqW = 1280.0f;
+        req.reqH = 720.0f;
+        req.stretch = aero::Stretch::UniformToFill;
+        req.inputs = &inp;
+        req.inputCount = 1u;
+        std::uint64_t hash = 0u;
+        bool changed = false;
+        return aero::RenderRiveParamsToImageIfChanged(req, atlas, riveDir, nullptr, hash, changed, outImg);
+    };
+
+    // 1. REWARDS (States=2): carpets must stay on bottom grass, NOT stretch across screen center,
+    //    and Cat_Black's open Eyes must stay hidden (opacity=0, not clobbered by Cat_Black_Eyes passthrough).
+    aero::DecodedImage rewImg{};
+    AERO_CHECK(renderState(2.0f, 2.0f, rewImg));
+    AERO_CHECK(rewImg.width >= 1280u && rewImg.height >= 720u);
+    {
+        // Center band (x in 42%..58%, y in 52%..78%) should have zero bright-red carpet pixels
+        int redCenterPx = 0;
+        for (std::uint32_t y = rewImg.height * 52u / 100u; y < rewImg.height * 78u / 100u; y += 2u) {
+            for (std::uint32_t x = rewImg.width * 42u / 100u; x < rewImg.width * 58u / 100u; x += 2u) {
+                const std::size_t off = (static_cast<std::size_t>(y) * rewImg.width + x) * 4u;
+                const std::uint8_t r = rewImg.rgbaPixels[off + 0u];
+                const std::uint8_t g = rewImg.rgbaPixels[off + 1u];
+                const std::uint8_t b = rewImg.rgbaPixels[off + 2u];
+                if (r > 170u && g < 85u && b < 110u) {
+                    ++redCenterPx;
+                }
+            }
+        }
+        AERO_CHECK(redCenterPx == 0);
+
+        // Black cat eye area (x in 70%..79%, y in 72%..82%): should NOT have bright white/yellow open eye sclera
+        int brightOpenEyePx = 0;
+        for (std::uint32_t y = rewImg.height * 72u / 100u; y < rewImg.height * 82u / 100u; y += 2u) {
+            for (std::uint32_t x = rewImg.width * 70u / 100u; x < rewImg.width * 79u / 100u; x += 2u) {
+                const std::size_t off = (static_cast<std::size_t>(y) * rewImg.width + x) * 4u;
+                const std::uint8_t r = rewImg.rgbaPixels[off + 0u];
+                const std::uint8_t g = rewImg.rgbaPixels[off + 1u];
+                const std::uint8_t b = rewImg.rgbaPixels[off + 2u];
+                if (r > 200u && g > 150u) {
+                    ++brightOpenEyePx;
+                }
+            }
+        }
+        AERO_CHECK(brightOpenEyePx == 0);
+
+        // Red carpets MUST appear on the bottom grass under both left and right cats
+        int leftCarpetPx = 0;
+        for (std::uint32_t y = rewImg.height * 88u / 100u; y < rewImg.height * 98u / 100u; y += 2u) {
+            for (std::uint32_t x = rewImg.width * 18u / 100u; x < rewImg.width * 36u / 100u; x += 2u) {
+                const std::size_t off = (static_cast<std::size_t>(y) * rewImg.width + x) * 4u;
+                if (rewImg.rgbaPixels[off + 0u] > 165u && rewImg.rgbaPixels[off + 1u] < 90u) {
+                    ++leftCarpetPx;
+                }
+            }
+        }
+        int rightCarpetPx = 0;
+        for (std::uint32_t y = rewImg.height * 88u / 100u; y < rewImg.height * 98u / 100u; y += 2u) {
+            for (std::uint32_t x = rewImg.width * 62u / 100u; x < rewImg.width * 84u / 100u; x += 2u) {
+                const std::size_t off = (static_cast<std::size_t>(y) * rewImg.width + x) * 4u;
+                if (rewImg.rgbaPixels[off + 0u] > 165u && rewImg.rgbaPixels[off + 1u] < 90u) {
+                    ++rightCarpetPx;
+                }
+            }
+        }
+        AERO_CHECK(leftCarpetPx > 40);
+        AERO_CHECK(rightCarpetPx > 40);
+    }
+
+    // 2. SETTINGS (States=3) & START (States=1) must render cleanly and differ from REWARDS.
+    aero::DecodedImage setImg{};
+    aero::DecodedImage startImg{};
+    AERO_CHECK(renderState(3.0f, 2.0f, setImg));
+    AERO_CHECK(renderState(1.0f, 2.0f, startImg));
+    AERO_CHECK(setImg.rgbaPixels != rewImg.rgbaPixels);
+    AERO_CHECK(startImg.rgbaPixels != rewImg.rgbaPixels);
+#endif
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -2239,6 +2376,7 @@ int main() {
         {"NumericPlasmaAndRiveAtlasPaths", &TestNumericPlasmaAndRiveAtlasPaths},
         {"Phase4MultiPageAtlasScissorElisionAndDirtyRects", &TestPhase4MultiPageAtlasScissorElisionAndDirtyRects},
         {"Phase1SimdBlendSpansAndParallelDirtyTiles", &TestPhase1SimdBlendSpansAndParallelDirtyTiles},
+        {"RiveStatesCarpetEyesAndConstraints", &TestRiveStatesCarpetEyesAndConstraints},
     };
 
     int passed = 0;

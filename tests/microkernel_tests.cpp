@@ -1897,6 +1897,153 @@ void TestReviewFixesMicrokernel() {
         const aero::VisualNode* sp = w.GetNode(stretchParent);
         CHECK(sp != nullptr && !sp->layout.needsLayoutClip);
     }
+
+    // 7. Explicit-Width container must not clip negative-margin child (Menu3D StartMenu Back row)
+    {
+        aero::VisualWorld w;
+        const aero::VisualNodeId root = w.CreateNode(aero::VisualKind::Box);
+        w.SetRoot(root);
+        const aero::VisualNodeId menuOptions = w.CreateNode(aero::VisualKind::Box);
+        w.AddChild(root, menuOptions);
+        w.SetSize(menuOptions, 640.0f, 300.0f);
+        w.SetAlignment(menuOptions, aero::HorizontalAlignment::Left, aero::VerticalAlignment::Top);
+        const aero::VisualNodeId bleedBg = w.CreateNode(aero::VisualKind::Box);
+        w.AddChild(menuOptions, bleedBg);
+        w.SetMargin(bleedBg, -20.0f, 0.0f, 0.0f, 0.0f);
+        w.SetAlignment(bleedBg, aero::HorizontalAlignment::Stretch, aero::VerticalAlignment::Stretch);
+        const aero::VisualNodeId wideBack = w.CreateNode(aero::VisualKind::Box);
+        w.AddChild(menuOptions, wideBack);
+        w.SetMargin(wideBack, 0.0f, 200.0f, -620.0f, 0.0f);
+        w.SetSize(wideBack, std::numeric_limits<float>::quiet_NaN(), 40.0f);
+        w.SetAlignment(wideBack, aero::HorizontalAlignment::Stretch, aero::VerticalAlignment::Top);
+        w.UpdateLayout(1300.0f, 900.0f);
+        const aero::VisualNode* mo = w.GetNode(menuOptions);
+        const aero::VisualNode* wb = w.GetNode(wideBack);
+        CHECK(mo != nullptr && !mo->layout.needsLayoutClip);
+        CHECK(wb != nullptr && wb->layout.layoutRect.width > 1200.0f);
+    }
+
+    // 8. Stroke mask power-of-2 bucketing must scale padding proportionally (Menu3D Settings arrows)
+    {
+        aero::UIResourceStore store;
+        const std::string arrowPath = "M12,0L0,12 12,24";
+        const aero::Rect rawB{0.0f, 0.0f, 12.0f, 24.0f};
+        aero::RasterizedPathMaskEntry first{};
+        CHECK(store.GetOrRasterizePathStrokeMask(0x9988776655443322ULL, arrowPath, rawB, 28u, 51u, 18.0f, 26u, first, 2u, 2u));
+        aero::RasterizedPathMaskEntry bucketed{};
+        // Second call with slightly different size triggers hasSameGroup bucket upscaling (maxDim=74 -> bucket 128).
+        CHECK(store.GetOrRasterizePathStrokeMask(0x9988776655443322ULL, arrowPath, rawB, 41u, 74u, 27.0f, 35u, bucketed, 2u, 2u));
+        const float expectedAspect = static_cast<float>(41u + 2u * 35u) / static_cast<float>(74u + 2u * 35u);
+        const float actualAspect = static_cast<float>(bucketed.texWidth) / static_cast<float>(bucketed.texHeight);
+        CHECK(std::fabs(actualAspect - expectedAspect) < 0.03f);
+        // Upscaled bucketed texture must have scaled padding (> 2*35 + 128 -> > 215px tall).
+        CHECK(bucketed.texHeight >= 240u);
+    }
+
+    // 9. CompositeTransform3D inside 2D Viewbox must not squash Z and must keep projected slope scale-invariant
+    {
+        auto measureProjectedSlope = [](float vpW, float vpH) -> float {
+            aero::VisualWorld w;
+            const aero::VisualNodeId root = w.CreateNode(aero::VisualKind::Box);
+            w.SetRoot(root);
+            const aero::VisualNodeId vb = w.CreateNode(aero::VisualKind::Box);
+            w.AddChild(root, vb);
+            w.SetLayoutMode(vb, aero::LayoutMode::Viewbox, 0.0f, 0.0f, static_cast<std::int32_t>(aero::Stretch::Uniform), 0);
+            w.SetAlignment(vb, aero::HorizontalAlignment::Stretch, aero::VerticalAlignment::Stretch);
+            const aero::VisualNodeId panel3d = w.CreateNode(aero::VisualKind::Box);
+            w.AddChild(vb, panel3d);
+            w.SetSize(panel3d, 1300.0f, 900.0f);
+            w.SetTransform3D(panel3d, 0.0f, -8.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+            w.UpdateLayout(vpW, vpH);
+            const aero::VisualNode* n = w.GetNode(panel3d);
+            if (!n || !n->layout.hasPerspective3D) return 0.0f;
+            const aero::Matrix4x4& m = n->WorldMatrix3D();
+            auto proj = [&](float x, float y) -> aero::Point {
+                const float px = m.m[0][0] * x + m.m[0][1] * y + m.m[0][3];
+                const float py = m.m[1][0] * x + m.m[1][1] * y + m.m[1][3];
+                const float pw = m.m[3][0] * x + m.m[3][1] * y + m.m[3][3];
+                const float invW = (std::fabs(pw) > 1e-6f) ? (1.0f / pw) : 1.0f;
+                return aero::Point{px * invW, py * invW};
+            };
+            const aero::Point pL = proj(n->layout.layoutRect.x + 100.0f, n->layout.layoutRect.y + 200.0f);
+            const aero::Point pR = proj(n->layout.layoutRect.x + 1200.0f, n->layout.layoutRect.y + 200.0f);
+            return (pR.y - pL.y) / std::max(1.0f, pR.x - pL.x);
+        };
+        const float slope1x = measureProjectedSlope(1024.0f, 796.0f);
+        const float slope15x = measureProjectedSlope(682.667f, 530.667f);
+        CHECK(slope1x > 0.025f);
+        CHECK(std::fabs(slope1x - slope15x) < 0.002f);
+    }
+
+    // 7. 3D ScrollViewport local-plane clipping and 3D anti-aliasing padding (Inventory parity)
+    {
+        aero::VisualWorld w;
+        const aero::VisualNodeId root = w.CreateNode(aero::VisualKind::Box);
+        w.SetRoot(root);
+        w.SetSize(root, 400.0f, 300.0f);
+
+        const aero::VisualNodeId panel3D = w.CreateNode(aero::VisualKind::Box);
+        w.AddChild(root, panel3D);
+        w.SetSize(panel3D, 200.0f, 100.0f);
+        w.SetAlignment(panel3D, aero::HorizontalAlignment::Left, aero::VerticalAlignment::Top);
+        w.SetMargin(panel3D, 50.0f, 40.0f, 0.0f, 0.0f);
+        w.SetTransform3D(panel3D, 0.0f, 5.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        w.SetLayoutMode(panel3D, aero::LayoutMode::ScrollViewport, 0.0f, 0.0f, 0, 0);
+        w.SetClipToBounds(panel3D, true);
+
+        const aero::VisualNodeId insideItem = w.CreateNode(aero::VisualKind::Box);
+        w.AddChild(panel3D, insideItem);
+        w.SetAlignment(insideItem, aero::HorizontalAlignment::Left, aero::VerticalAlignment::Top);
+        w.SetMargin(insideItem, 10.0f, 10.0f, 0.0f, 0.0f);
+        w.SetSize(insideItem, 60.0f, 40.0f);
+        w.SetBoxStyle(insideItem, aero::ParseColorRgba32("#FF336699"), 0u, 0, 0, 0, 0, 4, 4, 4, 4);
+
+        const aero::VisualNodeId partialItem = w.CreateNode(aero::VisualKind::Box);
+        w.AddChild(panel3D, partialItem);
+        w.SetAlignment(partialItem, aero::HorizontalAlignment::Left, aero::VerticalAlignment::Top);
+        w.SetMargin(partialItem, 10.0f, 80.0f, 0.0f, 0.0f);
+        w.SetSize(partialItem, 60.0f, 40.0f);
+        w.SetBoxStyle(partialItem, aero::ParseColorRgba32("#FF996633"), 0u, 0, 0, 0, 0, 4, 4, 4, 4);
+
+        const aero::VisualNodeId outsideItem = w.CreateNode(aero::VisualKind::Box);
+        w.AddChild(panel3D, outsideItem);
+        w.SetAlignment(outsideItem, aero::HorizontalAlignment::Left, aero::VerticalAlignment::Top);
+        w.SetMargin(outsideItem, 10.0f, 140.0f, 0.0f, 0.0f);
+        w.SetSize(outsideItem, 60.0f, 40.0f);
+        w.SetBoxStyle(outsideItem, aero::ParseColorRgba32("#FFCC2222"), 0u, 0, 0, 0, 0, 4, 4, 4, 4);
+
+        w.UpdateLayout(400.0f, 300.0f);
+        aero::PagedRenderTree tree;
+        aero::VisualRenderAdapter adapter;
+        adapter.SyncPagedRenderTree(w, nullptr, tree);
+
+        // No 2D screen-axis scissor should be enabled by the 3D ScrollViewport.
+        for (const auto& pg : tree.Pages()) {
+            CHECK((pg.header.flags & 1u) == 0u);
+        }
+
+        const auto* nIn = w.GetNode(insideItem);
+        const auto* nPart = w.GetNode(partialItem);
+        const auto* nOut = w.GetNode(outsideItem);
+        CHECK(nIn != nullptr && nPart != nullptr && nOut != nullptr);
+        CHECK(nIn->layout.renderNodeCount >= 1u);
+        CHECK(nPart->layout.renderNodeCount >= 1u);
+        CHECK(nOut->layout.renderNodeCount >= 1u);
+
+        const auto* dIn = tree.GetNode(nIn->layout.renderNodeId);
+        const auto* dPart = tree.GetNode(nPart->layout.renderNodeId);
+        const auto* dOut = tree.GetNode(nOut->layout.renderNodeId);
+        CHECK(dIn != nullptr && dPart != nullptr && dOut != nullptr);
+
+        // Inside item keeps full height + 2px AA pad (40 + 2 = 42)
+        CHECK(dIn->sdfPadPx >= 0.99f);
+        CHECK(std::fabs(dIn->height - 42.0f) < 0.1f);
+        // Partial item clipped at y=100 -> local height 20 + 2px AA pad = 22
+        CHECK(dPart->sdfPadPx >= 0.99f);
+        CHECK(std::fabs(dPart->height - 22.0f) < 0.1f);
+        // Outside item completely culled
+        CHECK(dOut->width <= 0.001f && dOut->height <= 0.001f && dOut->opacity <= 0.001f);
+    }
 }
 
 } // namespace

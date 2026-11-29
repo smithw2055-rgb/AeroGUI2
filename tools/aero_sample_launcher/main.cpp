@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 
 #include "aero/app/AeroAppHost.hpp"
 #include "aero/app/AppBootstrap.hpp"
+#include "aero/host/RenderContextFactory.hpp"
 #include "aero/render/FontAtlas.hpp"
 #include "aero/render/ImageAtlas.hpp"
 #include "aero/render/UIResourceStore.hpp"
@@ -41,8 +43,10 @@ void PrintUsage() {
         "  --dpi-scale <S>         Override UI DPI scale factor\n"
         "  --no-dpi                Disable High-DPI scaling\n"
         "  --out <screenshot.ppm>  Write rendered RGBA8 frame as binary PPM (P6)\n"
-        "  --software              Use low-memory software presenter\n"
-        "  --gpu                   Prefer hardware OpenGL presenter (default)\n"
+        "  --software              Use low-memory software presenter (alias for --backend sw)\n"
+        "  --gpu                   Prefer hardware GPU presenter (alias for --backend auto)\n"
+        "  --backend <name>        Select render backend: auto|d3d11|d3d12|vk|mtl|gl|webgl2|wgpu|sw\n"
+        "  --fixed-dt <sec>        Fixed simulation/animation delta time in seconds\n"
         "  --stdlib-dll <path>     Path to aerogui_stdlib DLL\n"
         "  --stdlib-source         Fallback to stdlib source tree compilation\n"
         "  --stdlib <dir>          Path to stdlib source dir (implies --stdlib-source)\n"
@@ -70,6 +74,9 @@ int main(int argc, char** argv) {
     std::string outPpmPath;
     bool preferSoftware = false;
     bool softwareFlagSet = false;
+    aero::RequestedBackend requestedBackend = aero::RequestedBackend::Auto;
+    bool backendFlagSet = false;
+    float fixedDtSeconds = 0.0f;
     bool useStdlibDll = true;
     bool stdlibDllFlagSet = false;
     std::string stdlibDllPath;
@@ -122,9 +129,41 @@ int main(int argc, char** argv) {
         } else if (arg == "--software") {
             preferSoftware = true;
             softwareFlagSet = true;
+            requestedBackend = aero::RequestedBackend::Software;
+            backendFlagSet = true;
         } else if (arg == "--gpu") {
             preferSoftware = false;
             softwareFlagSet = true;
+            requestedBackend = aero::RequestedBackend::Auto;
+            backendFlagSet = true;
+        } else if (arg == "--backend" || arg.rfind("--backend=", 0u) == 0u) {
+            const char* v = (arg == "--backend") ? needNext(arg) : (argv[i] + 10);
+            if (!v || *v == '\0') return 2;
+            if (!aero::ParseBackendName(v, requestedBackend)) {
+                std::cerr << "Invalid --backend value '" << v
+                          << "' (expected auto|d3d11|d3d12|vk|mtl|gl|webgl2|wgpu|sw)\n";
+                return 2;
+            }
+            backendFlagSet = true;
+            preferSoftware = (requestedBackend == aero::RequestedBackend::Software);
+            softwareFlagSet = true;
+        } else if (arg == "--fixed-dt" || arg.rfind("--fixed-dt=", 0u) == 0u) {
+            const char* v = (arg == "--fixed-dt") ? needNext(arg) : (argv[i] + 11);
+            if (!v || *v == '\0') {
+                std::cerr << "Invalid --fixed-dt value: " << (v ? v : "") << "\n";
+                return 2;
+            }
+            char* endPtr = nullptr;
+            const double parsed = std::strtod(v, &endPtr);
+            if (endPtr == v || *endPtr != '\0' || !std::isfinite(parsed) || parsed <= 0.0) {
+                std::cerr << "Invalid --fixed-dt value: " << v << "\n";
+                return 2;
+            }
+            fixedDtSeconds = static_cast<float>(parsed);
+            if (!(fixedDtSeconds > 0.0f) || !std::isfinite(fixedDtSeconds)) {
+                std::cerr << "Invalid --fixed-dt value: " << v << "\n";
+                return 2;
+            }
         } else if (arg == "--stdlib-dll") {
             const char* v = needNext(arg);
             if (!v) return 2;
@@ -159,6 +198,13 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (requestedBackend != aero::RequestedBackend::Auto &&
+        !aero::RenderContextFactory::IsBackendRegistered(requestedBackend)) {
+        std::cerr << "Requested backend '" << aero::BackendCliName(requestedBackend)
+                  << "' is not available or registered in this build.\n";
+        return 1;
+    }
+
     const std::filesystem::path exeDir = aero::app::ResolveExecutableDir(argc > 0 ? argv[0] : nullptr);
 
 #if defined(AERO_SAMPLE_PRECOMPILED_ARBC)
@@ -177,6 +223,10 @@ int main(int argc, char** argv) {
     if (softwareFlagSet) {
         hostCfg.preferSoftwareRasterizer = preferSoftware;
     }
+    if (backendFlagSet) {
+        hostCfg.requestedBackend = requestedBackend;
+    }
+    hostCfg.fixedDtSeconds = fixedDtSeconds;
     hostCfg.optimizeBytecode = false;
     hostCfg.enableStencilJit = enableStencilJit;
     hostCfg.stencilJitHotnessThreshold = jitThreshold;
@@ -229,6 +279,10 @@ int main(int argc, char** argv) {
     if (softwareFlagSet) {
         hostCfg.preferSoftwareRasterizer = preferSoftware;
     }
+    if (backendFlagSet) {
+        hostCfg.requestedBackend = requestedBackend;
+    }
+    hostCfg.fixedDtSeconds = fixedDtSeconds;
     hostCfg.optimizeBytecode = false;
     hostCfg.enableStencilJit = enableStencilJit;
     hostCfg.stencilJitHotnessThreshold = jitThreshold;
@@ -281,9 +335,12 @@ int main(int argc, char** argv) {
         const double imgMb = (resStore && resStore->TryImages())
             ? static_cast<double>(resStore->TryImages()->EstimatedMemoryBytes()) / (1024.0 * 1024.0) : 0.0;
         const double resMb = resStoreMb + fontMb + imgMb;
+        const std::string_view activeBackend = host.ActiveBackendName();
         std::printf(
-            "[PROFILE] mode=%s dll_load_ms=%.2f compile_ms=%.2f link_ms=%.2f first_frame_ms=%.2f total_ms=%.2f lazy_compiled=%zu/%zu (%.1f%%) rss_mb=%.2f\n",
+            "[PROFILE] mode=%s backend=%.*s dll_load_ms=%.2f compile_ms=%.2f link_ms=%.2f first_frame_ms=%.2f total_ms=%.2f lazy_compiled=%zu/%zu (%.1f%%) rss_mb=%.2f\n",
             modeName,
+            static_cast<int>(activeBackend.size()),
+            activeBackend.data(),
             dllMs,
             compMs,
             lnkMs,
@@ -327,12 +384,14 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
     };
 
+    const float stepDt = (fixedDtSeconds > 0.0f) ? fixedDtSeconds : (1.0f / 60.0f);
+
     if (headless) {
         const std::uint64_t stepCount = framesSet ? std::max<std::uint64_t>(1u, frames) : 1u;
         double firstFrameMs = 0.0;
         for (std::uint64_t f = 0u; f < stepCount; ++f) {
             const auto tf0 = std::chrono::steady_clock::now();
-            host.StepFrame(1.0f / 60.0f, f + 1u == stepCount);
+            host.StepFrame(stepDt, f + 1u == stepCount);
             if (f == 0u) {
                 const auto tf1 = std::chrono::steady_clock::now();
                 firstFrameMs = std::chrono::duration<double, std::milli>(tf1 - tf0).count();
@@ -352,9 +411,12 @@ int main(int argc, char** argv) {
             return 1;
         }
         printProfile(firstFrameMs);
+        const std::string_view ab = host.ActiveBackendName();
         std::printf(
-            "%s headless OK (%ux%u, %llu frames, %zu nodes)\n",
+            "%s headless OK (backend=%.*s, %ux%u, %llu frames, %zu nodes)\n",
             AERO_SAMPLE_APP_TITLE,
+            static_cast<int>(ab.size()),
+            ab.data(),
             width,
             height,
             static_cast<unsigned long long>(stepCount),
@@ -363,9 +425,15 @@ int main(int argc, char** argv) {
     }
 
     const auto tf0 = std::chrono::steady_clock::now();
-    host.StepFrame(1.0f / 60.0f, true);
+    host.StepFrame(stepDt, true);
     const auto tf1 = std::chrono::steady_clock::now();
     printProfile(std::chrono::duration<double, std::milli>(tf1 - tf0).count());
+
+    const std::string_view ab = host.ActiveBackendName();
+    std::printf("%s window ready (backend=%.*s).\n",
+        AERO_SAMPLE_APP_TITLE,
+        static_cast<int>(ab.size()),
+        ab.data());
 
     const std::uint64_t rendered = host.RunWindowedLoop(framesSet ? frames : 0u);
     if (!outPpmPath.empty() && !host.SaveScreenshotPpm(outPpmPath, 0u, 0u)) {

@@ -128,9 +128,14 @@ vec4 sampleAtlasGradientBrush(uint brushId, vec2 normUv, vec2 quadSize) {
     vec2 samplePt = (mappingMode == 1u) ? (normUv * quadSize) : normUv;
     float rawT = 0.0;
     if (kind == 0u) {
-        vec2 dir = vec2(p1x - p0x, p1y - p0y);
+        vec2 safeBox = max(quadSize, vec2(1e-4));
+        vec2 scale = (mappingMode == 1u) ? vec2(1.0) : safeBox;
+        vec2 q0 = vec2(p0x, p0y) * scale;
+        vec2 q1 = vec2(p1x, p1y) * scale;
+        vec2 qPt = normUv * safeBox;
+        vec2 dir = q1 - q0;
         float lenSq = dot(dir, dir);
-        rawT = (lenSq > 1e-8) ? (dot(samplePt - vec2(p0x, p0y), dir) / lenSq) : 0.0;
+        rawT = (lenSq > 1e-8) ? (dot(qPt - q0, dir) / lenSq) : 0.0;
     } else if (kind == 2u) {
         float dx = samplePt.x - p0x;
         float dy = samplePt.y - p0y;
@@ -189,9 +194,15 @@ void main() {
             float softShadowPad   = float((payload27 >> 16u) & 0x7FFu) * 0.5;
             vec2 boxHalf = (softShadowPad > 0.0) ? max(vec2(0.5), halfSize - vec2(softShadowPad)) : halfSize;
             float dist = sdRoundedBox(v_UvOrLocalPos, boxHalf, cornerRadius);
-            float softBlur = (softShadowPad > 1.05) ? (softShadowPad * 0.8) : 0.0;
-            float aa = max(max(fwidth(dist) * 0.5, softBlur), 1e-4);
-            float outerCoverage = smoothstep(aa, -aa, dist);
+            float aa = max(fwidth(dist) * 0.5, 1e-4);
+            float outerCoverage = 0.0;
+            if (softShadowPad > 1.05) {
+                float s = max(0.5, softShadowPad * 0.145);
+                float edgeFade = smoothstep(softShadowPad, softShadowPad * 0.72, dist);
+                outerCoverage = (1.0 / (1.0 + exp(clamp(dist / s, -16.0, 16.0)))) * edgeFade;
+            } else {
+                outerCoverage = smoothstep(aa, -aa, dist);
+            }
             float outA = v_Color.a * outerCoverage;
             if (borderThickness > 0.0) {
                 float innerDist = dist + borderThickness;
@@ -262,21 +273,67 @@ void main() {
             o_FragColor = vec4(v_Color.rgb * outA, outA);
             return;
         }
-        float rStep = (((payload27 >> 26u) & 1u) != 0u) ? 2.0 : 1.0;
-        float tl = float((payload27 >>  0u) & 0x1Fu) * rStep;
-        float tr = float((payload27 >>  5u) & 0x1Fu) * rStep;
-        float br = float((payload27 >> 10u) & 0x1Fu) * rStep;
-        float bl = float((payload27 >> 15u) & 0x1Fu) * rStep;
-        float borderThickness = float((payload27 >> 20u) & 0x3Fu) * 0.5;
+        bool asymBt = ((payload27 >> 26u) & 1u) != 0u;
+        if (!asymBt) {
+            float rStep = (((payload27 >> 25u) & 1u) != 0u) ? 2.0 : 1.0;
+            float tl = float((payload27 >>  0u) & 0x1Fu) * rStep;
+            float tr = float((payload27 >>  5u) & 0x1Fu) * rStep;
+            float br = float((payload27 >> 10u) & 0x1Fu) * rStep;
+            float bl = float((payload27 >> 15u) & 0x1Fu) * rStep;
+            float borderThickness = float((payload27 >> 20u) & 0x1Fu) * 0.5;
+            vec4 outerRadii = vec4(tr, br, tl, bl);
+            float dist = sdRoundedBox4(v_UvOrLocalPos, halfSize, outerRadii);
+            float aa = max(fwidth(dist) * 0.5, 1e-4);
+            float outerCoverage = smoothstep(aa, -aa, dist);
+            vec2 innerHalf = halfSize - vec2(borderThickness);
+            float innerCoverage = (innerHalf.x > 0.0 && innerHalf.y > 0.0)
+                ? smoothstep(aa, -aa, sdRoundedBox4(v_UvOrLocalPos, innerHalf, max(vec4(0.0), outerRadii - vec4(borderThickness))))
+                : 0.0;
+            float outA = v_Color.a * clamp(outerCoverage - innerCoverage, 0.0, 1.0);
+            o_FragColor = vec4(v_Color.rgb * outA, outA);
+            return;
+        }
+        uint rSel = (payload27 >> 24u) & 0x3u;
+        float rStep = (rSel == 0u) ? 0.25 : ((rSel == 1u) ? 0.5 : ((rSel == 2u) ? 1.0 : 4.0));
+        float tl = float((payload27 >>  0u) & 0x7u) * rStep;
+        float tr = float((payload27 >>  3u) & 0x7u) * rStep;
+        float br = float((payload27 >>  6u) & 0x7u) * rStep;
+        float bl = float((payload27 >>  9u) & 0x7u) * rStep;
         vec4 outerRadii = vec4(tr, br, tl, bl);
+        vec4 rawBt = vec4(
+            float((payload27 >> 12u) & 0x7u),
+            float((payload27 >> 15u) & 0x7u),
+            float((payload27 >> 18u) & 0x7u),
+            float((payload27 >> 21u) & 0x7u));
         float dist = sdRoundedBox4(v_UvOrLocalPos, halfSize, outerRadii);
         float aa = max(fwidth(dist) * 0.5, 1e-4);
+        float minHairline = max(aa * 2.0, 0.001);
+        float maxRaw = max(max(rawBt.x, rawBt.y), max(rawBt.z, rawBt.w));
+        bool isSubpixel = (maxRaw > 0.0 && maxRaw < minHairline);
+        vec4 btVec = isSubpixel
+            ? vec4(
+                rawBt.x > 0.0 ? max(rawBt.x, minHairline) : 0.0,
+                rawBt.y > 0.0 ? max(rawBt.y, minHairline) : 0.0,
+                rawBt.z > 0.0 ? max(rawBt.z, minHairline) : 0.0,
+                rawBt.w > 0.0 ? max(rawBt.w, minHairline) : 0.0)
+            : rawBt;
+        float hairlineScale = isSubpixel
+            ? clamp(0.65 + 0.35 * (maxRaw / minHairline), 0.65, 1.0)
+            : 1.0;
         float outerCoverage = smoothstep(aa, -aa, dist);
-        vec2 innerHalf = halfSize - vec2(borderThickness);
+        vec2 innerCenter = vec2(0.5 * (btVec.x - btVec.z), 0.5 * (btVec.y - btVec.w));
+        vec2 innerHalf = halfSize - vec2(0.5 * (btVec.x + btVec.z), 0.5 * (btVec.y + btVec.w));
+        vec4 innerRadii = max(
+            vec4(0.0),
+            outerRadii - vec4(
+                max(btVec.z, btVec.y),
+                max(btVec.z, btVec.w),
+                max(btVec.x, btVec.y),
+                max(btVec.x, btVec.w)));
         float innerCoverage = (innerHalf.x > 0.0 && innerHalf.y > 0.0)
-            ? smoothstep(aa, -aa, sdRoundedBox4(v_UvOrLocalPos, innerHalf, max(vec4(0.0), outerRadii - vec4(borderThickness))))
+            ? smoothstep(aa, -aa, sdRoundedBox4(v_UvOrLocalPos - innerCenter, innerHalf, innerRadii))
             : 0.0;
-        float outA = v_Color.a * clamp(outerCoverage - innerCoverage, 0.0, 1.0);
+        float outA = v_Color.a * hairlineScale * clamp(outerCoverage - innerCoverage, 0.0, 1.0);
         o_FragColor = vec4(v_Color.rgb * outA, outA);
         return;
     }
@@ -518,10 +575,15 @@ fn sampleAtlasGradientBrush(brushId : u32, normUv : vec2<f32>, quadSize : vec2<f
     let samplePt = select(normUv, normUv * quadSize, mappingMode == 1u);
     var rawT = 0.0;
     if (kind == 0u) {
-        let dir = vec2<f32>(p1x - p0x, p1y - p0y);
+        let safeBox = max(quadSize, vec2<f32>(1e-4, 1e-4));
+        let scale = select(safeBox, vec2<f32>(1.0, 1.0), mappingMode == 1u);
+        let q0 = vec2<f32>(p0x, p0y) * scale;
+        let q1 = vec2<f32>(p1x, p1y) * scale;
+        let qPt = normUv * safeBox;
+        let dir = q1 - q0;
         let lenSq = dot(dir, dir);
         if (lenSq > 1e-8) {
-            rawT = dot(samplePt - vec2<f32>(p0x, p0y), dir) / lenSq;
+            rawT = dot(qPt - q0, dir) / lenSq;
         }
     } else if (kind == 2u) {
         let dx = samplePt.x - p0x;
@@ -607,8 +669,13 @@ fn fs_main(in : VertexOut) -> @location(0) vec4<f32> {
             let softShadowPad = f32((payload27 >> 16u) & 0x7FFu) * 0.5;
             let boxHalf = select(halfSize, max(vec2<f32>(0.5, 0.5), halfSize - vec2<f32>(softShadowPad, softShadowPad)), softShadowPad > 0.0);
             let dist = sdRoundedBox(in.uvOrLocal, boxHalf, radius);
-            let aa = max(max(fwidth(dist) * 0.5, softShadowPad * 0.8), 1e-4);
-            let outerCov = smoothstep(aa, -aa, dist);
+            let aa = max(fwidth(dist) * 0.5, 1e-4);
+            var outerCov = smoothstep(aa, -aa, dist);
+            if (softShadowPad > 1.05) {
+                let s = max(0.5, softShadowPad * 0.145);
+                let edgeFade = smoothstep(softShadowPad, softShadowPad * 0.72, dist);
+                outerCov = (1.0 / (1.0 + exp(clamp(dist / s, -16.0, 16.0)))) * edgeFade;
+            }
             let outA = in.color.a * outerCov;
             if (borderThickness > 0.0) {
                 let innerDist = dist + borderThickness;
@@ -674,25 +741,68 @@ fn fs_main(in : VertexOut) -> @location(0) vec4<f32> {
             let outA = in.color.a * smoothstep(aa, -aa, dist);
             return vec4<f32>(in.color.rgb * outA, outA);
         }
-        let rStep = select(1.0, 2.0, ((payload27 >> 26u) & 1u) != 0u);
-        let tl = f32((payload27 >>  0u) & 0x1Fu) * rStep;
-        let tr = f32((payload27 >>  5u) & 0x1Fu) * rStep;
-        let br = f32((payload27 >> 10u) & 0x1Fu) * rStep;
-        let bl = f32((payload27 >> 15u) & 0x1Fu) * rStep;
-        let borderThickness = f32((payload27 >> 20u) & 0x3Fu) * 0.5;
+        let asymBt = ((payload27 >> 26u) & 1u) != 0u;
+        if (!asymBt) {
+            let rStep = select(1.0, 2.0, ((payload27 >> 25u) & 1u) != 0u);
+            let tl = f32((payload27 >>  0u) & 0x1Fu) * rStep;
+            let tr = f32((payload27 >>  5u) & 0x1Fu) * rStep;
+            let br = f32((payload27 >> 10u) & 0x1Fu) * rStep;
+            let bl = f32((payload27 >> 15u) & 0x1Fu) * rStep;
+            let borderThickness = f32((payload27 >> 20u) & 0x1Fu) * 0.5;
+            let outerRadii = vec4<f32>(tr, br, tl, bl);
+            let dist = sdRoundedBox4(in.uvOrLocal, halfSize, outerRadii);
+            let aa = max(fwidth(dist) * 0.5, 1e-4);
+            let outerCov = smoothstep(aa, -aa, dist);
+            let innerHalf = halfSize - vec2<f32>(borderThickness, borderThickness);
+            var innerCov = 0.0;
+            if (innerHalf.x > 0.0 && innerHalf.y > 0.0) {
+                innerCov = smoothstep(
+                    aa,
+                    -aa,
+                    sdRoundedBox4(in.uvOrLocal, innerHalf, max(vec4<f32>(0.0), outerRadii - vec4<f32>(borderThickness))));
+            }
+            let outA = in.color.a * clamp(outerCov - innerCov, 0.0, 1.0);
+            return vec4<f32>(in.color.rgb * outA, outA);
+        }
+        let rSel = (payload27 >> 24u) & 0x3u;
+        let rStep = select(select(select(0.25, 0.5, rSel == 1u), 1.0, rSel == 2u), 4.0, rSel == 3u);
+        let tl = f32((payload27 >>  0u) & 0x7u) * rStep;
+        let tr = f32((payload27 >>  3u) & 0x7u) * rStep;
+        let br = f32((payload27 >>  6u) & 0x7u) * rStep;
+        let bl = f32((payload27 >>  9u) & 0x7u) * rStep;
         let outerRadii = vec4<f32>(tr, br, tl, bl);
+        let rawBt = vec4<f32>(
+            f32((payload27 >> 12u) & 0x7u),
+            f32((payload27 >> 15u) & 0x7u),
+            f32((payload27 >> 18u) & 0x7u),
+            f32((payload27 >> 21u) & 0x7u));
         let dist = sdRoundedBox4(in.uvOrLocal, halfSize, outerRadii);
         let aa = max(fwidth(dist) * 0.5, 1e-4);
+        let minHairline = max(aa * 2.0, 0.001);
+        let maxRaw = max(max(rawBt.x, rawBt.y), max(rawBt.z, rawBt.w));
+        let isSubpixel = (maxRaw > 0.0 && maxRaw < minHairline);
+        let clampedBt = vec4<f32>(
+            select(0.0, max(rawBt.x, minHairline), rawBt.x > 0.0),
+            select(0.0, max(rawBt.y, minHairline), rawBt.y > 0.0),
+            select(0.0, max(rawBt.z, minHairline), rawBt.z > 0.0),
+            select(0.0, max(rawBt.w, minHairline), rawBt.w > 0.0));
+        let btVec = select(rawBt, clampedBt, isSubpixel);
+        let hairlineScale = select(1.0, clamp(0.65 + 0.35 * (maxRaw / minHairline), 0.65, 1.0), isSubpixel);
         let outerCov = smoothstep(aa, -aa, dist);
-        let innerHalf = halfSize - vec2<f32>(borderThickness, borderThickness);
+        let innerCenter = vec2<f32>(0.5 * (btVec.x - btVec.z), 0.5 * (btVec.y - btVec.w));
+        let innerHalf = halfSize - vec2<f32>(0.5 * (btVec.x + btVec.z), 0.5 * (btVec.y + btVec.w));
+        let innerRadii = max(
+            vec4<f32>(0.0),
+            outerRadii - vec4<f32>(
+                max(btVec.z, btVec.y),
+                max(btVec.z, btVec.w),
+                max(btVec.x, btVec.y),
+                max(btVec.x, btVec.w)));
         var innerCov = 0.0;
         if (innerHalf.x > 0.0 && innerHalf.y > 0.0) {
-            innerCov = smoothstep(
-                aa,
-                -aa,
-                sdRoundedBox4(in.uvOrLocal, innerHalf, max(vec4<f32>(0.0), outerRadii - vec4<f32>(borderThickness))));
+            innerCov = smoothstep(aa, -aa, sdRoundedBox4(in.uvOrLocal - innerCenter, innerHalf, innerRadii));
         }
-        let outA = in.color.a * clamp(outerCov - innerCov, 0.0, 1.0);
+        let outA = in.color.a * hairlineScale * clamp(outerCov - innerCov, 0.0, 1.0);
         return vec4<f32>(in.color.rgb * outA, outA);
     }
     if (in.primType == 2u) {
@@ -822,6 +932,7 @@ fn fs_main(in : VertexOut) -> @location(0) vec4<f32> {
 
 [[nodiscard]] bool SameBatchScissor(const GpuClipDrawBatch& batch, const CommandPageHeader& hdr) noexcept {
     if (batch.textureId != hdr.textureId ||
+        batch.customBrushId != hdr.customBrushId ||
         static_cast<std::uint32_t>(batch.blendMode) != hdr.blendMode) {
         return false;
     }
@@ -1088,6 +1199,7 @@ ZeroCopySubmissionStats ZeroCopyGpuStream::SubmitDirtyPages(PagedRenderTree& tre
                     batch.pageCount = 1u;
                     batch.vertexCount = clampedVerts;
                     batch.textureId = hdr.textureId;
+                    batch.customBrushId = hdr.customBrushId;
                     batch.blendMode = (hdr.blendMode <= 3u)
                         ? static_cast<BlendingMode>(hdr.blendMode)
                         : BlendingMode::Normal;

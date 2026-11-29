@@ -539,6 +539,21 @@ bool RegisterVisualHostBindings(
             : BlendingMode::Normal;
         (void)world.SetBlendMode(n, mode);
     });
+    ok &= BindTyped(env, "Visual_SetCursor", [&world](VisualNodeId n, int rawCursor) {
+        const CursorKind c = (rawCursor >= 0 && rawCursor <= 10)
+            ? static_cast<CursorKind>(rawCursor)
+            : CursorKind::Arrow;
+        (void)world.SetCursor(n, c);
+    });
+    ok &= BindTyped(env, "Visual_SetTextInputFlags", [&world](VisualNodeId n, bool isTextInput) {
+        (void)world.SetTextInputNode(n, isTextInput);
+    });
+    ok &= BindTyped(env, "Visual_SetXYFocus", [&world](VisualNodeId n, int rawDir, VisualNodeId target) {
+        if (rawDir >= static_cast<int>(FocusDirection::Left) &&
+            rawDir <= static_cast<int>(FocusDirection::Down)) {
+            (void)world.SetXYFocusTarget(n, static_cast<FocusDirection>(rawDir), target);
+        }
+    });
 
     // ------------------------------------------------------------------------
     // 4. Text, Image & Vector

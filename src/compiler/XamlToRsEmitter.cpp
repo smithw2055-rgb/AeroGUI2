@@ -1197,6 +1197,21 @@ std::string XamlEmitter::NormalizeSetterPropertyName(std::string_view rawProp) {
     return s;
 }
 
+static std::string NormalizeCursorKindLiteral(std::string_view raw) {
+    const std::string_view v = aero::str::Trim(raw);
+    if (aero::str::EqualsIgnoreCase(v, "IBeam")) return "IBeam";
+    if (aero::str::EqualsIgnoreCase(v, "Hand")) return "Hand";
+    if (aero::str::EqualsIgnoreCase(v, "Crosshair") || aero::str::EqualsIgnoreCase(v, "Cross")) return "Crosshair";
+    if (aero::str::EqualsIgnoreCase(v, "Wait")) return "Wait";
+    if (aero::str::EqualsIgnoreCase(v, "SizeNS") || aero::str::EqualsIgnoreCase(v, "ScrollNS")) return "SizeNS";
+    if (aero::str::EqualsIgnoreCase(v, "SizeWE") || aero::str::EqualsIgnoreCase(v, "ScrollWE")) return "SizeWE";
+    if (aero::str::EqualsIgnoreCase(v, "SizeNWSE")) return "SizeNWSE";
+    if (aero::str::EqualsIgnoreCase(v, "SizeNESW")) return "SizeNESW";
+    if (aero::str::EqualsIgnoreCase(v, "SizeAll") || aero::str::EqualsIgnoreCase(v, "ScrollAll")) return "SizeAll";
+    if (aero::str::EqualsIgnoreCase(v, "No") || aero::str::EqualsIgnoreCase(v, "None")) return "No";
+    return "Arrow";
+}
+
 [[nodiscard]] std::string XamlEmitter::BoxSetterValueExpr(
     std::string_view propName, 
     std::string_view typedExpr, 
@@ -1222,7 +1237,10 @@ std::string XamlEmitter::NormalizeSetterPropertyName(std::string_view rawProp) {
     if (!typedExpr.empty() && typedExpr.front() == '"') {
         return "DependencyObject.BoxString(" + std::string(typedExpr) + ")";
     }
-    if (LookupEnumType(propName) != nullptr) {
+    if (const char* enumType = LookupEnumType(propName)) {
+        if (std::string_view(enumType) == "CursorKind") {
+            return "DependencyObject.BoxInt(UIElement.CursorKindToInt(" + std::string(typedExpr) + "))";
+        }
         return "DependencyObject.BoxInt(EnumConvert.ToInt(" + std::string(typedExpr) + "))";
     }
     if (typedExpr == "true" || typedExpr == "false") {
@@ -1989,6 +2007,9 @@ void XamlEmitter::EmitTriggerCollectionInto(
                     const std::string member = (dot != std::string::npos)
                         ? p0->literal.substr(dot + 1)
                         : p0->literal;
+                    if (std::string_view(enumType) == "CursorKind") {
+                        return "CursorKind." + NormalizeCursorKindLiteral(member);
+                    }
                     return std::string(enumType) + "." + std::string(aero::str::Trim(member));
                 }
                 return EscapeRsString(p0->literal);
@@ -2009,6 +2030,9 @@ void XamlEmitter::EmitTriggerCollectionInto(
     }
 
     if (const char* enumType = LookupEnumType(propName)) {
+        if (std::string_view(enumType) == "CursorKind") {
+            return "CursorKind." + NormalizeCursorKindLiteral(rawVal);
+        }
         return std::string(enumType) + "." + std::string(aero::str::Trim(rawVal));
     }
     if (IsBoolPropertyFor(targetType, propName, rawVal)) {
@@ -2739,6 +2763,8 @@ void XamlEmitter::EmitPropertyAttributeOrBinding(
         propName == "Placement" || propName == "HorizontalOffset" || propName == "VerticalOffset" ||
         propName == "IsOpen" || propName == "StaysOpen" ||
         propName == "Delay" || propName == "Interval" || propName == "CanContentScroll" ||
+        propName == "XYFocusUp" || propName == "XYFocusDown" ||
+        propName == "XYFocusLeft" || propName == "XYFocusRight" ||
         (IsDirectUIProperty(propName) && !IsNonUIElementType(targetType) && propName != "Title")) {
         if (propName == "ToolTip") {
             Indent(out, indent);

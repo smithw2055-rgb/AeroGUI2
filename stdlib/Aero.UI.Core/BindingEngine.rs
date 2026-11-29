@@ -1246,12 +1246,15 @@ internal class BindingEntry : DependencyObject {
                 return;
             }
             bool srcIsUi = srcObj is UIElement;
-            bool srcIsNonUiDep = !srcIsUi && (srcObj is DependencyObject);
+            int depEpoch = (!srcIsUi && (srcObj is DependencyObject))
+                ? (srcObj as DependencyObject).DepPropEpoch()
+                : -1;
+            bool srcIsNonUiDep = depEpoch >= 0;
             int dm = -1;
             if (srcIsUi) {
                 dm = TryGetCachedFastElementEpoch(srcObj as UIElement);
             } else if (srcIsNonUiDep) {
-                dm = (srcObj as DependencyObject).DepPropEpoch();
+                dm = depEpoch;
             } else if (ParseUtil.IsNativeReady()) {
                 dm = Reflect_GetDirtyMask(srcObj);
             }
@@ -1273,17 +1276,22 @@ internal class BindingEntry : DependencyObject {
                 }
                 if (_lastMidDirtyMask >= 0 && _lastMidBox != null && PathSegments != null && PathSegments.Length == 2) {
                     object cachedMid = DependencyObject.Unbox(_lastMidBox);
+                    int midDepEpoch = (!(cachedMid is UIElement) && (cachedMid is DependencyObject))
+                        ? (cachedMid as DependencyObject).DepPropEpoch()
+                        : -1;
                     int midDm = -1;
                     if (cachedMid is UIElement) {
                         UIElement midEl = cachedMid as UIElement;
                         if (CanUseFastElementPropEpoch(midEl, PathSegments[1])) {
                             midDm = GetFastElementEpoch(midEl, PathSegments[1]);
                         }
-                    } else if (cachedMid != null && !(cachedMid is DependencyObject) && ParseUtil.IsNativeReady()) {
+                    } else if (midDepEpoch >= 0) {
+                        midDm = midDepEpoch;
+                    } else if (cachedMid != null && ParseUtil.IsNativeReady()) {
                         midDm = Reflect_GetDirtyMask(cachedMid);
                     }
                     if (midDm >= 0 && midDm == _lastMidDirtyMask) {
-                        if (!srcIsUi && !srcIsNonUiDep && cachedMid != null && !(cachedMid is UIElement)) {
+                        if (!srcIsUi && !srcIsNonUiDep && cachedMid != null && !(cachedMid is UIElement) && midDepEpoch < 0) {
                             MarkVmFastClean(snapNativeVmEp, snapManagedVmEp, snapDcEp, snapTreeEp, snapVisEp, snapDispEp);
                             if (_subscribedVmToken == 0 || _subscribedMidVmToken == 0 || _subscribedUiSrc != null) {
                                 int tok0 = ParseUtil.IsNativeReady() ? Reflect_GetObjectToken(srcObj) : 0;
@@ -1338,7 +1346,10 @@ internal class BindingEntry : DependencyObject {
                         _lastMidBox = midBox;
                         _lastMidDirtyMask = GetFastElementEpoch(midEl, PathSegments[1]);
                     }
-                } else if (midObj != null && !(midObj is DependencyObject) && ParseUtil.IsNativeReady()) {
+                } else if (midObj is DependencyObject && (midObj as DependencyObject).DepPropEpoch() >= 0) {
+                    _lastMidBox = midBox;
+                    _lastMidDirtyMask = (midObj as DependencyObject).DepPropEpoch();
+                } else if (midObj != null && ParseUtil.IsNativeReady()) {
                     _lastMidBox = midBox;
                     _lastMidDirtyMask = Reflect_GetDirtyMask(midObj);
                     midIsNonUiObservable = _lastMidDirtyMask >= 0;
@@ -2320,6 +2331,24 @@ public static class BindingEngine {
             }
         }
         return false;
+    }
+
+    public static bool ReevaluateNonTriggerBinding(UIElement target, string prop) {
+        if (target == null || prop == null || prop.Length == 0) { return false; }
+        bool found = false;
+        if (target._ownBindingsBox is ElementBindingList) {
+            BindingEntry[] own = (target._ownBindingsBox as ElementBindingList).Items;
+            for (int i = 0; i < own.Length; i += 1) {
+                BindingEntry e = own[i];
+                if (e != null && !e._isTriggerBinding && e.Target == target && e.TargetProp == prop) {
+                    e.LastDirtyMask = -1;
+                    e.OneTimeDone = false;
+                    e.Evaluate();
+                    found = true;
+                }
+            }
+        }
+        return found;
     }
 
     public static void UnbindTriggerProperty(UIElement target, string prop) {

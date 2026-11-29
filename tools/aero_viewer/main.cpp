@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -13,6 +14,7 @@
 #include "aero/app/AeroAppHost.hpp"
 #include "aero/app/AppBootstrap.hpp"
 #include "aero/core/StringUtils.hpp"
+#include "aero/host/RenderContextFactory.hpp"
 #include "aero/runtime/AeroExecutionDomains.hpp"
 
 namespace {
@@ -35,8 +37,10 @@ void PrintUsage() {
         "  --O2                    Enable optional MIR optimization (default: off / pure interpreter)\n"
         "  --jit, --stencil-jit    Enable StencilJIT native codegen when available (default: off)\n"
         "  --no-tree-shake         Disable stdlib AST/MIR reachability pruning\n"
-        "  --software              Use low-memory Win32 GDI software presenter instead of OpenGL\n"
-        "  --gpu                   Prefer hardware OpenGL presenter (default)\n"
+        "  --software              Use low-memory software presenter (alias for --backend sw)\n"
+        "  --gpu                   Prefer hardware GPU presenter (alias for --backend auto)\n"
+        "  --backend <name>        Select render backend: auto|d3d11|d3d12|vk|mtl|gl|webgl2|wgpu|sw\n"
+        "  --fixed-dt <sec>        Fixed simulation/animation delta time in seconds (e.g. 0.016667)\n"
         "  --stdlib-dll <path>     Path to aerogui_stdlib DLL (default mode: DLL)\n"
         "  --stdlib-source         Load stdlib from source files instead of aerogui_stdlib DLL\n"
         "  --stdlib <dir>          Path to stdlib root directory (implies --stdlib-source)\n"
@@ -133,6 +137,9 @@ int main(int argc, char** argv) {
     bool disableTreeShake = false;
     bool preferSoftware = false;
     bool softwareFlagSet = false;
+    aero::RequestedBackend requestedBackend = aero::RequestedBackend::Auto;
+    bool backendFlagSet = false;
+    float fixedDtSeconds = 0.0f;
 #ifdef __EMSCRIPTEN__
     bool useStdlibDll = false;
 #else
@@ -215,9 +222,41 @@ int main(int argc, char** argv) {
         } else if (arg == "--software") {
             preferSoftware = true;
             softwareFlagSet = true;
+            requestedBackend = aero::RequestedBackend::Software;
+            backendFlagSet = true;
         } else if (arg == "--gpu") {
             preferSoftware = false;
             softwareFlagSet = true;
+            requestedBackend = aero::RequestedBackend::Auto;
+            backendFlagSet = true;
+        } else if (arg == "--backend" || arg.rfind("--backend=", 0u) == 0u) {
+            const char* v = (arg == "--backend") ? needNext(arg) : (argv[i] + 10);
+            if (!v || *v == '\0') return 2;
+            if (!aero::ParseBackendName(v, requestedBackend)) {
+                std::cerr << "Invalid --backend value '" << v
+                          << "' (expected auto|d3d11|d3d12|vk|mtl|gl|webgl2|wgpu|sw)\n";
+                return 2;
+            }
+            backendFlagSet = true;
+            preferSoftware = (requestedBackend == aero::RequestedBackend::Software);
+            softwareFlagSet = true;
+        } else if (arg == "--fixed-dt" || arg.rfind("--fixed-dt=", 0u) == 0u) {
+            const char* v = (arg == "--fixed-dt") ? needNext(arg) : (argv[i] + 11);
+            if (!v || *v == '\0') {
+                std::cerr << "Invalid --fixed-dt value: " << (v ? v : "") << "\n";
+                return 2;
+            }
+            char* endPtr = nullptr;
+            const double parsed = std::strtod(v, &endPtr);
+            if (endPtr == v || *endPtr != '\0' || !std::isfinite(parsed) || parsed <= 0.0) {
+                std::cerr << "Invalid --fixed-dt value: " << v << "\n";
+                return 2;
+            }
+            fixedDtSeconds = static_cast<float>(parsed);
+            if (!(fixedDtSeconds > 0.0f) || !std::isfinite(fixedDtSeconds)) {
+                std::cerr << "Invalid --fixed-dt value: " << v << "\n";
+                return 2;
+            }
         } else if (arg == "--stdlib-dll") {
             const char* v = needNext(arg);
             if (!v) return 2;
@@ -379,6 +418,13 @@ int main(int argc, char** argv) {
         compileInput.scriptSources.push_back(std::move(sf));
     }
 
+    if (requestedBackend != aero::RequestedBackend::Auto &&
+        !aero::RenderContextFactory::IsBackendRegistered(requestedBackend)) {
+        std::cerr << "Requested backend '" << aero::BackendCliName(requestedBackend)
+                  << "' is not available or registered in this build.\n";
+        return 1;
+    }
+
     hostCfg.viewportWidth = width;
     hostCfg.viewportHeight = height;
     hostCfg.headless = headless;
@@ -387,6 +433,10 @@ int main(int argc, char** argv) {
     if (softwareFlagSet) {
         hostCfg.preferSoftwareRasterizer = preferSoftware;
     }
+    if (backendFlagSet) {
+        hostCfg.requestedBackend = requestedBackend;
+    }
+    hostCfg.fixedDtSeconds = fixedDtSeconds;
     hostCfg.optimizeBytecode = optimizeO2;
     hostCfg.enableStencilJit = enableStencilJit;
     if (!entryName.empty()) {
@@ -423,9 +473,12 @@ int main(int argc, char** argv) {
             ? (100.0 * static_cast<double>(compiledLazy) / static_cast<double>(totalLazy))
             : 0.0;
         const double rssMb = QueryWorkingSetMb();
+        const std::string_view activeBackend = host.ActiveBackendName();
         std::printf(
-            "[PROFILE] mode=%s dll_load_ms=%.2f compile_ms=%.2f link_ms=%.2f first_frame_ms=%.2f total_ms=%.2f lazy_compiled=%zu/%zu (%.1f%%) rss_mb=%.2f\n",
+            "[PROFILE] mode=%s backend=%.*s dll_load_ms=%.2f compile_ms=%.2f link_ms=%.2f first_frame_ms=%.2f total_ms=%.2f lazy_compiled=%zu/%zu (%.1f%%) rss_mb=%.2f\n",
             (cr && cr->usedStdlibDll) ? "dll" : "source",
+            static_cast<int>(activeBackend.size()),
+            activeBackend.data(),
             dllMs,
             compMs,
             lnkMs,
@@ -438,13 +491,15 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
     };
 
+    const float stepDt = (fixedDtSeconds > 0.0f) ? fixedDtSeconds : (1.0f / 60.0f);
+
     if (headless) {
         const std::uint64_t stepCount = framesSet ? std::max<std::uint64_t>(1u, frames) : 1u;
         double firstFrameMs = 0.0;
         const auto tLoop0 = std::chrono::steady_clock::now();
         for (std::uint64_t f = 0u; f < stepCount; ++f) {
             const auto tf0 = std::chrono::steady_clock::now();
-            host.StepFrame(1.0f / 60.0f, f + 1u == stepCount);
+            host.StepFrame(stepDt, f + 1u == stepCount);
             if (f == 0u) {
                 const auto tf1 = std::chrono::steady_clock::now();
                 firstFrameMs = std::chrono::duration<double, std::milli>(tf1 - tf0).count();
@@ -481,8 +536,11 @@ int main(int argc, char** argv) {
                 QueryWorkingSetMb());
             std::fflush(stdout);
         }
+        const std::string_view ab = host.ActiveBackendName();
         std::printf(
-            "aero-viewer headless OK (%ux%u, %llu frames, %zu nodes)\n",
+            "aero-viewer headless OK (backend=%.*s, %ux%u, %llu frames, %zu nodes)\n",
+            static_cast<int>(ab.size()),
+            ab.data(),
             width,
             height,
             static_cast<unsigned long long>(stepCount),
@@ -491,12 +549,15 @@ int main(int argc, char** argv) {
     }
 
     const auto tf0 = std::chrono::steady_clock::now();
-    host.StepFrame(1.0f / 60.0f, true);
+    host.StepFrame(stepDt, true);
     const auto tf1 = std::chrono::steady_clock::now();
     printStartupProfile(std::chrono::duration<double, std::milli>(tf1 - tf0).count());
 
+    const std::string_view ab = host.ActiveBackendName();
     std::printf(
-        "aero-viewer window ready (%ux%u DIP, %ux%u px, %.2fx DPI).\n",
+        "aero-viewer window ready (backend=%.*s, %ux%u DIP, %ux%u px, %.2fx DPI).\n",
+        static_cast<int>(ab.size()),
+        ab.data(),
         host.WindowHost().LogicalWidth(),
         host.WindowHost().LogicalHeight(),
         host.WindowHost().Width(),

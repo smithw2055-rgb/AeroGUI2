@@ -165,7 +165,7 @@ const std::unordered_map<std::uint32_t, std::uint8_t>& CorePropBackingTypes() {
         {104,2},{105,2},{106,2},{107,2},{108,2},{109,2},{110,0},{111,0},{112,0},{113,0},{114,2},{115,2},
         {116,2},{117,0},{119,0},{120,0},{121,0},{122,0},{123,2},{124,2},{125,0},{126,2},{127,2},{128,0},
         {129,0},{138,1},{140,2},{141,0},{149,0},{151,0},{152,0},{153,0},{155,0},{156,0},{157,2},{158,0},{160,0},
-        {161,2},{162,2},{163,2},{164,0},{181,0},{196,0},{197,0},{198,0},{236,0}
+        {161,2},{162,2},{163,2},{164,0},{172,2},{173,0},{179,0},{180,0},{181,0},{188,0},{189,0},{190,2},{192,0},{193,2},{196,0},{197,0},{198,0},{199,2},{200,2},{201,0},{202,2},{236,0},{237,0},{238,2}
     };
     return kMap;
 }
@@ -407,6 +407,38 @@ struct PrebuiltPaintDef {
     std::vector<PrebuiltPaintTrim> trims;
 };
 
+struct PrebuiltNestedInput {
+    std::uint32_t objIdx = 0u;
+    std::uint32_t tk = 0u;
+    std::uint32_t inputId = 0u;
+    float defVal = 0.0f;
+};
+
+struct PrebuiltNestedAnim {
+    std::uint32_t objIdx = 0u;
+    std::uint32_t tk = 0u;
+    std::uint32_t animOrSmId = 0u;
+    float speed = 1.0f;
+    float defTime = 0.0f;
+    bool isPlaying = false;
+    std::vector<PrebuiltNestedInput> smInputs;
+};
+
+struct PrebuiltConstraint {
+    std::uint32_t cObjIdx = 0u;
+    std::uint32_t tk = 0u;
+    std::size_t nodeIdx = 0u;
+    std::uint32_t targetIdx = 0xFFFFFFFFu;
+    float strength = 1.0f;
+    bool offset = false;
+    bool doesCopy = true;
+    float copyFactor = 1.0f;
+    bool doesCopyY = true;
+    float copyFactorY = 1.0f;
+    std::uint32_t srcSpace = 0u;
+    std::uint32_t dstSpace = 0u;
+};
+
 struct PrebuiltArtboard {
     float natW = 500.0f;
     float natH = 200.0f;
@@ -425,6 +457,9 @@ struct PrebuiltArtboard {
     std::vector<std::vector<PrebuiltPaintDef>> shapePaints;
     std::vector<std::size_t> renderOrder;
     std::vector<std::vector<std::size_t>> childrenOf;
+    std::vector<std::vector<PrebuiltNestedAnim>> nestedDrivers;
+    std::vector<std::vector<PrebuiltConstraint>> nodeConstraints;
+    std::vector<std::size_t> transformOrder;
     std::vector<std::pair<std::uint32_t, RivCubicInterp>> cubicInterps;
     std::vector<PrebuiltAnimation> animations;
     std::vector<PrebuiltStateMachine> stateMachines;
@@ -620,14 +655,64 @@ PrebuiltRiveDocument BuildPrebuiltDocument(const std::vector<RivObject>& allObjs
             nb.sx = o.GetF(16u, 1.0f);
             nb.sy = o.GetF(17u, 1.0f);
             nb.opacity = std::clamp(o.GetF(18u, 1.0f), 0.0f, 1.0f);
-            nb.boneLen = (tk == 40u) ? o.GetF(89u, 0.0f) : 0.0f;
+            nb.boneLen = (tk == 40u || tk == 41u) ? o.GetF(89u, 0.0f) : 0.0f;
             nb.hidden = (o.GetU(129u, 0u) & 1u) != 0u ? 1u : 0u;
             nb.targetAb = (tk == 92u) ? o.GetU(197u, 0xFFFFFFFFu) : 0xFFFFFFFFu;
             ab.nodes[i] = nb;
         }
 
-        // Precompute ancestor clip flags and per-node clips
+        ab.nestedDrivers.resize(compEnd);
+        ab.nodeConstraints.resize(compEnd);
         for (std::size_t i = 0u; i < compEnd; ++i) {
+            const std::uint32_t tk = ab.typeKeys[i];
+            if (tk == 87u || tk == 88u || tk == 89u) {
+                const std::uint32_t pid = ab.parentIds[i];
+                if (pid > 0u && pid < compEnd) {
+                    PrebuiltConstraint c{};
+                    c.cObjIdx = static_cast<std::uint32_t>(i);
+                    c.tk = tk;
+                    c.nodeIdx = pid;
+                    c.targetIdx = objs[i].GetU(173u, 0xFFFFFFFFu);
+                    c.strength = objs[i].GetF(172u, 1.0f);
+                    c.offset = (objs[i].GetU(188u, 0u) != 0u);
+                    c.doesCopy = (objs[i].GetU(189u, 1u) != 0u);
+                    c.copyFactor = objs[i].GetF(190u, 1.0f);
+                    c.doesCopyY = (objs[i].GetU(192u, 1u) != 0u);
+                    c.copyFactorY = objs[i].GetF(193u, 1.0f);
+                    c.srcSpace = objs[i].GetU(179u, 0u);
+                    c.dstSpace = objs[i].GetU(180u, 0u);
+                    ab.nodeConstraints[pid].push_back(c);
+                }
+            }
+            if (tk == 92u) {
+                for (std::size_t ch : ab.childrenOf[i]) {
+                    const std::uint32_t ctk = ab.typeKeys[ch];
+                    if (ctk != 95u && ctk != 96u && ctk != 98u) continue;
+                    PrebuiltNestedAnim drv{};
+                    drv.objIdx = static_cast<std::uint32_t>(ch);
+                    drv.tk = ctk;
+                    drv.animOrSmId = objs[ch].GetU(198u, 0u);
+                    drv.speed = objs[ch].GetF(199u, 1.0f);
+                    if (std::fabs(drv.speed) < 1e-4f) drv.speed = 1.0f;
+                    drv.isPlaying = (objs[ch].GetU(201u, 1u) != 0u);
+                    drv.defTime = objs[ch].GetF(202u, 0.0f);
+                    if (ctk == 95u) {
+                        for (std::size_t gch : ab.childrenOf[ch]) {
+                            const std::uint32_t gtk = ab.typeKeys[gch];
+                            if (gtk != 123u && gtk != 124u) continue;
+                            PrebuiltNestedInput ni{};
+                            ni.objIdx = static_cast<std::uint32_t>(gch);
+                            ni.tk = gtk;
+                            ni.inputId = objs[gch].GetU(239u, 0u);
+                            ni.defVal = (gtk == 123u)
+                                ? ((objs[gch].GetU(237u, 0u) != 0u) ? 1.0f : 0.0f)
+                                : objs[gch].GetF(238u, 0.0f);
+                            drv.smInputs.push_back(ni);
+                        }
+                    }
+                    ab.nestedDrivers[i].push_back(std::move(drv));
+                }
+            }
             for (std::size_t ch : ab.childrenOf[i]) {
                 if (ab.typeKeys[ch] == 42u) {
                     PrebuiltClipRef cr{};
@@ -649,6 +734,58 @@ PrebuiltRiveDocument BuildPrebuiltDocument(const std::vector<RivObject>& allObjs
         };
         if (compEnd > 0u) {
             propagateClips(propagateClips, 0u, 0u);
+        }
+
+        // Precompute topological transform evaluation order (parents & constraint targets before dependents)
+        if (compEnd > 1u) {
+            std::vector<std::vector<std::size_t>> depAdj(compEnd);
+            std::vector<std::uint32_t> inDeg(compEnd, 0u);
+            for (std::size_t i = 1u; i < compEnd; ++i) {
+                const std::size_t pid = ab.parentIds[i];
+                if (pid > 0u && pid < compEnd && pid != i) {
+                    depAdj[pid].push_back(i);
+                    ++inDeg[i];
+                }
+                for (const PrebuiltConstraint& c : ab.nodeConstraints[i]) {
+                    if (c.targetIdx > 0u && c.targetIdx < compEnd && c.targetIdx != i) {
+                        depAdj[c.targetIdx].push_back(i);
+                        ++inDeg[i];
+                    }
+                }
+            }
+            // Min-heap so tie-breaking preserves ascending component order
+            std::vector<std::size_t> ready;
+            ready.reserve(compEnd);
+            auto cmpGreater = [](std::size_t a, std::size_t b) noexcept { return a > b; };
+            for (std::size_t i = 1u; i < compEnd; ++i) {
+                if (inDeg[i] == 0u) {
+                    ready.push_back(i);
+                }
+            }
+            std::make_heap(ready.begin(), ready.end(), cmpGreater);
+            ab.transformOrder.reserve(compEnd - 1u);
+            std::vector<std::uint8_t> emitted(compEnd, 0u);
+            while (!ready.empty()) {
+                std::pop_heap(ready.begin(), ready.end(), cmpGreater);
+                const std::size_t u = ready.back();
+                ready.pop_back();
+                if (emitted[u]) continue;
+                emitted[u] = 1u;
+                ab.transformOrder.push_back(u);
+                for (std::size_t v : depAdj[u]) {
+                    if (inDeg[v] > 0u && --inDeg[v] == 0u) {
+                        ready.push_back(v);
+                        std::push_heap(ready.begin(), ready.end(), cmpGreater);
+                    }
+                }
+            }
+            if (ab.transformOrder.size() + 1u < compEnd) {
+                for (std::size_t i = 1u; i < compEnd; ++i) {
+                    if (!emitted[i]) {
+                        ab.transformOrder.push_back(i);
+                    }
+                }
+            }
         }
 
         // Prebuild path geometry & skinning tables
@@ -758,10 +895,11 @@ PrebuiltRiveDocument BuildPrebuiltDocument(const std::vector<RivObject>& allObjs
                 ab.bgPaints.push_back(BuildPrebuiltPaintDef(objs, ab.childrenOf, bgPaintIdx));
             }
         }
+        std::vector<std::size_t> baseOrder;
         for (std::size_t i = compEnd; i-- > 1u;) {
             const std::uint32_t tk = ab.typeKeys[i];
             if (tk != 92u && tk != 3u) continue;
-            ab.renderOrder.push_back(i);
+            baseOrder.push_back(i);
             if (tk == 3u) {
                 std::vector<PrebuiltPaintDef> sp;
                 for (std::size_t pIdx : ab.childrenOf[i]) {
@@ -772,6 +910,79 @@ PrebuiltRiveDocument BuildPrebuiltDocument(const std::vector<RivObject>& allObjs
                 }
                 ab.shapePaintIndex[i] = static_cast<std::int32_t>(ab.shapePaints.size());
                 ab.shapePaints.push_back(std::move(sp));
+            }
+        }
+
+        // Apply Rive DrawRules (49) / DrawTarget (48) draw-order overrides.
+        // Hierarchy order is front-to-back, while baseOrder is back-to-front:
+        // placement == 0 (Before target in hierarchy) => draw AFTER (in front of) target in back-to-front order.
+        // placement == 1 (After target in hierarchy)  => draw BEFORE (behind) target in back-to-front order.
+        struct ResolvedDrawRule {
+            std::uint32_t targetDrawable = 0xFFFFFFFFu;
+            std::uint32_t placement = 0u;
+        };
+        std::vector<ResolvedDrawRule> nodeRule(compEnd);
+        bool anyDrawRule = false;
+        for (std::size_t i = 1u; i < compEnd; ++i) {
+            if (ab.typeKeys[i] != 49u) continue;
+            const std::uint32_t owner = ab.parentIds[i];
+            const std::uint32_t activeTarget = objs[i].GetU(121u, 0xFFFFFFFFu);
+            if (owner > 0u && owner < compEnd &&
+                activeTarget < compEnd && ab.typeKeys[activeTarget] == 48u) {
+                const std::uint32_t targetDrawable = objs[activeTarget].GetU(119u, 0xFFFFFFFFu);
+                const std::uint32_t placement = objs[activeTarget].GetU(120u, 0u);
+                if (targetDrawable > 0u && targetDrawable < compEnd &&
+                    (ab.typeKeys[targetDrawable] == 3u || ab.typeKeys[targetDrawable] == 92u)) {
+                    nodeRule[owner] = ResolvedDrawRule{targetDrawable, placement};
+                    anyDrawRule = true;
+                }
+            }
+        }
+        if (!anyDrawRule) {
+            ab.renderOrder = std::move(baseOrder);
+        } else {
+            std::vector<std::uint8_t> moved(compEnd, 0u);
+            std::vector<std::vector<std::size_t>> drawBefore(compEnd);
+            std::vector<std::vector<std::size_t>> drawAfter(compEnd);
+            for (const std::size_t d : baseOrder) {
+                ResolvedDrawRule found{};
+                for (std::size_t anc = d; anc > 0u && anc < compEnd; anc = ab.parentIds[anc]) {
+                    if (nodeRule[anc].targetDrawable != 0xFFFFFFFFu) {
+                        found = nodeRule[anc];
+                        break;
+                    }
+                }
+                if (found.targetDrawable != 0xFFFFFFFFu && found.targetDrawable != d) {
+                    moved[d] = 1u;
+                    if (found.placement == 1u) {
+                        drawBefore[found.targetDrawable].push_back(d);
+                    } else {
+                        drawAfter[found.targetDrawable].push_back(d);
+                    }
+                }
+            }
+            ab.renderOrder.reserve(baseOrder.size());
+            std::vector<std::uint8_t> visited(compEnd, 0u);
+            auto emitOrdered = [&](auto& self, std::size_t d) -> void {
+                if (d >= compEnd || visited[d]) return;
+                visited[d] = 1u;
+                for (const std::size_t b : drawBefore[d]) {
+                    self(self, b);
+                }
+                ab.renderOrder.push_back(d);
+                for (const std::size_t a : drawAfter[d]) {
+                    self(self, a);
+                }
+            };
+            for (const std::size_t d : baseOrder) {
+                if (!moved[d]) {
+                    emitOrdered(emitOrdered, d);
+                }
+            }
+            for (const std::size_t d : baseOrder) {
+                if (!visited[d]) {
+                    emitOrdered(emitOrdered, d);
+                }
             }
         }
 
@@ -994,21 +1205,26 @@ void EvaluatePrebuiltAnimation(
     const PrebuiltArtboard& ab,
     std::size_t animIdx,
     float timeSec,
-    RivOverrideTable& overrides) {
+    RivOverrideTable& overrides,
+    bool exactNormalizedScrub = false) {
     if (animIdx >= ab.animations.size()) return;
     const PrebuiltAnimation& anim = ab.animations[animIdx];
     const PrebuiltTimingInfo& ti = anim.timing;
-    const float rawFrames = std::max(0.0f, timeSec) * ti.fps * std::fabs(ti.speed);
     float curFrame = ti.fStart;
-    if (ti.loop == 1u) {
-        float m = std::fmod(rawFrames, ti.fSpan);
-        if (m < 0.0f) m += ti.fSpan;
-        curFrame = ti.fStart + m;
-    } else if (ti.loop == 2u) {
-        const float cyc = std::fmod(rawFrames, 2.0f * ti.fSpan);
-        curFrame = ti.fStart + ((cyc <= ti.fSpan) ? cyc : (2.0f * ti.fSpan - cyc));
+    if (exactNormalizedScrub) {
+        curFrame = ti.fStart + std::clamp(timeSec, 0.0f, 1.0f) * ti.fSpan;
     } else {
-        curFrame = std::clamp(ti.fStart + rawFrames, ti.fStart, ti.fEnd);
+        const float rawFrames = std::max(0.0f, timeSec) * ti.fps * std::fabs(ti.speed);
+        if (ti.loop == 1u) {
+            float m = std::fmod(rawFrames, ti.fSpan);
+            if (m < 0.0f) m += ti.fSpan;
+            curFrame = ti.fStart + m;
+        } else if (ti.loop == 2u) {
+            const float cyc = std::fmod(rawFrames, 2.0f * ti.fSpan);
+            curFrame = ti.fStart + ((cyc <= ti.fSpan) ? cyc : (2.0f * ti.fSpan - cyc));
+        } else {
+            curFrame = std::clamp(ti.fStart + rawFrames, ti.fStart, ti.fEnd);
+        }
     }
 
     for (const PrebuiltPropTrack& trk : anim.tracks) {
@@ -1040,7 +1256,7 @@ void EvaluatePrebuiltAnimation(
             k0 = &propKfs[hitIdx];
             k1 = &propKfs[hitIdx + 1u];
             const float span = k1->frame - k0->frame;
-            if (span > 1e-4f && k0->interp != 1u) {
+            if (span > 1e-4f && k0->interp != 0u) {
                 const float u = (curFrame - k0->frame) / span;
                 localT = (k0->interp == 2u) ? EvalCubicEase(ab.cubicInterps, k0->interpId, u) : u;
             }
@@ -1052,7 +1268,7 @@ void EvaluatePrebuiltAnimation(
             pv.u = static_cast<std::uint64_t>(std::max(0.0f, pv.f));
         } else if (k0->tk == 37u) {
             pv.kind = 3u;
-            pv.u = (k0 == k1 || k0->interp == 1u)
+            pv.u = (k0 == k1 || k0->interp == 0u)
                 ? k0->uVal
                 : LerpArgb(static_cast<std::uint32_t>(k0->uVal), static_cast<std::uint32_t>(k1->uVal), localT);
         } else {
@@ -1064,6 +1280,91 @@ void EvaluatePrebuiltAnimation(
     }
 }
 
+void EvaluateStateMachineOverrides(
+    const PrebuiltArtboard& ab,
+    const PrebuiltStateMachine& sm,
+    float tLoopSec,
+    float tStateSec,
+    const RivInputPairs& inputs,
+    RivOverrideTable& overrides) {
+    float stackInputs[32];
+    std::vector<float> heapInputs;
+    float* smInputVals = stackInputs;
+    const std::size_t inpCount = sm.inputs.size();
+    if (inpCount > 32u) {
+        heapInputs.resize(inpCount);
+        smInputVals = heapInputs.data();
+    }
+    for (std::size_t ii = 0u; ii < inpCount; ++ii) {
+        smInputVals[ii] = LookupInputVal(inputs, sm.inputs[ii].name, sm.inputs[ii].defaultVal);
+    }
+    auto evalConds = [&](const PrebuiltSmTransition& tr) -> bool {
+        for (const auto& [inpId, op, cval] : tr.conds) {
+            if (inpId >= inpCount) return false;
+            const float iv = smInputVals[inpId];
+            if (op == 0u && !(std::fabs(iv - cval) < 0.01f)) return false;
+            if (op == 1u && !(std::fabs(iv - cval) >= 0.01f)) return false;
+            if (op == 2u && !(iv < cval)) return false;
+            if (op == 3u && !(iv <= cval)) return false;
+            if (op == 4u && !(iv > cval)) return false;
+            if (op == 5u && !(iv >= cval)) return false;
+        }
+        return true;
+    };
+    for (const PrebuiltSmLayer& layer : sm.layers) {
+        const auto& states = layer.states;
+        std::size_t curState = layer.entryState;
+        float remStateTime = tStateSec;
+        for (int hop = 0; hop < 8 && curState < states.size(); ++hop) {
+            bool moved = false;
+            const bool isEntry = (states[curState].tk == 63u);
+            float curStateDur = 0.0f;
+            if (!isEntry && states[curState].animId < ab.animations.size()) {
+                curStateDur = ab.animations[states[curState].animId].timing.durationSec;
+            }
+            for (const auto& tr : states[curState].transitions) {
+                if (tr.toState >= states.size() || tr.toState == curState) continue;
+                const bool needsExit = !isEntry && (tr.conds.empty() || (tr.flags & 4u) != 0u);
+                float reqSec = 0.0f;
+                if (needsExit) {
+                    if (tr.exitTime <= 0.0f) reqSec = curStateDur;
+                    else if ((tr.flags & 8u) != 0u) reqSec = curStateDur * std::clamp(tr.exitTime * 0.01f, 0.0f, 1.0f);
+                    else reqSec = std::min(curStateDur, tr.exitTime * 0.001f);
+                    if (remStateTime + 1e-4f < reqSec) continue;
+                }
+                if (evalConds(tr)) {
+                    if (needsExit && states[curState].tk == 61u && states[curState].animId < ab.animations.size()) {
+                        EvaluatePrebuiltAnimation(ab, states[curState].animId, reqSec, overrides);
+                    }
+                    curState = tr.toState;
+                    if (reqSec > 0.0f) remStateTime = std::max(0.0f, remStateTime - reqSec);
+                    moved = true;
+                    break;
+                }
+            }
+            if (!moved) {
+                for (const auto& st : states) {
+                    if (st.tk != 62u) continue;
+                    for (const auto& tr : st.transitions) {
+                        if (!tr.conds.empty() && tr.toState < states.size() && tr.toState != curState && evalConds(tr)) {
+                            curState = tr.toState;
+                            moved = true;
+                            break;
+                        }
+                    }
+                    if (moved) break;
+                }
+            }
+            if (!moved) break;
+        }
+        if (curState < states.size() && states[curState].tk == 61u && states[curState].animId < ab.animations.size()) {
+            const std::size_t aIdx = states[curState].animId;
+            const float useTime = (ab.animations[aIdx].timing.loop != 0u) ? tLoopSec : remStateTime;
+            EvaluatePrebuiltAnimation(ab, aIdx, useTime, overrides);
+        }
+    }
+}
+
 void EvaluateArtboardOverrides(
     const PrebuiltArtboard& ab,
     float tLoopSec,
@@ -1072,80 +1373,7 @@ void EvaluateArtboardOverrides(
     RivOverrideTable& overrides) {
     overrides.Reset(ab.compEnd);
     if (!ab.stateMachines.empty()) {
-        const PrebuiltStateMachine& sm = ab.stateMachines.front();
-        float stackInputs[32];
-        std::vector<float> heapInputs;
-        float* smInputVals = stackInputs;
-        const std::size_t inpCount = sm.inputs.size();
-        if (inpCount > 32u) {
-            heapInputs.resize(inpCount);
-            smInputVals = heapInputs.data();
-        }
-        for (std::size_t ii = 0u; ii < inpCount; ++ii) {
-            smInputVals[ii] = LookupInputVal(inputs, sm.inputs[ii].name, sm.inputs[ii].defaultVal);
-        }
-        auto evalConds = [&](const PrebuiltSmTransition& tr) -> bool {
-            for (const auto& [inpId, op, cval] : tr.conds) {
-                if (inpId >= inpCount) return false;
-                const float iv = smInputVals[inpId];
-                if (op == 0u && !(std::fabs(iv - cval) < 0.01f)) return false;
-                if (op == 1u && !(std::fabs(iv - cval) >= 0.01f)) return false;
-                if (op == 2u && !(iv < cval)) return false;
-                if (op == 3u && !(iv <= cval)) return false;
-                if (op == 4u && !(iv > cval)) return false;
-                if (op == 5u && !(iv >= cval)) return false;
-            }
-            return true;
-        };
-        for (const PrebuiltSmLayer& layer : sm.layers) {
-            const auto& states = layer.states;
-            std::size_t curState = layer.entryState;
-            float remStateTime = tStateSec;
-            for (int hop = 0; hop < 8 && curState < states.size(); ++hop) {
-                bool moved = false;
-                const bool isEntry = (states[curState].tk == 63u);
-                float curStateDur = 0.0f;
-                if (!isEntry && states[curState].animId < ab.animations.size()) {
-                    curStateDur = ab.animations[states[curState].animId].timing.durationSec;
-                }
-                for (const auto& tr : states[curState].transitions) {
-                    if (tr.toState >= states.size() || tr.toState == curState) continue;
-                    const bool needsExit = !isEntry && (tr.conds.empty() || (tr.flags & 4u) != 0u);
-                    float reqSec = 0.0f;
-                    if (needsExit) {
-                        if (tr.exitTime <= 0.0f) reqSec = curStateDur;
-                        else if ((tr.flags & 8u) != 0u) reqSec = curStateDur * std::clamp(tr.exitTime * 0.01f, 0.0f, 1.0f);
-                        else reqSec = std::min(curStateDur, tr.exitTime * 0.001f);
-                        if (remStateTime + 1e-4f < reqSec) continue;
-                    }
-                    if (evalConds(tr)) {
-                        curState = tr.toState;
-                        if (reqSec > 0.0f) remStateTime = std::max(0.0f, remStateTime - reqSec);
-                        moved = true;
-                        break;
-                    }
-                }
-                if (!moved) {
-                    for (const auto& st : states) {
-                        if (st.tk != 62u) continue;
-                        for (const auto& tr : st.transitions) {
-                            if (!tr.conds.empty() && tr.toState < states.size() && tr.toState != curState && evalConds(tr)) {
-                                curState = tr.toState;
-                                moved = true;
-                                break;
-                            }
-                        }
-                        if (moved) break;
-                    }
-                }
-                if (!moved) break;
-            }
-            if (curState < states.size() && states[curState].animId < ab.animations.size()) {
-                const std::size_t aIdx = states[curState].animId;
-                const float useTime = (ab.animations[aIdx].timing.loop != 0u) ? tLoopSec : remStateTime;
-                EvaluatePrebuiltAnimation(ab, aIdx, useTime, overrides);
-            }
-        }
+        EvaluateStateMachineOverrides(ab, ab.stateMachines.front(), tLoopSec, tStateSec, inputs, overrides);
     } else if (!ab.animations.empty()) {
         const float useTime = (ab.animations[0].timing.loop != 0u) ? tLoopSec : tStateSec;
         EvaluatePrebuiltAnimation(ab, 0u, useTime, overrides);
@@ -1175,14 +1403,49 @@ void BuildEvaluatedTreeRecursive(
     const RivInputPairs& inputs,
     int depth,
     EvaluatedArtboardTree& outNode,
-    std::uint64_t& ioPoseHash) {
+    std::uint64_t& ioPoseHash,
+    const std::vector<PrebuiltNestedAnim>* nestedDriversForSelf = nullptr,
+    const RivOverrideTable* parentOverrides = nullptr) {
     if (abIndex >= doc.artboards.size() || depth > 5) return;
     const PrebuiltArtboard& ab = doc.artboards[abIndex];
     const std::size_t compEnd = ab.compEnd;
     if (compEnd == 0u) return;
 
     outNode.abIndex = abIndex;
-    EvaluateArtboardOverrides(ab, tLoopSec, tStateSec, inputs, outNode.overrides);
+    if (nestedDriversForSelf != nullptr && !nestedDriversForSelf->empty() && parentOverrides != nullptr) {
+        outNode.overrides.Reset(compEnd);
+        for (const PrebuiltNestedAnim& drv : *nestedDriversForSelf) {
+            if (drv.tk == 98u) {
+                const float normT = std::clamp(
+                    parentOverrides->IsDirty(drv.objIdx) ? parentOverrides->GetF(drv.objIdx, 202u, drv.defTime) : drv.defTime,
+                    0.0f, 1.0f);
+                EvaluatePrebuiltAnimation(ab, drv.animOrSmId, normT, outNode.overrides, true);
+            } else if (drv.tk == 96u) {
+                const bool playing = parentOverrides->IsDirty(drv.objIdx)
+                    ? (parentOverrides->GetU(drv.objIdx, 201u, drv.isPlaying ? 1u : 0u) != 0u)
+                    : drv.isPlaying;
+                EvaluatePrebuiltAnimation(ab, drv.animOrSmId, playing ? (tLoopSec * drv.speed) : 0.0f, outNode.overrides);
+            } else if (drv.tk == 95u && drv.animOrSmId < ab.stateMachines.size()) {
+                const PrebuiltStateMachine& childSm = ab.stateMachines[drv.animOrSmId];
+                RivInputPairs childInputs;
+                childInputs.reserve(drv.smInputs.size());
+                for (const PrebuiltNestedInput& ni : drv.smInputs) {
+                    if (ni.inputId < childSm.inputs.size()) {
+                        float val = ni.defVal;
+                        if (parentOverrides->IsDirty(ni.objIdx)) {
+                            val = (ni.tk == 123u)
+                                ? (parentOverrides->GetU(ni.objIdx, 237u, ni.defVal >= 0.5f ? 1u : 0u) != 0u ? 1.0f : 0.0f)
+                                : parentOverrides->GetF(ni.objIdx, 238u, ni.defVal);
+                        }
+                        childInputs.emplace_back(childSm.inputs[ni.inputId].name, val);
+                    }
+                }
+                EvaluateStateMachineOverrides(ab, childSm, tLoopSec, tStateSec, childInputs, outNode.overrides);
+            }
+        }
+    } else {
+        EvaluateArtboardOverrides(ab, tLoopSec, tStateSec, inputs, outNode.overrides);
+    }
 
     HashMix64(ioPoseHash, static_cast<std::uint64_t>(abIndex));
     if (!outNode.overrides.pool.empty()) {
@@ -1203,62 +1466,143 @@ void BuildEvaluatedTreeRecursive(
     outNode.worldMats.resize(compEnd);
     outNode.worldOpacity.assign(compEnd, inheritedOpacity);
     outNode.worldHidden.assign(compEnd, 0u);
-    outNode.worldMats[0] = (depth == 0)
-        ? RivMat2D::Multiply(rootTransform, RivMat2D::FromTRS(ab.abOx * ab.natW, ab.abOy * ab.natH, 0.0f, 1.0f, 1.0f))
-        : rootTransform;
 
-    auto computeTransform = [&](auto& self, std::size_t idx) -> void {
-        for (std::size_t ch : ab.childrenOf[idx]) {
-            const std::uint32_t tk = tks[ch];
-            const PrebuiltNodeBase& nb = nodes[ch];
-            float lx = nb.x;
-            float ly = nb.y;
-            float rot = nb.rot;
-            float sx = nb.sx;
-            float sy = nb.sy;
-            float op = nb.opacity;
-            bool selfHidden = (nb.hidden != 0u);
-            if (ov.IsDirty(ch)) {
-                if (tk == 41u) {
-                    lx = ov.GetF(ch, 90u, nb.x);
-                    ly = ov.GetF(ch, 91u, nb.y);
-                } else {
-                    lx = ov.GetF(ch, 13u, nb.x);
-                    ly = ov.GetF(ch, 14u, nb.y);
-                }
-                rot = ov.GetF(ch, 15u, nb.rot);
-                sx = ov.GetF(ch, 16u, nb.sx);
-                sy = ov.GetF(ch, 17u, nb.sy);
-                op = std::clamp(ov.GetF(ch, 18u, nb.opacity), 0.0f, 1.0f);
-                selfHidden = (ov.GetU(ch, 129u, nb.hidden) & 1u) != 0u;
-            }
-            if (tk == 40u && tks[idx] == 40u) {
-                lx = ov.IsDirty(idx) ? ov.GetF(idx, 89u, nodes[idx].boneLen) : nodes[idx].boneLen;
-                ly = 0.0f;
-            }
+    std::vector<RivMat2D> localMats(compEnd);
+    std::vector<RivMat2D> abWorldMats(compEnd);
+    std::vector<float> localX(compEnd, 0.0f);
+    std::vector<float> localY(compEnd, 0.0f);
+    std::vector<float> localRot(compEnd, 0.0f);
+    std::vector<float> localSx(compEnd, 1.0f);
+    std::vector<float> localSy(compEnd, 1.0f);
 
-            outNode.worldMats[ch] = RivMat2D::Multiply(outNode.worldMats[idx], RivMat2D::FromTRS(lx, ly, rot, sx, sy));
-            outNode.worldOpacity[ch] = outNode.worldOpacity[idx] * op;
-            outNode.worldHidden[ch] = (outNode.worldHidden[idx] || selfHidden) ? 1u : 0u;
+    localMats[0] = RivMat2D::FromTRS(ab.abOx * ab.natW, ab.abOy * ab.natH, 0.0f, 1.0f, 1.0f);
+    abWorldMats[0] = localMats[0];
 
-            if (tk == 92u && !outNode.worldHidden[ch] && outNode.worldOpacity[ch] > 0.002f) {
-                const std::uint32_t targetAb = ov.IsDirty(ch) ? ov.GetU(ch, 197u, nb.targetAb) : nb.targetAb;
-                if (targetAb < doc.artboards.size() && targetAb != abIndex) {
-                    const PrebuiltArtboard& childAb = doc.artboards[targetAb];
-                    const RivMat2D nestedWorld = RivMat2D::Multiply(
-                        outNode.worldMats[ch],
-                        RivMat2D::FromTRS(-childAb.abOx * childAb.natW, -childAb.abOy * childAb.natH, 0.0f, 1.0f, 1.0f));
-                    outNode.nestedChildren.emplace_back(ch, EvaluatedArtboardTree{});
-                    BuildEvaluatedTreeRecursive(
-                        doc, targetAb, nestedWorld, outNode.worldOpacity[ch],
-                        tLoopSec, tStateSec, inputs, depth + 1,
-                        outNode.nestedChildren.back().second, ioPoseHash);
-                }
-            }
-            self(self, ch);
-        }
+    auto decomposeMat = [](const RivMat2D& m, float& x, float& y, float& r, float& sx, float& sy) noexcept {
+        x = m.tx;
+        y = m.ty;
+        r = std::atan2(m.xy, m.xx);
+        sx = FastHypot(m.xx, m.xy);
+        const float det = m.xx * m.yy - m.xy * m.yx;
+        sy = (det < 0.0f ? -1.0f : 1.0f) * FastHypot(m.yx, m.yy);
     };
-    computeTransform(computeTransform, 0u);
+
+    for (const std::size_t ch : ab.transformOrder) {
+        const std::size_t pid = (ab.parentIds[ch] < compEnd) ? ab.parentIds[ch] : 0u;
+        const std::uint32_t tk = tks[ch];
+        const PrebuiltNodeBase& nb = nodes[ch];
+        float lx = nb.x;
+        float ly = nb.y;
+        float rot = nb.rot;
+        float sx = nb.sx;
+        float sy = nb.sy;
+        float op = nb.opacity;
+        bool selfHidden = (nb.hidden != 0u);
+        if (ov.IsDirty(ch)) {
+            if (tk == 41u) {
+                lx = ov.GetF(ch, 90u, nb.x);
+                ly = ov.GetF(ch, 91u, nb.y);
+            } else {
+                lx = ov.GetF(ch, 13u, nb.x);
+                ly = ov.GetF(ch, 14u, nb.y);
+            }
+            rot = ov.GetF(ch, 15u, nb.rot);
+            sx = ov.GetF(ch, 16u, nb.sx);
+            sy = ov.GetF(ch, 17u, nb.sy);
+            op = std::clamp(ov.GetF(ch, 18u, nb.opacity), 0.0f, 1.0f);
+            selfHidden = (ov.GetU(ch, 129u, nb.hidden) & 1u) != 0u;
+        }
+        if (tk == 40u && (tks[pid] == 40u || tks[pid] == 41u)) {
+            lx = ov.IsDirty(pid) ? ov.GetF(pid, 89u, nodes[pid].boneLen) : nodes[pid].boneLen;
+            ly = 0.0f;
+        }
+        localX[ch] = lx;
+        localY[ch] = ly;
+        localRot[ch] = rot;
+        localSx[ch] = sx;
+        localSy[ch] = sy;
+        localMats[ch] = RivMat2D::FromTRS(lx, ly, rot, sx, sy);
+        abWorldMats[ch] = RivMat2D::Multiply(abWorldMats[pid], localMats[ch]);
+        outNode.worldOpacity[ch] = outNode.worldOpacity[pid] * op;
+        outNode.worldHidden[ch] = (outNode.worldHidden[pid] || selfHidden) ? 1u : 0u;
+
+        if (!ab.nodeConstraints[ch].empty()) {
+            for (const PrebuiltConstraint& c : ab.nodeConstraints[ch]) {
+                if (c.targetIdx >= compEnd) continue;
+                const float s = ov.IsDirty(c.cObjIdx) ? ov.GetF(c.cObjIdx, 172u, c.strength) : c.strength;
+                if (std::fabs(s) <= 1e-5f) continue;
+
+                const RivMat2D& tgtMat = (c.srcSpace == 1u) ? localMats[c.targetIdx] : abWorldMats[c.targetIdx];
+                if (c.tk == 87u) {
+                    const float tx = tgtMat.tx;
+                    const float ty = tgtMat.ty;
+                    if (c.dstSpace == 1u) {
+                        const float ox = c.offset ? localX[ch] : 0.0f;
+                        const float oy = c.offset ? localY[ch] : 0.0f;
+                        const float dx = c.doesCopy ? (tx * c.copyFactor + ox) : localX[ch];
+                        const float dy = c.doesCopyY ? (ty * c.copyFactorY + oy) : localY[ch];
+                        const float nx = localX[ch] + (dx - localX[ch]) * s;
+                        const float ny = localY[ch] + (dy - localY[ch]) * s;
+                        abWorldMats[pid].Transform(nx, ny, abWorldMats[ch].tx, abWorldMats[ch].ty);
+                    } else {
+                        float offX = 0.0f;
+                        float offY = 0.0f;
+                        if (c.offset) {
+                            const RivMat2D& pm = abWorldMats[pid];
+                            offX = pm.xx * localX[ch] + pm.yx * localY[ch];
+                            offY = pm.xy * localX[ch] + pm.yy * localY[ch];
+                        }
+                        const float wx = abWorldMats[ch].tx;
+                        const float wy = abWorldMats[ch].ty;
+                        const float dx = c.doesCopy ? (tx * c.copyFactor + offX) : wx;
+                        const float dy = c.doesCopyY ? (ty * c.copyFactorY + offY) : wy;
+                        abWorldMats[ch].tx = wx + (dx - wx) * s;
+                        abWorldMats[ch].ty = wy + (dy - wy) * s;
+                    }
+                } else {
+                    float wx = 0.0f, wy = 0.0f, wRot = 0.0f, wSx = 1.0f, wSy = 1.0f;
+                    float tx = 0.0f, ty = 0.0f, tRot = 0.0f, tSx = 1.0f, tSy = 1.0f;
+                    decomposeMat(abWorldMats[ch], wx, wy, wRot, wSx, wSy);
+                    decomposeMat(tgtMat, tx, ty, tRot, tSx, tSy);
+                    if (c.tk == 88u) {
+                        const float dsx = c.doesCopy ? (tSx * c.copyFactor * (c.offset ? localSx[ch] : 1.0f)) : wSx;
+                        const float dsy = c.doesCopyY ? (tSy * c.copyFactorY * (c.offset ? localSy[ch] : 1.0f)) : wSy;
+                        wSx = wSx + (dsx - wSx) * s;
+                        wSy = wSy + (dsy - wSy) * s;
+                    } else if (c.tk == 89u) {
+                        const float dr = c.doesCopy ? (tRot * c.copyFactor + (c.offset ? localRot[ch] : 0.0f)) : wRot;
+                        const float diff = std::remainder(dr - wRot, 6.28318530718f);
+                        wRot = wRot + diff * s;
+                    }
+                    abWorldMats[ch] = RivMat2D::FromTRS(wx, wy, wRot, wSx, wSy);
+                }
+            }
+        }
+    }
+
+    for (std::size_t k = 0u; k < compEnd; ++k) {
+        outNode.worldMats[k] = RivMat2D::Multiply(rootTransform, abWorldMats[k]);
+    }
+
+    for (std::size_t ch = 1u; ch < compEnd; ++ch) {
+        if (tks[ch] == 92u && !outNode.worldHidden[ch] && outNode.worldOpacity[ch] > 0.002f) {
+            const std::uint32_t targetAb = ov.IsDirty(ch) ? ov.GetU(ch, 197u, nodes[ch].targetAb) : nodes[ch].targetAb;
+            if (targetAb < doc.artboards.size() && targetAb != abIndex) {
+                const PrebuiltArtboard& childAb = doc.artboards[targetAb];
+                const RivMat2D nestedWorld = RivMat2D::Multiply(
+                    outNode.worldMats[ch],
+                    RivMat2D::FromTRS(-childAb.abOx * childAb.natW, -childAb.abOy * childAb.natH, 0.0f, 1.0f, 1.0f));
+                outNode.nestedChildren.emplace_back(ch, EvaluatedArtboardTree{});
+                const std::vector<PrebuiltNestedAnim>* drvPtr =
+                    (ch < ab.nestedDrivers.size() && !ab.nestedDrivers[ch].empty()) ? &ab.nestedDrivers[ch] : nullptr;
+                BuildEvaluatedTreeRecursive(
+                    doc, targetAb, nestedWorld, outNode.worldOpacity[ch],
+                    tLoopSec, tStateSec, inputs, depth + 1,
+                    outNode.nestedChildren.back().second, ioPoseHash,
+                    drvPtr, &outNode.overrides);
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -1971,10 +2315,8 @@ void RenderArtboardEvaluated(
     if (compEnd == 0u) return;
 
     auto& rsc = ThreadRasterScratch();
-    const float rScale = 0.5f * (FastHypot(rootTransform.xx, rootTransform.xy) + FastHypot(rootTransform.yx, rootTransform.yy));
-    const float maxAllowedJump = 120.0f * std::max(0.25f, rScale);
 
-    auto collectShapeSubpaths = [&](std::size_t shapeOrNodeIdx, std::vector<RivSubpath>& outPaths) {
+    auto collectShapeSubpaths = [&](std::size_t shapeOrNodeIdx, std::vector<RivSubpath>& outPaths, bool includeChildShapes = false) {
         auto walk = [&](auto& self, std::size_t cur) -> void {
             const std::int32_t pIdx = ab.pathDataIndex[cur];
             if (pIdx >= 0) {
@@ -1992,7 +2334,7 @@ void RenderArtboardEvaluated(
                     rsc.skinDeformMats.clear();
                     const bool hasSkin = (pd.skinBones.size() > 1u);
                     if (hasSkin) {
-                        rsc.skinDeformMats.push_back(pd.skinBones[0].invBindMulSkinBind);
+                        rsc.skinDeformMats.push_back(pm);
                         for (std::size_t bi = 1u; bi < pd.skinBones.size(); ++bi) {
                             const PrebuiltSkinBone& sb = pd.skinBones[bi];
                             const RivMat2D& bWorld = (sb.boneId < compEnd) ? worldMats[sb.boneId] : worldMats[0];
@@ -2005,7 +2347,7 @@ void RenderArtboardEvaluated(
                         for (unsigned b = 0u; b < 4u; ++b) {
                             const float w = static_cast<float>((vals >> (b * 8u)) & 0xFFu) / 255.0f;
                             const std::size_t bi = static_cast<std::size_t>((idxs >> (b * 8u)) & 0xFFu);
-                            if (w > 0.0f && bi > 0u && bi < rsc.skinDeformMats.size()) {
+                            if (w > 0.0f && bi < rsc.skinDeformMats.size()) {
                                 float tx = 0.0f, ty = 0.0f;
                                 rsc.skinDeformMats[bi].Transform(pt.x, pt.y, tx, ty);
                                 acc.x += tx * w;
@@ -2017,6 +2359,11 @@ void RenderArtboardEvaluated(
                             RivVec2 wpt{};
                             pm.Transform(pt.x, pt.y, wpt.x, wpt.y);
                             return wpt;
+                        }
+                        if (std::fabs(wSum - 1.0f) > 1e-3f) {
+                            const float invW = 1.0f / wSum;
+                            acc.x *= invW;
+                            acc.y *= invW;
                         }
                         return acc;
                     };
@@ -2082,9 +2429,9 @@ void RenderArtboardEvaluated(
                                     sv.inPt = deformPt(vd.inPt, vVals, vIdxs);
                                     sv.outPt = deformPt(vd.outPt, vVals, vIdxs);
                                 }
-                                RivVec2 unsk{};
-                                pm.Transform(vd.pos.x, vd.pos.y, unsk.x, unsk.y);
-                                if (FastHypot(sv.pos.x - unsk.x, sv.pos.y - unsk.y) > maxAllowedJump) {
+                                if (!std::isfinite(sv.pos.x) || !std::isfinite(sv.pos.y) ||
+                                    !std::isfinite(sv.inPt.x) || !std::isfinite(sv.inPt.y) ||
+                                    !std::isfinite(sv.outPt.x) || !std::isfinite(sv.outPt.y)) {
                                     canUseSkin = false;
                                 }
                                 rsc.skinnedVerts.push_back(sv);
@@ -2180,7 +2527,7 @@ void RenderArtboardEvaluated(
             }
             for (std::size_t sub : childrenOf[cur]) {
                 const std::uint32_t stk = tks[sub];
-                if (stk != 3u && stk != 92u && stk != 20u && stk != 24u && stk != 42u) {
+                if (stk != 92u && stk != 20u && stk != 24u && stk != 42u && (includeChildShapes || stk != 3u)) {
                     self(self, sub);
                 }
             }
@@ -2391,22 +2738,21 @@ void RenderArtboardEvaluated(
     }
 
     const float rootScale = 0.5f * (FastHypot(rootTransform.xx, rootTransform.xy) + FastHypot(rootTransform.yx, rootTransform.yy));
-    std::size_t nestedCursor = node.nestedChildren.size();
     RivPaint shapePaint{};
 
     for (const std::size_t i : ab.renderOrder) {
         if (worldHidden[i] || worldOpacity[i] <= 0.002f) continue;
         if (tks[i] == 92u) {
-            while (nestedCursor > 0u && node.nestedChildren[nestedCursor - 1u].first > i) {
-                --nestedCursor;
-            }
-            if (nestedCursor > 0u && node.nestedChildren[nestedCursor - 1u].first == i) {
-                const EvaluatedArtboardTree& childTree = node.nestedChildren[--nestedCursor].second;
-                const PrebuiltArtboard& childAb = doc.artboards[childTree.abIndex];
-                const RivMat2D nestedWorld = RivMat2D::Multiply(
-                    worldMats[i],
-                    RivMat2D::FromTRS(-childAb.abOx * childAb.natW, -childAb.abOy * childAb.natH, 0.0f, 1.0f, 1.0f));
-                RenderArtboardEvaluated(doc, childTree, nestedWorld, surfW, surfH, surfPremulU8, depth + 1);
+            for (const auto& nc : node.nestedChildren) {
+                if (nc.first == i) {
+                    const EvaluatedArtboardTree& childTree = nc.second;
+                    const PrebuiltArtboard& childAb = doc.artboards[childTree.abIndex];
+                    const RivMat2D nestedWorld = RivMat2D::Multiply(
+                        worldMats[i],
+                        RivMat2D::FromTRS(-childAb.abOx * childAb.natW, -childAb.abOy * childAb.natH, 0.0f, 1.0f, 1.0f));
+                    RenderArtboardEvaluated(doc, childTree, nestedWorld, surfW, surfH, surfPremulU8, depth + 1);
+                    break;
+                }
             }
             continue;
         }
@@ -2421,8 +2767,9 @@ void RenderArtboardEvaluated(
         if (rsc.shapePaths.empty()) continue;
 
         rsc.activeClips.clear();
+        bool clippedOut = false;
         if (ab.hasClipInAncestors[i] != 0u) {
-            for (std::size_t anc = i; anc != 0u && anc < compEnd; anc = ab.parentIds[anc]) {
+            for (std::size_t anc = i; anc != 0u && anc < compEnd && !clippedOut; anc = ab.parentIds[anc]) {
                 for (const PrebuiltClipRef& cr : ab.nodeClips[anc]) {
                     const bool enabled = ov.IsDirty(cr.clipObjIdx)
                         ? (ov.GetU(cr.clipObjIdx, 94u, cr.enabled ? 1u : 0u) != 0u)
@@ -2447,7 +2794,7 @@ void RenderArtboardEvaluated(
                         clipMaskCache.emplace_back(clipKey, ClipMaskBuf{});
                         foundMask = &clipMaskCache.back().second;
                         rsc.clipPaths.clear();
-                        collectShapeSubpaths(srcId, rsc.clipPaths);
+                        collectShapeSubpaths(srcId, rsc.clipPaths, true);
                         if (!rsc.clipPaths.empty()) {
                             RasterizeCoverageMaskIntoBuffer(
                                 surfW, surfH, rsc.clipPaths, clipEo,
@@ -2458,10 +2805,14 @@ void RenderArtboardEvaluated(
                     }
                     if (foundMask->w > 0 && foundMask->h > 0) {
                         rsc.activeClips.push_back(foundMask);
+                    } else {
+                        clippedOut = true;
+                        break;
                     }
                 }
             }
         }
+        if (clippedOut) continue;
 
         const RivMat2D& shapeMat = worldMats[i];
         const float shapeScale = 0.5f * (FastHypot(shapeMat.xx, shapeMat.xy) + FastHypot(shapeMat.yx, shapeMat.yy));
@@ -2609,19 +2960,22 @@ bool RenderRiveParamsToImageIfChanged(
     const PrebuiltArtboard& mainAb = doc.artboards[0];
     const float natW = mainAb.natW;
     const float natH = mainAb.natH;
+    constexpr int kMaxRiveDim = 1920;
     float scale = 1.0f;
-    const float maxDim = std::max(natW, natH);
-    if (maxDim > 640.0f) {
-        scale = 640.0f / maxDim;
-    }
     if (reqW >= 16.0f && reqH >= 16.0f) {
         const float maxW = std::max(64.0f, reqW);
         const float maxH = std::max(64.0f, reqH);
-        const float fitScale = std::min(maxW / natW, maxH / natH);
-        scale = std::min(scale, fitScale);
+        const float fitScale = (request.stretch == Stretch::UniformToFill)
+            ? std::max(maxW / natW, maxH / natH)
+            : std::min(maxW / natW, maxH / natH);
+        scale = fitScale;
     }
-    const int surfW = std::clamp(static_cast<int>(std::lround(natW * scale)), 1, 640);
-    const int surfH = std::clamp(static_cast<int>(std::lround(natH * scale)), 1, 640);
+    const float maxDim = std::max(natW * scale, natH * scale);
+    if (maxDim > static_cast<float>(kMaxRiveDim)) {
+        scale *= static_cast<float>(kMaxRiveDim) / maxDim;
+    }
+    const int surfW = std::clamp(static_cast<int>(std::lround(natW * scale)), 1, kMaxRiveDim);
+    const int surfH = std::clamp(static_cast<int>(std::lround(natH * scale)), 1, kMaxRiveDim);
 
     const RivMat2D rootMat = RivMat2D::FromTRS(
         0.0f, 0.0f, 0.0f,
@@ -2688,7 +3042,7 @@ bool RenderRiveParamsToImageIfChanged(
             std::memcpy(d, &outPx, 4u);
         }
     }
-    if (sc.surfPremulU8.capacity() > 1536u * 1024u) {
+    if (sc.surfPremulU8.capacity() > 12u * 1024u * 1024u) {
         std::vector<std::uint8_t>().swap(sc.surfPremulU8);
     }
     outChanged = true;

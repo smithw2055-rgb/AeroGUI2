@@ -6,8 +6,10 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
+#include "aero/foundation/ColorEncoding.hpp"
 #include "aero/render/PagedRenderTree.hpp"
 #include "aero/render/ZeroCopyGpuStream.hpp"
 
@@ -169,6 +171,8 @@ struct GlFunctionTable {
     void (AERO_GL_APIENTRY *UseProgram)(AeroGLuint program) = nullptr;
     AeroGLint (AERO_GL_APIENTRY *GetUniformLocation)(AeroGLuint program, const AeroGLchar* name) = nullptr;
     void (AERO_GL_APIENTRY *Uniform1i)(AeroGLint location, AeroGLint v0) = nullptr;
+    void (AERO_GL_APIENTRY *Uniform1ui)(AeroGLint location, AeroGLuint v0) = nullptr;
+    void (AERO_GL_APIENTRY *Uniform1f)(AeroGLint location, AeroGLfloat v0) = nullptr;
     void (AERO_GL_APIENTRY *Uniform2f)(AeroGLint location, AeroGLfloat v0, AeroGLfloat v1) = nullptr;
     void (AERO_GL_APIENTRY *Uniform4f)(
         AeroGLint location,
@@ -232,9 +236,97 @@ struct GlFunctionTable {
         AeroGLint level) = nullptr;
     AeroGLenum (AERO_GL_APIENTRY *CheckFramebufferStatus)(AeroGLenum target) = nullptr;
 
+    // Optional extended GL3.3 / WebGL2 entry points for RHI state save/restore & GPU copies
+    void (AERO_GL_APIENTRY *DisableVertexAttribArray)(AeroGLuint index) = nullptr;
+    void (AERO_GL_APIENTRY *VertexAttrib1f)(AeroGLuint index, AeroGLfloat v0) = nullptr;
+    void (AERO_GL_APIENTRY *GetIntegerv)(AeroGLenum pname, AeroGLint* data) = nullptr;
+    AeroGLboolean (AERO_GL_APIENTRY *IsEnabled)(AeroGLenum cap) = nullptr;
+    void (AERO_GL_APIENTRY *BlendEquationSeparate)(AeroGLenum modeRGB, AeroGLenum modeAlpha) = nullptr;
+    void (AERO_GL_APIENTRY *BlitFramebuffer)(
+        AeroGLint srcX0,
+        AeroGLint srcY0,
+        AeroGLint srcX1,
+        AeroGLint srcY1,
+        AeroGLint dstX0,
+        AeroGLint dstY0,
+        AeroGLint dstX1,
+        AeroGLint dstY1,
+        AeroGLbitfield mask,
+        AeroGLenum filter) = nullptr;
+    void (AERO_GL_APIENTRY *CopyTexSubImage2D)(
+        AeroGLenum target,
+        AeroGLint level,
+        AeroGLint xoffset,
+        AeroGLint yoffset,
+        AeroGLint x,
+        AeroGLint y,
+        AeroGLsizei width,
+        AeroGLsizei height) = nullptr;
+    void (AERO_GL_APIENTRY *CompressedTexImage2D)(
+        AeroGLenum target,
+        AeroGLint level,
+        AeroGLenum internalFormat,
+        AeroGLsizei width,
+        AeroGLsizei height,
+        AeroGLint border,
+        AeroGLsizei imageSize,
+        const void* data) = nullptr;
+    void (AERO_GL_APIENTRY *CompressedTexSubImage2D)(
+        AeroGLenum target,
+        AeroGLint level,
+        AeroGLint xoffset,
+        AeroGLint yoffset,
+        AeroGLsizei width,
+        AeroGLsizei height,
+        AeroGLenum format,
+        AeroGLsizei imageSize,
+        const void* data) = nullptr;
+    void (AERO_GL_APIENTRY *Uniform3f)(
+        AeroGLint location,
+        AeroGLfloat v0,
+        AeroGLfloat v1,
+        AeroGLfloat v2) = nullptr;
+    void (AERO_GL_APIENTRY *Uniform1fv)(
+        AeroGLint location,
+        AeroGLsizei count,
+        const AeroGLfloat* value) = nullptr;
+    void (AERO_GL_APIENTRY *Uniform2fv)(
+        AeroGLint location,
+        AeroGLsizei count,
+        const AeroGLfloat* value) = nullptr;
+    void (AERO_GL_APIENTRY *Uniform3fv)(
+        AeroGLint location,
+        AeroGLsizei count,
+        const AeroGLfloat* value) = nullptr;
+    void (AERO_GL_APIENTRY *Uniform4fv)(
+        AeroGLint location,
+        AeroGLsizei count,
+        const AeroGLfloat* value) = nullptr;
+    void (AERO_GL_APIENTRY *Uniform1iv)(
+        AeroGLint location,
+        AeroGLsizei count,
+        const AeroGLint* value) = nullptr;
+    void (AERO_GL_APIENTRY *Uniform1uiv)(
+        AeroGLint location,
+        AeroGLsizei count,
+        const AeroGLuint* value) = nullptr;
+
     [[nodiscard]] bool IsComplete() const noexcept;
     [[nodiscard]] bool HasFramebufferSupport() const noexcept;
 };
+
+[[nodiscard]] bool LoadDynamicGlFunctionTable(
+    bool includeFallbackEglAndGles,
+    GlFunctionTable& outTable,
+    void*& outGlHandle,
+    void*& outEglHandle,
+    void*& outGlesHandle,
+    std::string& outError) noexcept;
+
+void UnloadDynamicGlLibraryHandles(
+    void*& ioGlHandle,
+    void*& ioEglHandle,
+    void*& ioGlesHandle) noexcept;
 
 // Build static Quad Index Buffer mapping each 4-vertex quad (v0, v1, v2, v3)
 // into 6 triangle indices (v0, v1, v2, v0, v2, v3) for GL_TRIANGLES rendering.
@@ -426,6 +518,13 @@ public:
     [[nodiscard]] std::size_t RingBufferByteCapacity() const noexcept { return ringBufferBytes_; }
     [[nodiscard]] std::size_t ClipWRingBufferByteCapacity() const noexcept { return clipWRingBufferBytes_; }
 
+    void SetColorPipelineConfig(OutputColorEncoding encoding, float paperWhiteNits = 80.0f) noexcept {
+        colorEncoding_ = encoding;
+        paperWhiteNits_ = paperWhiteNits;
+    }
+    [[nodiscard]] OutputColorEncoding ColorEncoding() const noexcept { return colorEncoding_; }
+    [[nodiscard]] AeroGLuint PlasmaProgramHandle() const noexcept { return plasmaProgramId_; }
+
 private:
     struct GlImageSlotState {
         AeroGLuint texId = 0;
@@ -435,6 +534,7 @@ private:
         std::uint64_t lastGlobalRevision = 0;
         bool isExternal = false;
         bool isAlpha8 = false;
+        bool isSrgb = false;
     };
 
     bool LoadDynamicGlEntryPoints();
@@ -446,6 +546,9 @@ private:
     bool EnsureEffectGpuResources(std::uint32_t viewportWidth, std::uint32_t viewportHeight);
     bool EnsureSecondEffectFbo(std::uint32_t viewportWidth, std::uint32_t viewportHeight);
     bool EnsureHalfEffectGpuResources(std::uint32_t viewportWidth, std::uint32_t viewportHeight);
+    bool EnsureBackdropSceneFbo(std::uint32_t viewportWidth, std::uint32_t viewportHeight);
+    bool EnsureSpanResultFbo(std::size_t slotIndex, std::uint32_t viewportWidth, std::uint32_t viewportHeight);
+    AeroGLuint ResolveMtsdfMaskTexture(std::uint64_t pathHash, const PagedRenderTree& tree);
     void DestroyEffectGpuResources() noexcept;
     void BindAeroVertexLayout() noexcept;
     void SyncUnifiedUiAtlas(const PagedRenderTree& tree);
@@ -483,6 +586,18 @@ private:
     AeroGLuint halfEffectFboTexIds_[2]{0u, 0u};
     std::uint32_t halfEffectFboW_ = 0;
     std::uint32_t halfEffectFboH_ = 0;
+    AeroGLuint backdropSceneFboId_ = 0;
+    AeroGLuint backdropSceneTexId_ = 0;
+    std::uint32_t backdropSceneW_ = 0;
+    std::uint32_t backdropSceneH_ = 0;
+    struct SpanResultTarget {
+        AeroGLuint fboId = 0;
+        AeroGLuint texId = 0;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+    };
+    std::vector<SpanResultTarget> spanResultTargets_;
+    std::unordered_map<std::uint64_t, AeroGLuint> mtsdfMaskTexCache_;
     bool halfEffectFailed_ = false;
     bool effectGpuPipelineFailed_ = false;
     AeroGLint uEffectViewportSizeLoc_ = -1;
@@ -506,6 +621,24 @@ private:
     AeroGLint uQuadHalfExtentLoc_ = -1;
     AeroGLint uAtlasSamplerLoc_ = -1;
     AeroGLint uImageSamplerLoc_ = -1;
+    AeroGLint uOutputEncodingLoc_ = -1;
+    AeroGLint uPaperWhiteNitsLoc_ = -1;
+    AeroGLint uGlobalFlagsLoc_ = -1;
+
+    AeroGLuint plasmaProgramId_ = 0;
+    AeroGLint uPlasmaViewportSizeLoc_ = -1;
+    AeroGLint uPlasmaOutputEncodingLoc_ = -1;
+    AeroGLint uPlasmaPaperWhiteNitsLoc_ = -1;
+    AeroGLint uPlasmaGlobalFlagsLoc_ = -1;
+    AeroGLint uPlasmaTex0Loc_ = -1;
+    AeroGLint uPlasmaTex1Loc_ = -1;
+    AeroGLint uPlasmaScaleTimeSeedLoc_ = -1;
+    AeroGLint uPlasmaBaseColorRgbaLoc_ = -1;
+    AeroGLint uPlasmaViewportAndModeLoc_ = -1;
+    AeroGLint uPlasmaUvXformLoc_ = -1;
+
+    OutputColorEncoding colorEncoding_ = OutputColorEncoding::GammaSRGB;
+    float paperWhiteNits_ = 80.0f;
 
     std::size_t maxPagesInRing_ = 0;
     std::size_t ringBufferBytes_ = 0;

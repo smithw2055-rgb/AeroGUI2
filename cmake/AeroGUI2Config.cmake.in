@@ -12,6 +12,10 @@ if(NOT TARGET RealScript::SlimRuntime)
     find_dependency(RealScript CONFIG)
 endif()
 
+if(@AERO_HAS_GAMEPACK_BRIDGE_CMAKE@ AND NOT TARGET RealScript::GameRuntime)
+    find_dependency(RealScriptGamePack CONFIG QUIET HINTS "C:/Projects/Realscript-Gamepack/build")
+endif()
+
 if(NOT TARGET AeroGUI::Foundation)
     include("${CMAKE_CURRENT_LIST_DIR}/AeroGUI2Targets.cmake")
 endif()

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(AeroGUI2 VERSION 3.0.0 LANGUAGES CXX)
+project(AeroGUI2 VERSION 3.0.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -10,6 +10,10 @@ enable_testing()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT MSVC)
+    set(CMAKE_C_STANDARD 99)
+    set(CMAKE_C_STANDARD_REQUIRED ON)
+endif()
 
 if(EMSCRIPTEN)
     option(AERO_BUILD_COMPILER_TOOLS "Build host XAML+RealScript compiler & desktop compiler test suites" OFF)
@@ -58,6 +62,20 @@ if(NOT TARGET RealScript::Frontend)
     set(AERO_BUILD_COMPILER_TOOLS OFF CACHE BOOL "Compiler tools require full RealScript frontend" FORCE)
 endif()
 
+get_filename_component(_aero_default_gamepack_build_dir
+    "${CMAKE_CURRENT_SOURCE_DIR}/../Realscript-Gamepack/build" ABSOLUTE)
+set(REALSCRIPT_GAMEPACK_BUILD_DIR "${_aero_default_gamepack_build_dir}"
+    CACHE PATH "Path to a Realscript-Gamepack build tree containing RealScriptGamePackConfig.cmake")
+if(NOT TARGET RealScript::GameRuntime AND NOT EMSCRIPTEN)
+    find_package(RealScriptGamePack CONFIG QUIET
+        HINTS
+            "${REALSCRIPT_GAMEPACK_BUILD_DIR}"
+            "${_aero_default_gamepack_build_dir}"
+            "C:/Projects/Realscript-Gamepack/build"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../Realscript-Gamepack/build"
+    )
+endif()
+
 function(aero_apply_no_rtti_options target_name)
     if(MSVC)
         target_compile_options(${target_name} PRIVATE /utf-8 /GR-)
@@ -82,6 +100,8 @@ endif()
 add_library(aerogui_foundation STATIC
     src/core/ArbcCodec.cpp
     src/core/ColorParser.cpp
+    src/foundation/ColorEncoding.cpp
+    src/foundation/DefaultProviders.cpp
     src/runtime/AeroExecutionDomains.cpp
     src/runtime/AeroObservableList.cpp
     src/runtime/ScriptBackendFacade.cpp
@@ -103,6 +123,38 @@ target_link_libraries(aerogui_foundation
 aero_apply_no_rtti_options(aerogui_foundation)
 
 # ============================================================================
+# 1b. Build-time Offline Shader Baker (NEVER linked into runtime libraries)
+# ============================================================================
+set(_aero_baked_shaders_inc "${CMAKE_CURRENT_SOURCE_DIR}/src/render/BakedShadersData.inc")
+if(NOT EMSCRIPTEN)
+    add_executable(aero-shader-baker
+        tools/aero_shader_baker/main.cpp
+    )
+    target_compile_features(aero-shader-baker PRIVATE cxx_std_17)
+    aero_apply_default_rtti_options(aero-shader-baker)
+
+    set(_aero_shader_sources
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/AeroCommon.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/AeroUber.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/AeroEffect.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/AeroPlasmaBrush.hlsl"
+    )
+    add_custom_command(
+        OUTPUT "${_aero_baked_shaders_inc}"
+        COMMAND $<TARGET_FILE:aero-shader-baker>
+            --bake-builtins
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+            "${_aero_baked_shaders_inc}"
+        DEPENDS
+            aero-shader-baker
+            ${_aero_shader_sources}
+        COMMENT "Baking authoritative HLSL shaders via aero-shader-baker"
+        VERBATIM
+    )
+    add_custom_target(aero_bake_shaders DEPENDS "${_aero_baked_shaders_inc}")
+endif()
+
+# ============================================================================
 # 2. Render (atlases + PagedRenderTree + rasterizer + GPU) [NO RTTI]
 # ============================================================================
 add_library(aerogui_render STATIC
@@ -117,7 +169,16 @@ add_library(aerogui_render STATIC
     src/render/SoftwareRasterizer.cpp
     src/render/ZeroCopyGpuStream.cpp
     src/render/GpuBackend.cpp
+    src/render/RenderDevice.cpp
+    src/render/TextureProvider.cpp
+    src/render/RenderFramePacket.cpp
+    src/render/UploadRing.cpp
+    src/render/SoftwareRenderDevice.cpp
+    src/render/BakedShaders.cpp
 )
+if(TARGET aero_bake_shaders)
+    add_dependencies(aerogui_render aero_bake_shaders)
+endif()
 add_library(AeroGUI::Render ALIAS aerogui_render)
 target_link_libraries(aerogui_render
     PUBLIC
@@ -129,7 +190,122 @@ endif()
 aero_apply_no_rtti_options(aerogui_render)
 
 # ============================================================================
-# 3. Visual Microkernel (VisualWorld + Drawing + Anim + Input + HostBindings)
+# 2b. RHI Backends (OpenGL 3.3 Core & WebGL2) [NO RTTI]
+# ============================================================================
+if(NOT EMSCRIPTEN)
+    add_library(aerogui_rhi_gl STATIC
+        src/render/rhi/GlRenderDevice.cpp
+    )
+    add_library(AeroGUI::RhiGL ALIAS aerogui_rhi_gl)
+    target_link_libraries(aerogui_rhi_gl
+        PUBLIC
+            aerogui_render
+    )
+    aero_apply_no_rtti_options(aerogui_rhi_gl)
+endif()
+
+option(AERO_BUILD_PORTABLE_WEBGL2 "Build portable WebGl2RenderDevice for desktop C++17 tests" ON)
+if(EMSCRIPTEN OR AERO_BUILD_PORTABLE_WEBGL2)
+    add_library(aerogui_rhi_webgl2 STATIC
+        src/render/rhi/WebGl2RenderDevice.cpp
+    )
+    add_library(AeroGUI::RhiWebGL2 ALIAS aerogui_rhi_webgl2)
+    target_link_libraries(aerogui_rhi_webgl2
+        PUBLIC
+            aerogui_render
+    )
+    if(AERO_BUILD_PORTABLE_WEBGL2 AND NOT EMSCRIPTEN)
+        target_compile_definitions(aerogui_rhi_webgl2 PUBLIC AERO_BUILD_PORTABLE_WEBGL2=1)
+    endif()
+    aero_apply_no_rtti_options(aerogui_rhi_webgl2)
+endif()
+
+if(WIN32)
+    add_library(aerogui_rhi_d3d11 STATIC
+        src/render/rhi/D3D11RenderDevice.cpp
+    )
+    add_library(AeroGUI::RhiD3D11 ALIAS aerogui_rhi_d3d11)
+    target_link_libraries(aerogui_rhi_d3d11
+        PUBLIC
+            aerogui_render
+    )
+    aero_apply_no_rtti_options(aerogui_rhi_d3d11)
+
+    add_library(aerogui_rhi_d3d12 STATIC
+        src/render/rhi/D3D12RenderDevice.cpp
+    )
+    add_library(AeroGUI::RhiD3D12 ALIAS aerogui_rhi_d3d12)
+    target_link_libraries(aerogui_rhi_d3d12
+        PUBLIC
+            aerogui_render
+    )
+    aero_apply_no_rtti_options(aerogui_rhi_d3d12)
+endif()
+
+# ============================================================================
+# 2c. Phase 3 RHI Backends (Vulkan, Metal [APPLE], Portable WebGPU) [NO RTTI]
+# ============================================================================
+if(NOT EMSCRIPTEN)
+    add_library(aerogui_rhi_vulkan STATIC
+        src/render/rhi/VulkanRenderDevice.cpp
+    )
+    add_library(AeroGUI::RhiVulkan ALIAS aerogui_rhi_vulkan)
+    target_link_libraries(aerogui_rhi_vulkan
+        PUBLIC
+            aerogui_render
+    )
+    if(UNIX AND NOT APPLE AND CMAKE_DL_LIBS)
+        target_link_libraries(aerogui_rhi_vulkan PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    aero_apply_no_rtti_options(aerogui_rhi_vulkan)
+endif()
+
+if(APPLE)
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 17)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+    set(CMAKE_OBJCXX_EXTENSIONS OFF)
+
+    add_library(aerogui_rhi_metal STATIC
+        src/render/rhi/MetalRenderDevice.mm
+    )
+    add_library(AeroGUI::RhiMetal ALIAS aerogui_rhi_metal)
+    target_link_libraries(aerogui_rhi_metal
+        PUBLIC
+            aerogui_render
+        PRIVATE
+            "-framework Metal"
+            "-framework QuartzCore"
+            "-framework Foundation"
+            "-framework Cocoa"
+    )
+    target_compile_options(aerogui_rhi_metal PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
+        $<$<COMPILE_LANGUAGE:OBJCXX>:-fno-rtti -fobjc-arc>
+    )
+endif()
+
+option(AERO_BUILD_PORTABLE_WEBGPU "Build portable WebGpuRenderDevice for desktop C++17 tests" ON)
+if(EMSCRIPTEN OR AERO_BUILD_PORTABLE_WEBGPU)
+    add_library(aerogui_rhi_wgpu STATIC
+        src/render/rhi/WebGpuRenderDevice.cpp
+    )
+    add_library(AeroGUI::RhiWebGPU ALIAS aerogui_rhi_wgpu)
+    target_link_libraries(aerogui_rhi_wgpu
+        PUBLIC
+            aerogui_render
+    )
+    if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND CMAKE_DL_LIBS)
+        target_link_libraries(aerogui_rhi_wgpu PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    if(AERO_BUILD_PORTABLE_WEBGPU AND NOT EMSCRIPTEN)
+        target_compile_definitions(aerogui_rhi_wgpu PUBLIC AERO_BUILD_PORTABLE_WEBGPU=1)
+    endif()
+    aero_apply_no_rtti_options(aerogui_rhi_wgpu)
+endif()
+
+# ============================================================================
+# 3. Visual Microkernel (VisualWorld + Drawing + Anim + Input + HostBindings + IView)
 # ============================================================================
 add_library(aerogui_visual STATIC
     src/visual/VisualTree.cpp
@@ -141,6 +317,8 @@ add_library(aerogui_visual STATIC
     src/visual/VisualRenderAdapter.cpp
     src/visual/NativeXmlDomBridge.cpp
     src/visual/VisualHostBindings.cpp
+    src/visual/ViewRuntime.cpp
+    src/bridge/UiDataBus.cpp
 )
 add_library(AeroGUI::Visual ALIAS aerogui_visual)
 target_link_libraries(aerogui_visual
@@ -150,11 +328,44 @@ target_link_libraries(aerogui_visual
 aero_apply_no_rtti_options(aerogui_visual)
 
 # ============================================================================
-# 4. Platform Host (HostDrivers + Win32AudioEngine + NativeWindowHost) [NO RTTI]
+# 3b. Pure C99 ABI Export (AeroGUI::C_API) [NO RTTI, NO HOST/RHI]
+# ============================================================================
+add_library(aerogui_c_api STATIC
+    src/c_api/AeroCApi.cpp
+)
+add_library(AeroGUI::C_API ALIAS aerogui_c_api)
+target_link_libraries(aerogui_c_api
+    PUBLIC
+        aerogui_visual
+)
+aero_apply_no_rtti_options(aerogui_c_api)
+
+# ============================================================================
+# 3c. Optional Realscript-Gamepack Bridge (AeroGUI::GamePackBridge) [NO RTTI]
+# ============================================================================
+if(TARGET RealScript::GameRuntime)
+    add_library(aerogui_gamepack_bridge STATIC
+        src/bridge/GamePackBridge.cpp
+    )
+    add_library(AeroGUI::GamePackBridge ALIAS aerogui_gamepack_bridge)
+    target_link_libraries(aerogui_gamepack_bridge
+        PUBLIC
+            aerogui_visual
+            RealScript::GameRuntime
+    )
+    aero_apply_no_rtti_options(aerogui_gamepack_bridge)
+endif()
+
+# ============================================================================
+# 4. Platform Host (IDisplaySurface + IRenderContext + NativeWindowHost) [NO RTTI]
 # ============================================================================
 add_library(aerogui_host STATIC
     src/host/HostDrivers.cpp
     src/host/Win32AudioEngine.cpp
+    src/host/DisplaySurfaceHeadless.cpp
+    src/host/DisplaySurfaceWin32.cpp
+    src/host/DisplaySurfacePosix.cpp
+    src/host/RenderContext.cpp
     src/host/NativeWindowHost.cpp
 )
 add_library(AeroGUI::Host ALIAS aerogui_host)
@@ -162,6 +373,32 @@ target_link_libraries(aerogui_host
     PUBLIC
         aerogui_visual
 )
+if(TARGET aerogui_rhi_gl)
+    target_link_libraries(aerogui_host PUBLIC aerogui_rhi_gl)
+endif()
+if(TARGET aerogui_rhi_webgl2)
+    target_link_libraries(aerogui_host PUBLIC aerogui_rhi_webgl2)
+endif()
+if(TARGET aerogui_rhi_d3d11)
+    target_link_libraries(aerogui_host PUBLIC aerogui_rhi_d3d11)
+endif()
+if(TARGET aerogui_rhi_d3d12)
+    target_link_libraries(aerogui_host PUBLIC aerogui_rhi_d3d12)
+endif()
+if(TARGET aerogui_rhi_vulkan)
+    target_link_libraries(aerogui_host PUBLIC aerogui_rhi_vulkan)
+endif()
+if(TARGET aerogui_rhi_metal)
+    target_link_libraries(aerogui_host PUBLIC aerogui_rhi_metal)
+endif()
+if(TARGET aerogui_rhi_wgpu)
+    target_link_libraries(aerogui_host PUBLIC aerogui_rhi_wgpu)
+endif()
+if(APPLE)
+    target_sources(aerogui_host PRIVATE src/host/DisplaySurfaceCocoa.mm)
+    target_link_libraries(aerogui_host PRIVATE "-framework Cocoa" "-framework QuartzCore" "-framework Metal")
+    target_compile_options(aerogui_host PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fno-rtti -fobjc-arc>)
+endif()
 if(WIN32)
     target_link_libraries(aerogui_host PRIVATE user32 gdi32 winmm mfplat mfreadwrite mfuuid ole32)
 endif()
@@ -325,6 +562,22 @@ if(NOT EMSCRIPTEN)
             HEIGHT 720
         )
     endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Samples/GameEngineIntegration/main.cpp")
+        add_executable(GameEngineIntegration
+            Samples/GameEngineIntegration/main.cpp
+            Samples/GameEngineIntegration/Scene3DRenderer.cpp
+        )
+        target_include_directories(GameEngineIntegration PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}"
+        )
+        target_link_libraries(GameEngineIntegration PRIVATE aerogui_host)
+        if(TARGET aerogui_gamepack_bridge)
+            target_link_libraries(GameEngineIntegration PRIVATE aerogui_gamepack_bridge)
+            target_compile_definitions(GameEngineIntegration PRIVATE AERO_HAS_GAMEPACK_BRIDGE=1)
+        endif()
+        aero_apply_no_rtti_options(GameEngineIntegration)
+    endif()
 endif()
 
 # ============================================================================
@@ -338,6 +591,33 @@ if(AERO_BUILD_TESTS)
         add_test(NAME microkernel_tests COMMAND microkernel_tests)
     endif()
 
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/m1_rhi_foundation_tests.cpp")
+        add_executable(m1_rhi_foundation_tests tests/m1_rhi_foundation_tests.cpp)
+        target_link_libraries(m1_rhi_foundation_tests PRIVATE aerogui_render)
+        target_compile_definitions(m1_rhi_foundation_tests PRIVATE
+            AERO_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test_out"
+        )
+        aero_apply_no_rtti_options(m1_rhi_foundation_tests)
+        add_test(NAME m1_rhi_foundation_tests COMMAND m1_rhi_foundation_tests)
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/m2_shader_pipeline_tests.cpp")
+        add_executable(m2_shader_pipeline_tests tests/m2_shader_pipeline_tests.cpp)
+        target_link_libraries(m2_shader_pipeline_tests PRIVATE aerogui_visual)
+        if(TARGET aero-shader-baker)
+            add_dependencies(m2_shader_pipeline_tests aero-shader-baker)
+            target_compile_definitions(m2_shader_pipeline_tests PRIVATE
+                AERO_SHADER_BAKER_EXE="$<TARGET_FILE:aero-shader-baker>"
+            )
+        endif()
+        target_compile_definitions(m2_shader_pipeline_tests PRIVATE
+            AERO_SHADERS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+            AERO_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test_out"
+        )
+        aero_apply_no_rtti_options(m2_shader_pipeline_tests)
+        add_test(NAME m2_shader_pipeline_tests COMMAND m2_shader_pipeline_tests)
+    endif()
+
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/render_host_tests.cpp")
         add_executable(render_host_tests tests/render_host_tests.cpp)
         target_link_libraries(render_host_tests PRIVATE aerogui_host)
@@ -346,6 +626,63 @@ if(AERO_BUILD_TESTS)
         )
         aero_apply_no_rtti_options(render_host_tests)
         add_test(NAME render_host_tests COMMAND render_host_tests)
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/m3_rhi_iview_host_tests.cpp")
+        add_executable(m3_rhi_iview_host_tests tests/m3_rhi_iview_host_tests.cpp)
+        target_link_libraries(m3_rhi_iview_host_tests PRIVATE aerogui_host aerogui_app_runtime)
+        if(TARGET aerogui_rhi_webgl2)
+            target_link_libraries(m3_rhi_iview_host_tests PRIVATE aerogui_rhi_webgl2)
+        endif()
+        target_compile_definitions(m3_rhi_iview_host_tests PRIVATE
+            AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
+            AERO_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test_out"
+        )
+        aero_apply_no_rtti_options(m3_rhi_iview_host_tests)
+        add_test(NAME m3_rhi_iview_host_tests COMMAND m3_rhi_iview_host_tests)
+    endif()
+
+    if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/m4_d3d_rhi_tests.cpp")
+        add_executable(m4_d3d_rhi_tests tests/m4_d3d_rhi_tests.cpp)
+        target_link_libraries(m4_d3d_rhi_tests PRIVATE aerogui_host aerogui_app_runtime)
+        if(TARGET aero-viewer)
+            add_dependencies(m4_d3d_rhi_tests aero-viewer)
+            target_compile_definitions(m4_d3d_rhi_tests PRIVATE
+                AERO_VIEWER_EXE="$<TARGET_FILE:aero-viewer>"
+            )
+        endif()
+        target_compile_definitions(m4_d3d_rhi_tests PRIVATE
+            AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
+            AERO_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test_out"
+        )
+        aero_apply_no_rtti_options(m4_d3d_rhi_tests)
+        add_test(NAME m4_d3d_rhi_tests COMMAND m4_d3d_rhi_tests)
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/m5_cross_platform_rhi_tests.cpp")
+        add_executable(m5_cross_platform_rhi_tests tests/m5_cross_platform_rhi_tests.cpp)
+        target_link_libraries(m5_cross_platform_rhi_tests PRIVATE aerogui_host aerogui_app_runtime)
+        if(TARGET aerogui_rhi_vulkan)
+            target_link_libraries(m5_cross_platform_rhi_tests PRIVATE aerogui_rhi_vulkan)
+        endif()
+        if(TARGET aerogui_rhi_wgpu)
+            target_link_libraries(m5_cross_platform_rhi_tests PRIVATE aerogui_rhi_wgpu)
+        endif()
+        if(TARGET aerogui_rhi_metal)
+            target_link_libraries(m5_cross_platform_rhi_tests PRIVATE aerogui_rhi_metal)
+        endif()
+        if(TARGET aero-viewer)
+            add_dependencies(m5_cross_platform_rhi_tests aero-viewer)
+            target_compile_definitions(m5_cross_platform_rhi_tests PRIVATE
+                AERO_VIEWER_EXE="$<TARGET_FILE:aero-viewer>"
+            )
+        endif()
+        target_compile_definitions(m5_cross_platform_rhi_tests PRIVATE
+            AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
+            AERO_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test_out"
+        )
+        aero_apply_no_rtti_options(m5_cross_platform_rhi_tests)
+        add_test(NAME m5_cross_platform_rhi_tests COMMAND m5_cross_platform_rhi_tests)
     endif()
 
     if(AERO_BUILD_COMPILER_TOOLS AND TARGET aerogui_compiler AND
@@ -450,6 +787,38 @@ if(AERO_BUILD_TESTS)
         aero_apply_default_rtti_options(v3_editorkit_tests)
         add_test(NAME v3_editorkit_tests COMMAND v3_editorkit_tests)
     endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/m6_c_api_c99_test.c")
+        add_executable(m6_c_api_c99_test tests/m6_c_api_c99_test.c)
+        target_link_libraries(m6_c_api_c99_test PRIVATE aerogui_c_api)
+        if(MSVC)
+            target_compile_options(m6_c_api_c99_test PRIVATE /TC /std:c11 /W4 /WX /utf-8)
+        else()
+            set_target_properties(m6_c_api_c99_test PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
+        endif()
+        add_test(NAME m6_c_api_c99_test COMMAND m6_c_api_c99_test)
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/m6_game_integration_tests.cpp")
+        add_executable(m6_game_integration_tests tests/m6_game_integration_tests.cpp)
+        target_link_libraries(m6_game_integration_tests PRIVATE aerogui_host aerogui_c_api)
+        if(TARGET aerogui_gamepack_bridge)
+            target_link_libraries(m6_game_integration_tests PRIVATE aerogui_gamepack_bridge)
+            target_compile_definitions(m6_game_integration_tests PRIVATE AERO_HAS_GAMEPACK_BRIDGE=1)
+        endif()
+        if(TARGET RealScript::Extensibility)
+            target_link_libraries(m6_game_integration_tests PRIVATE RealScript::Extensibility)
+            target_compile_definitions(m6_game_integration_tests PRIVATE AERO_HAS_REALSCRIPT_MODHOST=1)
+        endif()
+        if(TARGET GameEngineIntegration)
+            add_dependencies(m6_game_integration_tests GameEngineIntegration)
+            target_compile_definitions(m6_game_integration_tests PRIVATE
+                AERO_GAME_ENGINE_INTEGRATION_EXE="$<TARGET_FILE:GameEngineIntegration>"
+            )
+        endif()
+        aero_apply_no_rtti_options(m6_game_integration_tests)
+        add_test(NAME m6_game_integration_tests COMMAND m6_game_integration_tests)
+    endif()
 endif()
 
 # ============================================================================
@@ -459,10 +828,38 @@ set(_aero_export_targets
     aerogui_foundation
     aerogui_render
     aerogui_visual
+    aerogui_c_api
     aerogui_host
     aerogui_app_runtime
     aerogui_app
 )
+if(TARGET aerogui_gamepack_bridge)
+    list(APPEND _aero_export_targets aerogui_gamepack_bridge)
+    set(AERO_HAS_GAMEPACK_BRIDGE_CMAKE TRUE)
+else()
+    set(AERO_HAS_GAMEPACK_BRIDGE_CMAKE FALSE)
+endif()
+if(TARGET aerogui_rhi_gl)
+    list(APPEND _aero_export_targets aerogui_rhi_gl)
+endif()
+if(TARGET aerogui_rhi_webgl2)
+    list(APPEND _aero_export_targets aerogui_rhi_webgl2)
+endif()
+if(TARGET aerogui_rhi_d3d11)
+    list(APPEND _aero_export_targets aerogui_rhi_d3d11)
+endif()
+if(TARGET aerogui_rhi_d3d12)
+    list(APPEND _aero_export_targets aerogui_rhi_d3d12)
+endif()
+if(TARGET aerogui_rhi_vulkan)
+    list(APPEND _aero_export_targets aerogui_rhi_vulkan)
+endif()
+if(TARGET aerogui_rhi_metal)
+    list(APPEND _aero_export_targets aerogui_rhi_metal)
+endif()
+if(TARGET aerogui_rhi_wgpu)
+    list(APPEND _aero_export_targets aerogui_rhi_wgpu)
+endif()
 if(TARGET aerogui_app_dev_host)
     list(APPEND _aero_export_targets aerogui_app_dev_host)
 endif()

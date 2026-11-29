@@ -212,6 +212,7 @@ public class TriggerBase : DependencyObject {
     private UIElement[] _savedOwners;
     private UIElement[] _savedDests;
     private string[] _savedProps;
+    internal bool _isStyleTrigger = false;
 
     private static UIElement[] _baseDests;
     private static string[] _baseProps;
@@ -536,6 +537,7 @@ public class TriggerBase : DependencyObject {
     protected void ApplyMatchedCore(UIElement target, Style owningStyle) {
         bool wasActive = WasActiveFor(target);
         bool savePrev = !wasActive;
+        bool isStyleTrig = _isStyleTrigger || (owningStyle != null);
         if (!wasActive) {
             SetActiveFor(target, true);
         }
@@ -543,6 +545,11 @@ public class TriggerBase : DependencyObject {
             for (int i = 0; i < _setters.Length; i += 1) {
                 Setter s = _setters[i];
                 UIElement dest = s.ResolveTarget(target);
+                if (isStyleTrig && dest != null && s.TargetName.Length == 0 &&
+                    dest.HasLocalProperty(s.Property) &&
+                    (s.Property == "Template" || target.Style == null)) {
+                    continue;
+                }
                 if (savePrev) {
                     string prop = s.PropertyName();
                     if (dest != null && prop.Length > 0) {
@@ -695,11 +702,12 @@ public class Trigger : TriggerBase {
 
     internal static UIElement ResolveTemplateOrNamedElement(UIElement target, string name) {
         if (target == null || name == null || name.Length == 0) { return null; }
-        if (target.Name == name) { return target; }
+        if (target._internalRootName == name) { return target; }
         if (target.GetTemplateRootInternal() != null) {
             UIElement tc = target.GetTemplateChildInternal(name);
             if (tc != null) { return tc; }
         }
+        if (target.Name == name) { return target; }
         UIElement se = BindingEntry.FindElementScoped(target, name);
         if (se != null) { return se; }
         se = target.FindName(name);
@@ -1829,7 +1837,7 @@ public class Style : DependencyObject {
         _setters.Push(Setter.FromBox(propName, valueBox, targetName));
     }
 
-    public void AddTrigger(TriggerBase trigger) { if (trigger != null) { if (_triggers == null) { _triggers = new TriggerBase[0]; } _triggers.Push(trigger); _styleChainVersion += 1; } }
+    public void AddTrigger(TriggerBase trigger) { if (trigger != null) { trigger._isStyleTrigger = true; if (_triggers == null) { _triggers = new TriggerBase[0]; } _triggers.Push(trigger); _styleChainVersion += 1; } }
     public void AddDataTrigger(DataTrigger trigger) { AddTrigger(trigger); }
     public void AddEventTrigger(EventTrigger trigger) { AddTrigger(trigger); }
     public void AddBehaviorTrigger(IBehaviorTrigger trigger) {
@@ -1980,7 +1988,13 @@ public class Style : DependencyObject {
             }
             if (anyReverted && st._setters != null) {
                 for (int i = 0; i < st._setters.Length; i += 1) {
-                    st._setters[i].ApplyTo(target);
+                    Setter stSetter = st._setters[i];
+                    if ((stSetter.BindingElementName.Length > 0 || stSetter.BindingPath.Length > 0) &&
+                        stSetter.TargetName.Length == 0 &&
+                        BindingEngine.ReevaluateNonTriggerBinding(target, stSetter.Property)) {
+                        continue;
+                    }
+                    stSetter.ApplyTo(target);
                 }
             }
             TriggerBase.EvaluateGroup(st._triggers, target, st);

@@ -14,7 +14,11 @@
 namespace aero {
 
 class FontAtlas;
+class IAudioProvider;
+class IFontProvider;
 class ImageAtlas;
+class IStreamProvider;
+class ITextureProvider;
 
 struct RasterizedPathMaskEntry {
     std::uint32_t textureId = 0u;
@@ -59,6 +63,15 @@ public:
 
     [[nodiscard]] GradientBrushRegistry& GradientBrushes() noexcept { return gradientBrushes_; }
     [[nodiscard]] const GradientBrushRegistry& GradientBrushes() const noexcept { return gradientBrushes_; }
+
+    void SetStreamProvider(IStreamProvider* provider) noexcept;
+    [[nodiscard]] IStreamProvider* StreamProvider() const noexcept;
+    void SetTextureProvider(ITextureProvider* provider) noexcept;
+    [[nodiscard]] ITextureProvider* TextureProvider() const noexcept;
+    void SetFontProvider(IFontProvider* provider) noexcept;
+    [[nodiscard]] IFontProvider* FontProvider() const noexcept;
+    void SetAudioProvider(IAudioProvider* provider) noexcept;
+    [[nodiscard]] IAudioProvider* AudioProvider() const noexcept;
 
     void AddAssetSearchDirectory(std::string_view directory);
     void ClearAssetSearchDirectories() noexcept;
@@ -139,6 +152,10 @@ private:
     mutable std::shared_ptr<FontAtlas> fonts_;
     mutable std::shared_ptr<ImageAtlas> images_;
     GradientBrushRegistry gradientBrushes_;
+    IStreamProvider* streamProvider_ = nullptr;
+    ITextureProvider* textureProvider_ = nullptr;
+    IFontProvider* fontProvider_ = nullptr;
+    IAudioProvider* audioProvider_ = nullptr;
 
     mutable std::mutex mutex_;
     std::vector<std::string> assetSearchDirs_;

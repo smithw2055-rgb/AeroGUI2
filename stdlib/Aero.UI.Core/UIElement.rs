@@ -6,6 +6,20 @@ import RealScript.Math;
 public delegate void PopupDismissHook(UIElement clickedTarget, bool isEscape);
 public delegate void AttachedPropChangedHook(UIElement el, string prop, DependencyObject val);
 
+public enum CursorKind {
+    Arrow = 0,
+    IBeam = 1,
+    Hand = 2,
+    Crosshair = 3,
+    Wait = 4,
+    SizeNS = 5,
+    SizeWE = 6,
+    SizeNWSE = 7,
+    SizeNESW = 8,
+    SizeAll = 9,
+    No = 10,
+}
+
 public class BehaviorEventSink : DependencyObject {
     public virtual void OnBehaviorEvent(object sender, RoutedEventArgs e) {}
 }
@@ -160,6 +174,16 @@ internal class UIElementRareData {
     internal UIElementTransform3DData Transform3DData;
     internal Dictionary<string, UIElement> TemplateNameMap;
     internal UIElement TemplateNameOwner;
+    internal CursorKind CursorVal = CursorKind.Arrow;
+    internal bool HasExplicitCursor = false;
+    internal UIElement XyFocusLeft;
+    internal UIElement XyFocusRight;
+    internal UIElement XyFocusUp;
+    internal UIElement XyFocusDown;
+    internal string XyFocusLeftName = "";
+    internal string XyFocusRightName = "";
+    internal string XyFocusUpName = "";
+    internal string XyFocusDownName = "";
 
     internal UIElementTransform3DData Ensure3D() {
         if (Transform3DData == null) { Transform3DData = new UIElementTransform3DData(); }
@@ -1330,6 +1354,103 @@ public partial class UIElement : DependencyObject {
             NotifyBoundPropertyChanged("ClipToBounds", DependencyObject.BoxBool(_clipToBounds));
         }
     }
+    public static int CursorKindToInt(CursorKind c) {
+        switch (c) {
+            case CursorKind.IBeam: return 1;
+            case CursorKind.Hand: return 2;
+            case CursorKind.Crosshair: return 3;
+            case CursorKind.Wait: return 4;
+            case CursorKind.SizeNS: return 5;
+            case CursorKind.SizeWE: return 6;
+            case CursorKind.SizeNWSE: return 7;
+            case CursorKind.SizeNESW: return 8;
+            case CursorKind.SizeAll: return 9;
+            case CursorKind.No: return 10;
+        }
+        return 0;
+    }
+    private static CursorKind IntToCursorKind(int v) {
+        switch (v) {
+            case 1: return CursorKind.IBeam;
+            case 2: return CursorKind.Hand;
+            case 3: return CursorKind.Crosshair;
+            case 4: return CursorKind.Wait;
+            case 5: return CursorKind.SizeNS;
+            case 6: return CursorKind.SizeWE;
+            case 7: return CursorKind.SizeNWSE;
+            case 8: return CursorKind.SizeNESW;
+            case 9: return CursorKind.SizeAll;
+            case 10: return CursorKind.No;
+        }
+        return CursorKind.Arrow;
+    }
+    private static CursorKind ParseCursorKindString(string raw) {
+        if (raw == null) { return CursorKind.Arrow; }
+        string s = raw.Trim().ToLower();
+        if (s == "ibeam") { return CursorKind.IBeam; }
+        if (s == "hand") { return CursorKind.Hand; }
+        if (s == "crosshair" || s == "cross") { return CursorKind.Crosshair; }
+        if (s == "wait") { return CursorKind.Wait; }
+        if (s == "sizens" || s == "scrollns") { return CursorKind.SizeNS; }
+        if (s == "sizewe" || s == "scrollwe") { return CursorKind.SizeWE; }
+        if (s == "sizenwse") { return CursorKind.SizeNWSE; }
+        if (s == "sizenesw") { return CursorKind.SizeNESW; }
+        if (s == "sizeall" || s == "scrollall") { return CursorKind.SizeAll; }
+        if (s == "no" || s == "none") { return CursorKind.No; }
+        return CursorKind.Arrow;
+    }
+    public CursorKind Cursor {
+        get { return _rare != null ? _rare.CursorVal : CursorKind.Arrow; }
+        set {
+            UIElementRareData r = EnsureRare();
+            r.CursorVal = value;
+            r.HasExplicitCursor = true;
+            if (_hasNative) { Visual_SetCursor(__nativeHandle, CursorKindToInt(value)); }
+            NotifyBoundPropertyChanged("Cursor", DependencyObject.BoxInt(CursorKindToInt(value)));
+        }
+    }
+    private void SyncXYFocusNative(int dir, UIElement target) {
+        if (!_hasNative) { return; }
+        handle th = target != null && target._hasNative ? target.__nativeHandle : ParseUtil.EmptyHandle();
+        Visual_SetXYFocus(__nativeHandle, dir, th);
+    }
+    private void ResolveXYFocusTargets() {
+        if (_rare == null) { return; }
+        UIElement scope = RootElement();
+        if (scope == null) { scope = this; }
+        if (_rare.XyFocusLeftName != null && _rare.XyFocusLeftName.Length > 0 && _rare.XyFocusLeft == null) {
+            UIElement t = scope.FindName(_rare.XyFocusLeftName);
+            if (t != null) { XYFocusLeft = t; }
+        }
+        if (_rare.XyFocusRightName != null && _rare.XyFocusRightName.Length > 0 && _rare.XyFocusRight == null) {
+            UIElement t = scope.FindName(_rare.XyFocusRightName);
+            if (t != null) { XYFocusRight = t; }
+        }
+        if (_rare.XyFocusUpName != null && _rare.XyFocusUpName.Length > 0 && _rare.XyFocusUp == null) {
+            UIElement t = scope.FindName(_rare.XyFocusUpName);
+            if (t != null) { XYFocusUp = t; }
+        }
+        if (_rare.XyFocusDownName != null && _rare.XyFocusDownName.Length > 0 && _rare.XyFocusDown == null) {
+            UIElement t = scope.FindName(_rare.XyFocusDownName);
+            if (t != null) { XYFocusDown = t; }
+        }
+    }
+    public UIElement XYFocusLeft {
+        get { return _rare != null ? _rare.XyFocusLeft : null; }
+        set { EnsureRare().XyFocusLeft = value; SyncXYFocusNative(2, value); }
+    }
+    public UIElement XYFocusRight {
+        get { return _rare != null ? _rare.XyFocusRight : null; }
+        set { EnsureRare().XyFocusRight = value; SyncXYFocusNative(3, value); }
+    }
+    public UIElement XYFocusUp {
+        get { return _rare != null ? _rare.XyFocusUp : null; }
+        set { EnsureRare().XyFocusUp = value; SyncXYFocusNative(4, value); }
+    }
+    public UIElement XYFocusDown {
+        get { return _rare != null ? _rare.XyFocusDown : null; }
+        set { EnsureRare().XyFocusDown = value; SyncXYFocusNative(5, value); }
+    }
     public int AlternationIndex {
         get { return _alternationIndex; }
     }
@@ -2151,6 +2272,7 @@ public partial class UIElement : DependencyObject {
             } else {
                 _appliedStyle.EvaluateTriggers(this);
             }
+            ResolveXYFocusTargets();
             OnLoaded();
             _loadingSelf = false;
             if (_rare != null && _rare._events != null) {
@@ -3405,6 +3527,33 @@ public partial class UIElement : DependencyObject {
                 if (cmVal != null || _rare != null) {
                     EnsureRare().ContextMenuEl = cmVal;
                 }
+            }
+            return true;
+        }
+        if (propName == "Cursor") {
+            if (value is BoxedInt) {
+                Cursor = IntToCursorKind((value as BoxedInt).Value);
+            } else {
+                Cursor = ParseCursorKindString(DependencyObject.UnboxString(value, "Arrow"));
+            }
+            return true;
+        }
+        if (propName == "XYFocusLeft" || propName == "XYFocusRight" ||
+            propName == "XYFocusUp" || propName == "XYFocusDown") {
+            UIElement targetEl = DependencyObject.Unbox(value) as UIElement;
+            if (targetEl != null) {
+                if (propName == "XYFocusLeft") { XYFocusLeft = targetEl; }
+                else if (propName == "XYFocusRight") { XYFocusRight = targetEl; }
+                else if (propName == "XYFocusUp") { XYFocusUp = targetEl; }
+                else { XYFocusDown = targetEl; }
+            } else {
+                string tname = DependencyObject.UnboxString(value, "").Trim();
+                UIElementRareData r = EnsureRare();
+                if (propName == "XYFocusLeft") { r.XyFocusLeftName = tname; r.XyFocusLeft = null; }
+                else if (propName == "XYFocusRight") { r.XyFocusRightName = tname; r.XyFocusRight = null; }
+                else if (propName == "XYFocusUp") { r.XyFocusUpName = tname; r.XyFocusUp = null; }
+                else { r.XyFocusDownName = tname; r.XyFocusDown = null; }
+                if (HasLoadedFired()) { ResolveXYFocusTargets(); }
             }
             return true;
         }

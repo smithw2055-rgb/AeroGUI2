@@ -1225,7 +1225,7 @@ public static class ParseUtil {
 // ============================================================================
 
 public class DependencyObject {
-    internal virtual int DepPropEpoch() { return 1; }
+    internal virtual int DepPropEpoch() { return -1; }
     public virtual object UnboxObject() { return this; }
     public virtual string ToDisplayString() { return ""; }
     public virtual string ImplicitDataTypeKey() { return ""; }

@@ -769,6 +769,7 @@ ExecutionDomainContext::ExecutionDomainContext(
 }
 
 ExecutionDomainContext::~ExecutionDomainContext() {
+    lifetimeToken_.reset();
     if (simHeapId_ != 0) {
         ObservableListHelper::UnregisterOwnerDirtyListener(simHeapId_, this);
         detail::UnregisterFieldMutationListener(simHeapId_, this);
@@ -779,6 +780,58 @@ ExecutionDomainContext::~ExecutionDomainContext() {
     }
     detail::ReleaseHeapHookUser(simHeap_.get());
     detail::ReleaseHeapHookUser(uiHeap_.get());
+}
+
+bool ExecutionDomainContext::RebindSimHeap(
+    std::shared_ptr<ManagedHeap> simHeap,
+    std::shared_ptr<NativeHandleRegistry> nativeHandles) {
+    if (!simHeap) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (simHeap_ == simHeap) {
+        if (nativeHandles) {
+            simNativeHandles_ = std::move(nativeHandles);
+        }
+        return true;
+    }
+    if (simHeapId_ != 0) {
+        ObservableListHelper::UnregisterOwnerDirtyListener(simHeapId_, this);
+        detail::UnregisterFieldMutationListener(simHeapId_, this);
+        wrapperOwnersByHeap_.erase(simHeapId_);
+        ownerFieldToWrappersByHeap_.erase(simHeapId_);
+    }
+    detail::ReleaseHeapHookUser(simHeap_.get());
+
+    simHeap_ = std::move(simHeap);
+    simHeapId_ = simHeap_->heapId();
+    if (nativeHandles) {
+        simNativeHandles_ = std::move(nativeHandles);
+    }
+    detail::RetainHeapHookUser(*simHeap_);
+    detail::RegisterFieldMutationListener(*simHeap_, this, &onHeapFieldMutatedCallback, this);
+    ObservableListHelper::RegisterOwnerDirtyListener(
+        simHeapId_, this, &onObservableListOwnerDirtyCallback, this);
+    registeredImages_.clear();
+    propSlotCache_.clear();
+    globalObservableEpoch_.fetch_add(1u, std::memory_order_relaxed);
+    return true;
+}
+
+void ExecutionDomainContext::SetSimCommandForwarder(SimCommandForwarderFn forwarder) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    simCommandForwarder_ = std::move(forwarder);
+    hasSimCommandForwarder_.store(static_cast<bool>(simCommandForwarder_), std::memory_order_release);
+}
+
+void ExecutionDomainContext::ClearSimCommandForwarder() noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    simCommandForwarder_ = nullptr;
+    hasSimCommandForwarder_.store(false, std::memory_order_release);
+}
+
+bool ExecutionDomainContext::HasSimCommandForwarder() const noexcept {
+    return hasSimCommandForwarder_.load(std::memory_order_acquire);
 }
 
 void ExecutionDomainContext::onHeapFieldMutatedCallback(
@@ -2042,8 +2095,20 @@ bool ExecutionDomainContext::writePropertySlotFast(
 }
 
 void ExecutionDomainContext::enqueueSimCommand(SimCommandEnvelope command) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    pendingSimCommands_.push_back(std::move(command));
+    SimCommandForwarderFn fwd;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (simCommandForwarder_) {
+            fwd = simCommandForwarder_;
+        } else {
+            pendingSimCommands_.push_back(std::move(command));
+            return;
+        }
+    }
+    if (fwd && !fwd(command)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pendingSimCommands_.push_back(std::move(command));
+    }
 }
 
 std::vector<SimCommandEnvelope> ExecutionDomainContext::consumeSimCommands() {
@@ -2051,6 +2116,25 @@ std::vector<SimCommandEnvelope> ExecutionDomainContext::consumeSimCommands() {
     std::vector<SimCommandEnvelope> out;
     out.swap(pendingSimCommands_);
     return out;
+}
+
+std::size_t ExecutionDomainContext::flushSimCommandsToForwarder() {
+    SimCommandForwarderFn fwd;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        fwd = simCommandForwarder_;
+    }
+    if (!fwd) {
+        return 0u;
+    }
+    auto commands = consumeSimCommands();
+    std::size_t forwarded = 0u;
+    for (const auto& cmd : commands) {
+        if (fwd(cmd)) {
+            ++forwarded;
+        }
+    }
+    return forwarded;
 }
 
 std::size_t ExecutionDomainContext::flushSimCommands(

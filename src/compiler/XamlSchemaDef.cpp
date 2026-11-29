@@ -317,7 +317,8 @@ const char* LookupXamlEnumType(std::string_view propName) {
         {"VerticalScrollBarVisibility", "ScrollBarVisibility"},
         {"TextWrapping", "TextWrapping"},
         {"TextAlignment", "TextAlignment"},
-        {"TextTrimming", "TextTrimming"}
+        {"TextTrimming", "TextTrimming"},
+        {"Cursor", "CursorKind"}
     };
     const auto it = kEnumProps.find(propName);
     return (it != kEnumProps.end()) ? it->second : nullptr;
@@ -414,7 +415,7 @@ bool IsXamlDirectUIProperty(std::string_view prop) {
         "Year", "Month", "Day", "Hour", "Minute", "Second", "Format", "UseSystemTime",
         "LineHeight", "CharacterSpacing", "MaxLines",
         "IsDirectionReversed", "IsTabStop", "TabIndex", "ViewportSize", "MaxDropDownHeight",
-        "FontStyle", "IsItemsHost", "FlowDirection", "ItemWidth", "ItemHeight"
+        "FontStyle", "IsItemsHost", "FlowDirection", "ItemWidth", "ItemHeight", "Cursor"
     };
     return kProps.count(prop) > 0;
 }
@@ -529,7 +530,7 @@ bool IsXamlCommonUIElementDirectProperty(std::string_view prop) {
         "Visibility", "Opacity", "IsEnabled", "IsHitTestVisible", "Focusable",
         "ClipToBounds", "ZIndex", "TabIndex", "RenderTransform", "LayoutTransform", "RenderTransformOrigin",
         "Effect", "OpacityMask", "Style", "Background", "BorderBrush",
-        "BorderThickness", "CornerRadius", "FlowDirection"
+        "BorderThickness", "CornerRadius", "FlowDirection", "Cursor"
     };
     return kBaseProps.count(prop) > 0;
 }

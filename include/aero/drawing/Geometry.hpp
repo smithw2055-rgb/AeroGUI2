@@ -693,6 +693,20 @@ enum class BlendingMode : std::uint8_t {
     Additive = 3
 };
 
+enum class CursorKind : std::uint8_t {
+    Arrow = 0,
+    IBeam = 1,
+    Hand = 2,
+    Crosshair = 3,
+    Wait = 4,
+    SizeNS = 5,
+    SizeWE = 6,
+    SizeNWSE = 7,
+    SizeNESW = 8,
+    SizeAll = 9,
+    No = 10
+};
+
 [[nodiscard]] Color ParseColorLiteral(std::string_view raw) noexcept;
 [[nodiscard]] std::uint32_t ParseColorRgba32(std::string_view raw) noexcept;
 

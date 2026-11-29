@@ -417,7 +417,6 @@
       </Grid.ColumnDefinitions>
       <ScrollContentPresenter Grid.ColumnSpan="2"/>
       <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Column="1" Orientation="Vertical"
-          Template="{StaticResource SampleScrollBarTemplate}"
           Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"
           ViewportSize="{TemplateBinding ViewportHeight}"
           Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"

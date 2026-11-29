@@ -12,6 +12,7 @@ struct RiveRenderRequest {
     float tStateSec = 0.0f;
     float reqW = 0.0f;
     float reqH = 0.0f;
+    Stretch stretch = Stretch::Uniform;
     const std::pair<std::string, float>* inputs = nullptr;
     std::size_t inputCount = 0u;
 };

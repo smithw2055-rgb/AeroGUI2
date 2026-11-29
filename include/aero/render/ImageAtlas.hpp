@@ -12,10 +12,13 @@
 
 #include "aero/drawing/Geometry.hpp"
 #include "aero/render/ImageDecoders.hpp"
+#include "aero/render/RenderDevice.hpp"
 #include "aero/render/SkylinePacker.hpp"
 
 namespace aero {
 
+class IStreamProvider;
+class ITextureProvider;
 class UIResourceStore;
 struct RasterizedPathMaskEntry;
 struct RiveRenderRequest;
@@ -69,7 +72,8 @@ struct TextureSlotBuffer {
     mutable std::uint32_t dirtyBaseRevision = 0u;
     bool isExternalGpuHandle = false;
     bool isAlpha8 = false;
-    std::uint32_t externalGpuHandle = 0u;
+    NativeTextureHandle externalNativeHandle{};
+    TextureFormat format = TextureFormat::RGBA8_UNORM;
     mutable std::vector<std::uint8_t> rgbaPixels;
     mutable std::shared_ptr<const std::vector<std::uint8_t>> pixelSnapshot;
     std::shared_ptr<std::vector<std::uint8_t>> cowAtlasPixels;
@@ -131,6 +135,13 @@ public:
     void AddSearchDirectory(std::string_view dirPath);
     void ClearSearchDirectories() noexcept;
 
+    void SetStreamProvider(IStreamProvider* provider) noexcept;
+    [[nodiscard]] IStreamProvider* StreamProvider() const noexcept;
+    void SetTextureProvider(ITextureProvider* provider) noexcept;
+    [[nodiscard]] ITextureProvider* TextureProvider() const noexcept;
+    void SetDeviceCaps(const DeviceCaps& caps) noexcept;
+    void ClearDeviceCaps() noexcept;
+
     // Register in-memory encoded image bytes (PNG/JPEG/BMP/TGA) for Wasm / embedded binary providers
     bool RegisterEncodedMemoryAsset(
         std::string_view uriKey,
@@ -156,9 +167,18 @@ public:
         std::vector<std::uint8_t>&& alphaPixels);
     void ReleaseRgbaTextureSlot(std::uint32_t textureId) noexcept;
 
-    // Register or update an external GPU-owned native texture (e.g. OpenGL FBO color attachment)
+    // Register or update an external GPU-owned native texture (64-bit pointer/descriptor handle)
     // under a URI key (e.g. "viewport://scene") for zero-copy GPU compositing.
     // Optional fallbackRgbaPixels enables headless SoftwareRasterizer sampling in CI/tests.
+    const ImageAtlasEntry* RegisterExternalTexture(
+        std::string_view uriKey,
+        const NativeTextureHandle& externalHandle,
+        std::vector<std::uint8_t> fallbackRgbaPixels = {});
+    [[nodiscard]] bool TryGetExternalTextureHandle(
+        std::uint32_t textureId,
+        NativeTextureHandle& outHandle) const noexcept;
+
+    // Legacy 32-bit compatibility overloads forwarding through 64-bit NativeTextureHandle.
     const ImageAtlasEntry* RegisterExternalGpuTexture(
         std::string_view uriKey,
         std::uint32_t externalGpuHandle,
@@ -321,6 +341,10 @@ private:
 
     std::string baseDirectory_;
     std::vector<std::string> searchDirectories_;
+    IStreamProvider* streamProvider_ = nullptr;
+    ITextureProvider* textureProvider_ = nullptr;
+    DeviceCaps deviceCaps_{};
+    bool hasDeviceCaps_ = false;
     struct SharedAtlasPage {
         std::uint32_t textureId = 0u;
         std::uint32_t size = 0u;
@@ -342,6 +366,7 @@ private:
         float lastRiveTs = -1.0f;
         float lastRiveW = -1.0f;
         float lastRiveH = -1.0f;
+        Stretch lastRiveStretch = Stretch::Uniform;
         std::uint64_t lastRiveInputsRev = 0u;
     };
 

@@ -41,7 +41,14 @@ void UIResourceStore::EnsureImagesInitialized() const {
     }
     std::lock_guard<std::mutex> lock(mutex_);
     if (images_ == nullptr) {
-        images_ = std::make_shared<ImageAtlas>();
+        auto img = std::make_shared<ImageAtlas>();
+        if (streamProvider_ != nullptr) {
+            img->SetStreamProvider(streamProvider_);
+        }
+        if (textureProvider_ != nullptr) {
+            img->SetTextureProvider(textureProvider_);
+        }
+        images_ = std::move(img);
     }
 }
 
@@ -73,6 +80,60 @@ const ImageAtlas& UIResourceStore::Images() const {
 void UIResourceStore::SetImageAtlas(std::shared_ptr<ImageAtlas> images) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     images_ = std::move(images);
+    if (images_ != nullptr) {
+        if (streamProvider_ != nullptr) {
+            images_->SetStreamProvider(streamProvider_);
+        }
+        if (textureProvider_ != nullptr) {
+            images_->SetTextureProvider(textureProvider_);
+        }
+    }
+}
+
+void UIResourceStore::SetStreamProvider(IStreamProvider* provider) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    streamProvider_ = provider;
+    if (images_ != nullptr) {
+        images_->SetStreamProvider(provider);
+    }
+}
+
+IStreamProvider* UIResourceStore::StreamProvider() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return streamProvider_;
+}
+
+void UIResourceStore::SetTextureProvider(ITextureProvider* provider) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    textureProvider_ = provider;
+    if (images_ != nullptr) {
+        images_->SetTextureProvider(provider);
+    }
+}
+
+ITextureProvider* UIResourceStore::TextureProvider() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return textureProvider_;
+}
+
+void UIResourceStore::SetFontProvider(IFontProvider* provider) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    fontProvider_ = provider;
+}
+
+IFontProvider* UIResourceStore::FontProvider() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fontProvider_;
+}
+
+void UIResourceStore::SetAudioProvider(IAudioProvider* provider) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    audioProvider_ = provider;
+}
+
+IAudioProvider* UIResourceStore::AudioProvider() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return audioProvider_;
 }
 
 void UIResourceStore::AddAssetSearchDirectory(std::string_view directory) {
@@ -573,21 +634,23 @@ bool UIResourceStore::GetOrRasterizePathStrokeMask(
     const auto capBits = (static_cast<std::uint64_t>(startLineCap & 0xFu) << 4u) |
                          static_cast<std::uint64_t>(endLineCap & 0xFu);
 
-    auto makeStrokeKey = [&](std::uint32_t w, std::uint32_t h, float sW) noexcept -> std::uint64_t {
+    auto makeStrokeKey = [&](std::uint32_t w, std::uint32_t h, float sW, std::uint32_t pad) noexcept -> std::uint64_t {
         const auto qStroke = static_cast<std::uint64_t>(std::max<long>(1L, std::lround(sW * 16.0f)));
         std::uint64_t k = safeHash ^ 0xD1B54A32D192ED03ULL;
         k ^= (static_cast<std::uint64_t>(w) << 32u) | static_cast<std::uint64_t>(h);
         k *= 1099511628211ULL;
-        k ^= (qStroke << 16u) | (capBits << 8u) | static_cast<std::uint64_t>(clampedPad);
+        k ^= (qStroke << 16u) | (capBits << 10u) | static_cast<std::uint64_t>(pad & 0x3FFu);
         k *= 1099511628211ULL;
         return k;
     };
 
     const std::uint64_t strokeGroup = safeHash ^ 0x5A5A5A5A00000002ULL;
+    constexpr std::uint32_t kMaxStrokePad = 512u;
     std::uint32_t effW = clampedW;
     std::uint32_t effH = clampedH;
     float effStrokeW = scaledStrokeW;
-    std::uint64_t key = makeStrokeKey(effW, effH, effStrokeW);
+    std::uint32_t effPad = clampedPad;
+    std::uint64_t key = makeStrokeKey(effW, effH, effStrokeW, effPad);
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -616,17 +679,23 @@ bool UIResourceStore::GetOrRasterizePathStrokeMask(
                 }
             }
             if (maxDim > 0u && bucketMax != maxDim) {
-                const float scale = static_cast<float>(bucketMax) / static_cast<float>(maxDim);
-                effW = std::clamp<std::uint32_t>(
-                    static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedW) * scale)), 1u, kMaxStrokeMaskDim);
-                effH = std::clamp<std::uint32_t>(
-                    static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedH) * scale)), 1u, kMaxStrokeMaskDim);
-                effStrokeW = std::max(0.25f, scaledStrokeW * scale);
-                key = makeStrokeKey(effW, effH, effStrokeW);
-                if (const auto bit = pathMaskEntries_.find(key); bit != pathMaskEntries_.end()) {
-                    bit->second.lastUsedTick = ++pathMaskAccessSeq_;
-                    outEntry = bit->second;
-                    return true;
+                const float rawScale = static_cast<float>(bucketMax) / static_cast<float>(maxDim);
+                const float maxPadScale = static_cast<float>(kMaxStrokePad) / static_cast<float>(std::max<std::uint32_t>(1u, clampedPad));
+                const float scale = std::min(rawScale, maxPadScale);
+                if (scale > 1.001f) {
+                    effW = std::clamp<std::uint32_t>(
+                        static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedW) * scale)), 1u, kMaxStrokeMaskDim);
+                    effH = std::clamp<std::uint32_t>(
+                        static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedH) * scale)), 1u, kMaxStrokeMaskDim);
+                    effStrokeW = std::max(0.25f, scaledStrokeW * scale);
+                    effPad = std::clamp<std::uint32_t>(
+                        static_cast<std::uint32_t>(std::lround(static_cast<float>(clampedPad) * scale)), 1u, kMaxStrokePad);
+                    key = makeStrokeKey(effW, effH, effStrokeW, effPad);
+                    if (const auto bit = pathMaskEntries_.find(key); bit != pathMaskEntries_.end()) {
+                        bit->second.lastUsedTick = ++pathMaskAccessSeq_;
+                        outEntry = bit->second;
+                        return true;
+                    }
                 }
             }
         }
@@ -634,12 +703,12 @@ bool UIResourceStore::GetOrRasterizePathStrokeMask(
 
     std::vector<std::uint8_t> rgba8;
     if (!RasterizeSvgPathStrokeAlphaMask(
-            pathData, rawBounds, effW, effH, effStrokeW, clampedPad, rgba8, startLineCap, endLineCap)) {
+            pathData, rawBounds, effW, effH, effStrokeW, effPad, rgba8, startLineCap, endLineCap)) {
         return false;
     }
 
-    const std::uint32_t texW = effW + 2u * clampedPad;
-    const std::uint32_t texH = effH + 2u * clampedPad;
+    const std::uint32_t texW = effW + 2u * effPad;
+    const std::uint32_t texH = effH + 2u * effPad;
     return StoreOrLookupPathMaskLocked(key, strokeGroup, texW, texH, 0.0f, 0.0f, 1.0f, 1.0f, std::move(rgba8), outEntry, true, true);
 }
 

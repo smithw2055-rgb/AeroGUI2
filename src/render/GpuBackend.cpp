@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "aero/asset/GradientBrush.hpp"
+#include "aero/render/BakedShaders.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/FontAtlas.hpp"
 #include "aero/render/ImageAtlas.hpp"
@@ -60,6 +61,7 @@ constexpr AeroGLenum kGlTextureWrapS = 0x2802u;
 constexpr AeroGLenum kGlTextureWrapT = 0x2803u;
 constexpr AeroGLenum kGlClampToEdge = 0x812Fu;
 constexpr AeroGLenum kGlRgba8 = 0x8058u;
+constexpr AeroGLenum kGlSrgb8Alpha8 = 0x8C43u;
 constexpr AeroGLenum kGlR8 = 0x8229u;
 constexpr AeroGLenum kGlTextureSwizzleR = 0x8E42u;
 constexpr AeroGLenum kGlTextureSwizzleG = 0x8E43u;
@@ -67,6 +69,7 @@ constexpr AeroGLenum kGlTextureSwizzleB = 0x8E44u;
 constexpr AeroGLenum kGlTextureSwizzleA = 0x8E45u;
 constexpr AeroGLenum kGlTexture0 = 0x84C0u;
 constexpr AeroGLenum kGlTexture1 = 0x84C1u;
+constexpr AeroGLenum kGlTexture2 = 0x84C2u;
 constexpr AeroGLenum kGlArrayBuffer = 0x8892u;
 constexpr std::uint32_t kUnifiedUiAtlasSize = 1024u;
 constexpr AeroGLenum kGlElementArrayBuffer = 0x8893u;
@@ -297,9 +300,14 @@ void main() {
                 vec2 rel = (samplePos - u_MaskGradPts.xy) / max(u_MaskGradPts.zw, vec2(1e-5));
                 rawT = length(rel);
             } else {
-                vec2 d = u_MaskGradPts.zw - u_MaskGradPts.xy;
+                vec2 safeBox = max(u_MaskSizeGrad.xy, vec2(1e-4));
+                vec2 scale = (absMapping > 0.5) ? vec2(1.0) : safeBox;
+                vec2 q0 = u_MaskGradPts.xy * scale;
+                vec2 q1 = u_MaskGradPts.zw * scale;
+                vec2 qPt = vec2(normU, normV) * safeBox;
+                vec2 d = q1 - q0;
                 float lenSq = dot(d, d);
-                rawT = (lenSq > 1e-8) ? dot(samplePos - u_MaskGradPts.xy, d) / lenSq : 0.0;
+                rawT = (lenSq > 1e-8) ? dot(qPt - q0, d) / lenSq : 0.0;
             }
             float t01 = clamp(rawT, 0.0, 1.0);
             if (u_MaskSizeGrad.w > 1.5) {
@@ -887,6 +895,8 @@ void PopulateGlFunctionTableFromSession(
     bind(table.UseProgram, "glUseProgram");
     bind(table.GetUniformLocation, "glGetUniformLocation");
     bind(table.Uniform1i, "glUniform1i");
+    bind(table.Uniform1ui, "glUniform1ui");
+    bind(table.Uniform1f, "glUniform1f");
     bind(table.Uniform2f, "glUniform2f");
     bind(table.Uniform4f, "glUniform4f");
     bind(table.GenTextures, "glGenTextures");
@@ -906,9 +916,169 @@ void PopulateGlFunctionTableFromSession(
     bind(table.BindFramebuffer, "glBindFramebuffer");
     bind(table.FramebufferTexture2D, "glFramebufferTexture2D");
     bind(table.CheckFramebufferStatus, "glCheckFramebufferStatus");
+    bind(table.DisableVertexAttribArray, "glDisableVertexAttribArray");
+    bind(table.VertexAttrib1f, "glVertexAttrib1f");
+    bind(table.GetIntegerv, "glGetIntegerv");
+    bind(table.IsEnabled, "glIsEnabled");
+    bind(table.BlendEquationSeparate, "glBlendEquationSeparate");
+    bind(table.BlitFramebuffer, "glBlitFramebuffer");
+    bind(table.CopyTexSubImage2D, "glCopyTexSubImage2D");
+    bind(table.CompressedTexImage2D, "glCompressedTexImage2D");
+    bind(table.CompressedTexSubImage2D, "glCompressedTexSubImage2D");
+    bind(table.Uniform3f, "glUniform3f");
+    bind(table.Uniform1fv, "glUniform1fv");
+    bind(table.Uniform2fv, "glUniform2fv");
+    bind(table.Uniform3fv, "glUniform3fv");
+    bind(table.Uniform4fv, "glUniform4fv");
+    bind(table.Uniform1iv, "glUniform1iv");
+    bind(table.Uniform1uiv, "glUniform1uiv");
 }
 
 } // namespace
+
+bool LoadDynamicGlFunctionTable(
+    bool includeFallbackEglAndGles,
+    GlFunctionTable& outTable,
+    void*& outGlHandle,
+    void*& outEglHandle,
+    void*& outGlesHandle,
+    std::string& outError) noexcept {
+    outTable = GlFunctionTable{};
+    outError.clear();
+#if defined(__EMSCRIPTEN__)
+    (void)includeFallbackEglAndGles;
+    (void)outGlHandle;
+    (void)outEglHandle;
+    (void)outGlesHandle;
+    outTable.Viewport = &glViewport;
+    outTable.Scissor = &glScissor;
+    outTable.Enable = &glEnable;
+    outTable.Disable = &glDisable;
+    outTable.BlendFuncSeparate = &glBlendFuncSeparate;
+    outTable.ClearColor = &glClearColor;
+    outTable.Clear = &glClear;
+    outTable.GenBuffers = &glGenBuffers;
+    outTable.DeleteBuffers = &glDeleteBuffers;
+    outTable.BindBuffer = &glBindBuffer;
+    outTable.BufferData = &glBufferData;
+    outTable.BufferSubData = &glBufferSubData;
+    outTable.GenVertexArrays = &glGenVertexArrays;
+    outTable.DeleteVertexArrays = &glDeleteVertexArrays;
+    outTable.BindVertexArray = &glBindVertexArray;
+    outTable.EnableVertexAttribArray = &glEnableVertexAttribArray;
+    outTable.DisableVertexAttribArray = &glDisableVertexAttribArray;
+    outTable.VertexAttrib1f = &glVertexAttrib1f;
+    outTable.VertexAttribPointer = &glVertexAttribPointer;
+    outTable.VertexAttribIPointer = &glVertexAttribIPointer;
+    outTable.CreateShader = &glCreateShader;
+    outTable.DeleteShader = &glDeleteShader;
+    outTable.ShaderSource = &glShaderSource;
+    outTable.CompileShader = &glCompileShader;
+    outTable.GetShaderiv = &glGetShaderiv;
+    outTable.GetShaderInfoLog = &glGetShaderInfoLog;
+    outTable.CreateProgram = &glCreateProgram;
+    outTable.DeleteProgram = &glDeleteProgram;
+    outTable.AttachShader = &glAttachShader;
+    outTable.LinkProgram = &glLinkProgram;
+    outTable.GetProgramiv = &glGetProgramiv;
+    outTable.GetProgramInfoLog = &glGetProgramInfoLog;
+    outTable.UseProgram = &glUseProgram;
+    outTable.GetUniformLocation = &glGetUniformLocation;
+    outTable.Uniform1i = &glUniform1i;
+    outTable.Uniform1ui = &glUniform1ui;
+    outTable.Uniform1f = &glUniform1f;
+    outTable.Uniform2f = &glUniform2f;
+    outTable.Uniform3f = &glUniform3f;
+    outTable.Uniform4f = &glUniform4f;
+    outTable.Uniform1fv = &glUniform1fv;
+    outTable.Uniform2fv = &glUniform2fv;
+    outTable.Uniform3fv = &glUniform3fv;
+    outTable.Uniform4fv = &glUniform4fv;
+    outTable.Uniform1iv = &glUniform1iv;
+    outTable.Uniform1uiv = &glUniform1uiv;
+    outTable.GenTextures = &glGenTextures;
+    outTable.DeleteTextures = &glDeleteTextures;
+    outTable.ActiveTexture = &glActiveTexture;
+    outTable.BindTexture = &glBindTexture;
+    outTable.TexImage2D = &glTexImage2D;
+    outTable.TexSubImage2D = &glTexSubImage2D;
+    outTable.CompressedTexImage2D = &glCompressedTexImage2D;
+    outTable.CompressedTexSubImage2D = &glCompressedTexSubImage2D;
+    outTable.TexParameteri = &glTexParameteri;
+    outTable.PixelStorei = &glPixelStorei;
+    outTable.DrawElements = &glDrawElements;
+    outTable.ReadPixels = &glReadPixels;
+    outTable.GetError = &glGetError;
+    outTable.GetString = &glGetString;
+    outTable.GetIntegerv = &glGetIntegerv;
+    outTable.IsEnabled = &glIsEnabled;
+    outTable.BlendEquationSeparate = &glBlendEquationSeparate;
+    outTable.GenFramebuffers = &glGenFramebuffers;
+    outTable.DeleteFramebuffers = &glDeleteFramebuffers;
+    outTable.BindFramebuffer = &glBindFramebuffer;
+    outTable.FramebufferTexture2D = &glFramebufferTexture2D;
+    outTable.CheckFramebufferStatus = &glCheckFramebufferStatus;
+    outTable.BlitFramebuffer = &glBlitFramebuffer;
+    outTable.CopyTexSubImage2D = &glCopyTexSubImage2D;
+    return outTable.IsComplete();
+#elif defined(_WIN32) || defined(__linux__)
+    DynamicGlLibrarySession session;
+    if (!session.Open(includeFallbackEglAndGles, outError)) {
+        return false;
+    }
+    if (!session.activeContext) {
+        session.Close();
+        outError = "OpenGL dynamic libraries loaded, but no active GL/EGL context is current.";
+        return false;
+    }
+    PopulateGlFunctionTableFromSession(session, outTable);
+    session.TransferHandlesTo(outGlHandle, outEglHandle, outGlesHandle);
+    if (!outTable.IsComplete()) {
+        UnloadDynamicGlLibraryHandles(outGlHandle, outEglHandle, outGlesHandle);
+        outError = "Failed to resolve complete OpenGL 3.3 / GLES3 symbol table.";
+        return false;
+    }
+    return true;
+#else
+    (void)includeFallbackEglAndGles;
+    (void)outGlHandle;
+    (void)outEglHandle;
+    (void)outGlesHandle;
+    outError = "Dynamic GL loader unsupported on target platform.";
+    return false;
+#endif
+}
+
+void UnloadDynamicGlLibraryHandles(
+    void*& ioGlHandle,
+    void*& ioEglHandle,
+    void*& ioGlesHandle) noexcept {
+#if defined(_WIN32)
+    (void)ioEglHandle;
+    (void)ioGlesHandle;
+    if (ioGlHandle) {
+        FreeLibrary(static_cast<HMODULE>(ioGlHandle));
+        ioGlHandle = nullptr;
+    }
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+    if (ioGlesHandle) {
+        dlclose(ioGlesHandle);
+        ioGlesHandle = nullptr;
+    }
+    if (ioEglHandle) {
+        dlclose(ioEglHandle);
+        ioEglHandle = nullptr;
+    }
+    if (ioGlHandle) {
+        dlclose(ioGlHandle);
+        ioGlHandle = nullptr;
+    }
+#else
+    (void)ioGlHandle;
+    (void)ioEglHandle;
+    (void)ioGlesHandle;
+#endif
+}
 
 bool GlFunctionTable::IsComplete() const noexcept {
     return Viewport != nullptr &&
@@ -1318,6 +1488,8 @@ bool OpenGlDeviceBackend::LoadDynamicGlEntryPoints() {
     gl_.UseProgram = &glUseProgram;
     gl_.GetUniformLocation = &glGetUniformLocation;
     gl_.Uniform1i = &glUniform1i;
+    gl_.Uniform1ui = &glUniform1ui;
+    gl_.Uniform1f = &glUniform1f;
     gl_.Uniform2f = &glUniform2f;
     gl_.GenTextures = &glGenTextures;
     gl_.DeleteTextures = &glDeleteTextures;
@@ -1393,11 +1565,51 @@ bool OpenGlDeviceBackend::Initialize(const GpuBackendConfig& config) {
         return false;
     }
 
-    const std::string_view vsSrc = ZeroCopyGpuStream::UberVertexShaderSource(shaderBackend_);
-    const std::string_view psSrc = ZeroCopyGpuStream::UberPixelShaderSource(shaderBackend_);
+    const ShaderTargetFormat bakedFmt = (shaderBackend_ == ShaderBackend::WebGL2)
+        ? ShaderTargetFormat::GlslEs300
+        : ShaderTargetFormat::Glsl330;
+    const ShaderBlobView bakedUberVs = GetBuiltinShaderBlob(BuiltinShaderId::UberUi, bakedFmt, ShaderStage::Vertex);
+    const ShaderBlobView bakedUberPs = GetBuiltinShaderBlob(BuiltinShaderId::UberUi, bakedFmt, ShaderStage::Pixel);
+    const std::string_view vsSrc = bakedUberVs.IsValid()
+        ? std::string_view(static_cast<const char*>(bakedUberVs.data), bakedUberVs.size)
+        : ZeroCopyGpuStream::UberVertexShaderSource(shaderBackend_);
+    const std::string_view psSrc = bakedUberPs.IsValid()
+        ? std::string_view(static_cast<const char*>(bakedUberPs.data), bakedUberPs.size)
+        : ZeroCopyGpuStream::UberPixelShaderSource(shaderBackend_);
     if (!CompileAndLinkUberShader(vsSrc, psSrc)) {
         Shutdown();
         return false;
+    }
+
+    const ShaderBlobView bakedPlasmaVs = GetBuiltinShaderBlob(BuiltinShaderId::PlasmaBrush, bakedFmt, ShaderStage::Vertex);
+    const ShaderBlobView bakedPlasmaPs = GetBuiltinShaderBlob(BuiltinShaderId::PlasmaBrush, bakedFmt, ShaderStage::Pixel);
+    if (bakedPlasmaVs.IsValid() && bakedPlasmaPs.IsValid()) {
+        AeroGLuint pProg = 0u;
+        if (CompileShaderProgramInternal(
+                std::string_view(static_cast<const char*>(bakedPlasmaVs.data), bakedPlasmaVs.size),
+                std::string_view(static_cast<const char*>(bakedPlasmaPs.data), bakedPlasmaPs.size),
+                "PlasmaBrush",
+                pProg)) {
+            plasmaProgramId_ = pProg;
+            uPlasmaViewportSizeLoc_ = gl_.GetUniformLocation(plasmaProgramId_, "u_ViewportSize");
+            uPlasmaOutputEncodingLoc_ = gl_.GetUniformLocation(plasmaProgramId_, "u_OutputEncoding");
+            uPlasmaPaperWhiteNitsLoc_ = gl_.GetUniformLocation(plasmaProgramId_, "u_PaperWhiteNits");
+            uPlasmaGlobalFlagsLoc_ = gl_.GetUniformLocation(plasmaProgramId_, "u_GlobalFlags");
+            uPlasmaTex0Loc_ = gl_.GetUniformLocation(plasmaProgramId_, "u_CustomTex0");
+            uPlasmaTex1Loc_ = gl_.GetUniformLocation(plasmaProgramId_, "u_CustomTex1");
+            uPlasmaScaleTimeSeedLoc_ = gl_.GetUniformLocation(plasmaProgramId_, "u_ScaleTimeSeed");
+            uPlasmaBaseColorRgbaLoc_ = gl_.GetUniformLocation(plasmaProgramId_, "u_BaseColorRgba");
+            uPlasmaViewportAndModeLoc_ = gl_.GetUniformLocation(plasmaProgramId_, "u_ViewportAndMode");
+            uPlasmaUvXformLoc_ = gl_.GetUniformLocation(plasmaProgramId_, "u_PlasmaUvXform");
+            gl_.UseProgram(plasmaProgramId_);
+            if (uPlasmaTex0Loc_ >= 0) {
+                gl_.Uniform1i(uPlasmaTex0Loc_, 1);
+            }
+            if (uPlasmaTex1Loc_ >= 0) {
+                gl_.Uniform1i(uPlasmaTex1Loc_, 2);
+            }
+            gl_.UseProgram(programId_);
+        }
     }
 
     gl_.GenVertexArrays(1, &vaoId_);
@@ -1469,9 +1681,20 @@ void OpenGlDeviceBackend::DestroyEffectGpuResources() noexcept {
                 fboId = 0u;
             }
         }
+        if (backdropSceneFboId_ != 0u) {
+            gl_.DeleteFramebuffers(1, &backdropSceneFboId_);
+            backdropSceneFboId_ = 0u;
+        }
+        for (SpanResultTarget& srt : spanResultTargets_) {
+            if (srt.fboId != 0u) {
+                gl_.DeleteFramebuffers(1, &srt.fboId);
+                srt.fboId = 0u;
+            }
+        }
     } else {
         effectFboIds_[0] = 0u;
         effectFboIds_[1] = 0u;
+        backdropSceneFboId_ = 0u;
     }
     if (gl_.DeleteTextures) {
         for (AeroGLuint& texId : effectFboTexIds_) {
@@ -1480,10 +1703,30 @@ void OpenGlDeviceBackend::DestroyEffectGpuResources() noexcept {
                 texId = 0u;
             }
         }
+        if (backdropSceneTexId_ != 0u) {
+            gl_.DeleteTextures(1, &backdropSceneTexId_);
+            backdropSceneTexId_ = 0u;
+        }
+        for (SpanResultTarget& srt : spanResultTargets_) {
+            if (srt.texId != 0u) {
+                gl_.DeleteTextures(1, &srt.texId);
+                srt.texId = 0u;
+            }
+        }
+        for (const auto& kv : mtsdfMaskTexCache_) {
+            if (kv.second != 0u) {
+                gl_.DeleteTextures(1, &kv.second);
+            }
+        }
     } else {
         effectFboTexIds_[0] = 0u;
         effectFboTexIds_[1] = 0u;
+        backdropSceneTexId_ = 0u;
     }
+    spanResultTargets_.clear();
+    mtsdfMaskTexCache_.clear();
+    backdropSceneW_ = 0u;
+    backdropSceneH_ = 0u;
     if (gl_.DeleteProgram && effectProgramId_ != 0u) {
         gl_.DeleteProgram(effectProgramId_);
     }
@@ -1518,6 +1761,13 @@ void OpenGlDeviceBackend::DestroyEffectGpuResources() noexcept {
     uEffectShadowOffsetLoc_ = -1;
     uEffectUvMinLoc_ = -1;
     uEffectUvMaxLoc_ = -1;
+    uEffectMaskMatRow0Loc_ = -1;
+    uEffectMaskMatRow1Loc_ = -1;
+    uEffectMaskSizeGradLoc_ = -1;
+    uEffectMaskGradPtsLoc_ = -1;
+    uEffectMaskStopOffsetsLoc_ = -1;
+    uEffectMaskStopAlphasLoc_ = -1;
+    uEffectMaskStopCountLoc_ = -1;
 }
 
 void OpenGlDeviceBackend::Shutdown() noexcept {
@@ -1555,6 +1805,9 @@ void OpenGlDeviceBackend::Shutdown() noexcept {
         if (programId_ != 0u) {
             gl_.DeleteProgram(programId_);
         }
+        if (plasmaProgramId_ != 0u) {
+            gl_.DeleteProgram(plasmaProgramId_);
+        }
     }
 
     atlasTextureId_ = 0u;
@@ -1569,10 +1822,24 @@ void OpenGlDeviceBackend::Shutdown() noexcept {
     clipWRingVboId_ = 0u;
     vaoId_ = 0u;
     programId_ = 0u;
+    plasmaProgramId_ = 0u;
     uViewportSizeLoc_ = -1;
     uQuadHalfExtentLoc_ = -1;
     uAtlasSamplerLoc_ = -1;
     uImageSamplerLoc_ = -1;
+    uOutputEncodingLoc_ = -1;
+    uPaperWhiteNitsLoc_ = -1;
+    uGlobalFlagsLoc_ = -1;
+    uPlasmaViewportSizeLoc_ = -1;
+    uPlasmaOutputEncodingLoc_ = -1;
+    uPlasmaPaperWhiteNitsLoc_ = -1;
+    uPlasmaGlobalFlagsLoc_ = -1;
+    uPlasmaTex0Loc_ = -1;
+    uPlasmaTex1Loc_ = -1;
+    uPlasmaScaleTimeSeedLoc_ = -1;
+    uPlasmaBaseColorRgbaLoc_ = -1;
+    uPlasmaViewportAndModeLoc_ = -1;
+    uPlasmaUvXformLoc_ = -1;
     maxPagesInRing_ = 0u;
     ringBufferBytes_ = 0u;
     clipWRingBufferBytes_ = 0u;
@@ -1726,6 +1993,9 @@ bool OpenGlDeviceBackend::CompileAndLinkUberShader(
     uQuadHalfExtentLoc_ = gl_.GetUniformLocation(programId_, "u_QuadHalfExtent");
     uAtlasSamplerLoc_ = gl_.GetUniformLocation(programId_, "u_GlyphAndUiAtlas");
     uImageSamplerLoc_ = gl_.GetUniformLocation(programId_, "u_ImageAtlas");
+    uOutputEncodingLoc_ = gl_.GetUniformLocation(programId_, "u_OutputEncoding");
+    uPaperWhiteNitsLoc_ = gl_.GetUniformLocation(programId_, "u_PaperWhiteNits");
+    uGlobalFlagsLoc_ = gl_.GetUniformLocation(programId_, "u_GlobalFlags");
     gl_.UseProgram(programId_);
     if (uAtlasSamplerLoc_ >= 0) {
         gl_.Uniform1i(uAtlasSamplerLoc_, 0);
@@ -1746,10 +2016,21 @@ bool OpenGlDeviceBackend::EnsureEffectGpuResources(
     }
 
     if (effectProgramId_ == 0u) {
-        const std::string vsSrc = BuildEffectShaderSource(shaderBackend_, kEffectVertexShaderBodyGlsl);
-        const std::string psSrc = BuildEffectShaderSource(shaderBackend_, kEffectPixelShaderBodyGlsl);
+        const ShaderTargetFormat effFmt = (shaderBackend_ == ShaderBackend::WebGL2)
+            ? ShaderTargetFormat::GlslEs300
+            : ShaderTargetFormat::Glsl330;
+        const ShaderBlobView bakedEffVs = GetBuiltinShaderBlob(BuiltinShaderId::EffectPostProcess, effFmt, ShaderStage::Vertex);
+        const ShaderBlobView bakedEffPs = GetBuiltinShaderBlob(BuiltinShaderId::EffectPostProcess, effFmt, ShaderStage::Pixel);
+        const std::string fallbackVs = BuildEffectShaderSource(shaderBackend_, kEffectVertexShaderBodyGlsl);
+        const std::string fallbackPs = BuildEffectShaderSource(shaderBackend_, kEffectPixelShaderBodyGlsl);
+        const std::string_view effVsSrc = bakedEffVs.IsValid()
+            ? std::string_view(static_cast<const char*>(bakedEffVs.data), bakedEffVs.size)
+            : std::string_view(fallbackVs);
+        const std::string_view effPsSrc = bakedEffPs.IsValid()
+            ? std::string_view(static_cast<const char*>(bakedEffPs.data), bakedEffPs.size)
+            : std::string_view(fallbackPs);
         AeroGLuint prog = 0u;
-        if (!CompileShaderProgramInternal(vsSrc, psSrc, "EffectFbo", prog)) {
+        if (!CompileShaderProgramInternal(effVsSrc, effPsSrc, "EffectFbo", prog)) {
             effectGpuPipelineFailed_ = true;
             return false;
         }
@@ -1948,6 +2229,158 @@ bool OpenGlDeviceBackend::EnsureHalfEffectGpuResources(
         halfEffectFboH_ = hh;
     }
     return true;
+}
+
+bool OpenGlDeviceBackend::EnsureBackdropSceneFbo(
+    std::uint32_t viewportWidth,
+    std::uint32_t viewportHeight) {
+    if (!EnsureEffectGpuResources(viewportWidth, viewportHeight)) {
+        return false;
+    }
+    if (backdropSceneFboId_ == 0u) {
+        gl_.GenFramebuffers(1, &backdropSceneFboId_);
+        gl_.GenTextures(1, &backdropSceneTexId_);
+        if (backdropSceneFboId_ == 0u || backdropSceneTexId_ == 0u) {
+            return false;
+        }
+        backdropSceneW_ = 0u;
+        backdropSceneH_ = 0u;
+    }
+    if (backdropSceneW_ != viewportWidth || backdropSceneH_ != viewportHeight) {
+        gl_.ActiveTexture(kGlTexture0);
+        gl_.BindTexture(kGlTexture2D, backdropSceneTexId_);
+        gl_.TexParameteri(kGlTexture2D, kGlTextureMinFilter, static_cast<AeroGLint>(kGlLinear));
+        gl_.TexParameteri(kGlTexture2D, kGlTextureMagFilter, static_cast<AeroGLint>(kGlLinear));
+        gl_.TexParameteri(kGlTexture2D, kGlTextureWrapS, static_cast<AeroGLint>(kGlClampToEdge));
+        gl_.TexParameteri(kGlTexture2D, kGlTextureWrapT, static_cast<AeroGLint>(kGlClampToEdge));
+        gl_.TexImage2D(
+            kGlTexture2D,
+            0,
+            static_cast<AeroGLint>(kGlRgba8),
+            static_cast<AeroGLsizei>(viewportWidth),
+            static_cast<AeroGLsizei>(viewportHeight),
+            0,
+            kGlRgba,
+            kGlUnsignedByte,
+            nullptr);
+        gl_.BindFramebuffer(kGlFramebuffer, backdropSceneFboId_);
+        gl_.FramebufferTexture2D(
+            kGlFramebuffer,
+            kGlColorAttachment0,
+            kGlTexture2D,
+            backdropSceneTexId_,
+            0);
+        if (gl_.CheckFramebufferStatus(kGlFramebuffer) != kGlFramebufferComplete) {
+            gl_.BindFramebuffer(kGlFramebuffer, 0u);
+            return false;
+        }
+        gl_.BindFramebuffer(kGlFramebuffer, 0u);
+        gl_.BindTexture(kGlTexture2D, atlasTextureId_);
+        backdropSceneW_ = viewportWidth;
+        backdropSceneH_ = viewportHeight;
+    }
+    return true;
+}
+
+bool OpenGlDeviceBackend::EnsureSpanResultFbo(
+    std::size_t slotIndex,
+    std::uint32_t viewportWidth,
+    std::uint32_t viewportHeight) {
+    if (!EnsureEffectGpuResources(viewportWidth, viewportHeight)) {
+        return false;
+    }
+    if (slotIndex >= spanResultTargets_.size()) {
+        spanResultTargets_.resize(slotIndex + 1u);
+    }
+    SpanResultTarget& srt = spanResultTargets_[slotIndex];
+    if (srt.fboId == 0u) {
+        gl_.GenFramebuffers(1, &srt.fboId);
+        gl_.GenTextures(1, &srt.texId);
+        if (srt.fboId == 0u || srt.texId == 0u) {
+            return false;
+        }
+        srt.width = 0u;
+        srt.height = 0u;
+    }
+    if (srt.width != viewportWidth || srt.height != viewportHeight) {
+        gl_.ActiveTexture(kGlTexture0);
+        gl_.BindTexture(kGlTexture2D, srt.texId);
+        gl_.TexParameteri(kGlTexture2D, kGlTextureMinFilter, static_cast<AeroGLint>(kGlLinear));
+        gl_.TexParameteri(kGlTexture2D, kGlTextureMagFilter, static_cast<AeroGLint>(kGlLinear));
+        gl_.TexParameteri(kGlTexture2D, kGlTextureWrapS, static_cast<AeroGLint>(kGlClampToEdge));
+        gl_.TexParameteri(kGlTexture2D, kGlTextureWrapT, static_cast<AeroGLint>(kGlClampToEdge));
+        gl_.TexImage2D(
+            kGlTexture2D,
+            0,
+            static_cast<AeroGLint>(kGlRgba8),
+            static_cast<AeroGLsizei>(viewportWidth),
+            static_cast<AeroGLsizei>(viewportHeight),
+            0,
+            kGlRgba,
+            kGlUnsignedByte,
+            nullptr);
+        gl_.BindFramebuffer(kGlFramebuffer, srt.fboId);
+        gl_.FramebufferTexture2D(
+            kGlFramebuffer,
+            kGlColorAttachment0,
+            kGlTexture2D,
+            srt.texId,
+            0);
+        if (gl_.CheckFramebufferStatus(kGlFramebuffer) != kGlFramebufferComplete) {
+            gl_.BindFramebuffer(kGlFramebuffer, 0u);
+            return false;
+        }
+        gl_.BindFramebuffer(kGlFramebuffer, 0u);
+        gl_.BindTexture(kGlTexture2D, atlasTextureId_);
+        srt.width = viewportWidth;
+        srt.height = viewportHeight;
+    }
+    return true;
+}
+
+AeroGLuint OpenGlDeviceBackend::ResolveMtsdfMaskTexture(
+    std::uint64_t pathHash,
+    const PagedRenderTree& tree) {
+    if (pathHash == 0u) {
+        return 0u;
+    }
+    const auto it = mtsdfMaskTexCache_.find(pathHash);
+    if (it != mtsdfMaskTexCache_.end() && it->second != 0u) {
+        return it->second;
+    }
+    const AxbMtsdfPathEntry* entry = tree.FindMtsdfEntry(pathHash);
+    if (!entry) {
+        const UIResourceStore* store = tree.ResourceStore() ? tree.ResourceStore() : &UIResourceStore::Default();
+        entry = store->FindMtsdfPath(pathHash);
+    }
+    if (!entry || entry->cellWidth == 0u || entry->cellHeight == 0u ||
+        entry->mtsdfRgbaPixels.size() < static_cast<std::size_t>(entry->cellWidth) * entry->cellHeight * 4u) {
+        return 0u;
+    }
+    AeroGLuint texId = 0u;
+    gl_.GenTextures(1, &texId);
+    if (texId == 0u) {
+        return 0u;
+    }
+    gl_.ActiveTexture(kGlTexture1);
+    gl_.BindTexture(kGlTexture2D, texId);
+    gl_.PixelStorei(kGlUnpackAlignment, 1);
+    gl_.TexParameteri(kGlTexture2D, kGlTextureMinFilter, static_cast<AeroGLint>(kGlLinear));
+    gl_.TexParameteri(kGlTexture2D, kGlTextureMagFilter, static_cast<AeroGLint>(kGlLinear));
+    gl_.TexParameteri(kGlTexture2D, kGlTextureWrapS, static_cast<AeroGLint>(kGlClampToEdge));
+    gl_.TexParameteri(kGlTexture2D, kGlTextureWrapT, static_cast<AeroGLint>(kGlClampToEdge));
+    gl_.TexImage2D(
+        kGlTexture2D,
+        0,
+        static_cast<AeroGLint>(kGlRgba8),
+        static_cast<AeroGLsizei>(entry->cellWidth),
+        static_cast<AeroGLsizei>(entry->cellHeight),
+        0,
+        kGlRgba,
+        kGlUnsignedByte,
+        entry->mtsdfRgbaPixels.data());
+    mtsdfMaskTexCache_[pathHash] = texId;
+    return texId;
 }
 
 bool OpenGlDeviceBackend::UploadAtlasTexture(
@@ -2346,16 +2779,20 @@ AeroGLuint OpenGlDeviceBackend::ResolveBatchImageTexture(
     }
     GlImageSlotState& slot = imageSlotTextures_[textureId];
 
-    std::uint32_t extGpuHandle = 0u;
-    std::uint32_t extW = 0u;
-    std::uint32_t extH = 0u;
-    if (imageAtlas.TryGetExternalGpuTextureHandle(textureId, extGpuHandle, extW, extH) && extGpuHandle != 0u) {
+    NativeTextureHandle extHandle{};
+    if (imageAtlas.TryGetExternalTextureHandle(textureId, extHandle) &&
+        extHandle.IsValid() &&
+        extHandle.primary != 0u &&
+        (extHandle.backend == BackendKind::OpenGL ||
+         extHandle.backend == BackendKind::WebGL2 ||
+         extHandle.backend == BackendKind::Software ||
+         extHandle.backend == BackendKind::CustomEngine)) {
         if (slot.texId != 0u && !slot.isExternal && gl_.DeleteTextures) {
             gl_.DeleteTextures(1, &slot.texId);
         }
-        slot.texId = static_cast<AeroGLuint>(extGpuHandle);
-        slot.width = extW;
-        slot.height = extH;
+        slot.texId = static_cast<AeroGLuint>(extHandle.primary);
+        slot.width = extHandle.width;
+        slot.height = extHandle.height;
         slot.isExternal = true;
         slot.lastGlobalRevision = globalRev;
         return slot.texId;
@@ -2399,7 +2836,8 @@ AeroGLuint OpenGlDeviceBackend::ResolveBatchImageTexture(
     }
 
     slot.lastGlobalRevision = globalRev;
-    const bool needsAlloc = (slot.texId == 0u) || (slot.width != slotW) || (slot.height != slotH) || (slot.isAlpha8 != slotIsAlpha8);
+    const bool wantSrgbView = RequiresSrgbImageView(colorEncoding_) && !slotIsAlpha8;
+    const bool needsAlloc = (slot.texId == 0u) || (slot.width != slotW) || (slot.height != slotH) || (slot.isAlpha8 != slotIsAlpha8) || (slot.isSrgb != wantSrgbView);
     if (needsAlloc && (!wasUpdated || dirtyW != slotW || dirtyH != slotH)) {
         slot.slotRevision = 0u;
         fullSnapshot.reset();
@@ -2478,7 +2916,7 @@ AeroGLuint OpenGlDeviceBackend::ResolveBatchImageTexture(
                 gl_.TexImage2D(
                     kGlTexture2D,
                     0,
-                    static_cast<AeroGLint>(kGlRgba8),
+                    static_cast<AeroGLint>(wantSrgbView ? kGlSrgb8Alpha8 : kGlRgba8),
                     static_cast<AeroGLsizei>(slotW),
                     static_cast<AeroGLsizei>(slotH),
                     0,
@@ -2489,6 +2927,7 @@ AeroGLuint OpenGlDeviceBackend::ResolveBatchImageTexture(
             slot.width = slotW;
             slot.height = slotH;
             slot.isAlpha8 = slotIsAlpha8;
+            slot.isSrgb = wantSrgbView;
         } else if (dirtyW > 0u && dirtyH > 0u) {
             gl_.TexSubImage2D(
                 kGlTexture2D,
@@ -2805,38 +3244,148 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
     const float logicalVpW = std::max(1.0f, static_cast<float>(viewportWidth) / dpiScale);
     const float logicalVpH = std::max(1.0f, static_cast<float>(viewportHeight) / dpiScale);
 
-    gl_.Viewport(0, 0, static_cast<AeroGLsizei>(viewportWidth), static_cast<AeroGLsizei>(viewportHeight));
     gl_.Disable(kGlDepthTest);
     gl_.Disable(kGlCullFace);
     gl_.Disable(kGlScissorTest);
-    gl_.ClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
-    gl_.Clear(kGlColorBufferBit);
 
-    gl_.Enable(kGlBlend);
-    gl_.BlendFuncSeparate(kGlOne, kGlOneMinusSrcAlpha, kGlOne, kGlOneMinusSrcAlpha);
+    const AeroGLuint globalFlagsVal = (shaderBackend_ == ShaderBackend::WebGL2) ? 2u : 0u;
+    std::uint32_t boundBatchTextureId = 0xFFFFFFFFu;
+    AeroGLuint boundUnit1Tex = 0u;
+    AeroGLuint activeBoundProgram = 0u;
 
-    gl_.UseProgram(programId_);
-    if (uViewportSizeLoc_ >= 0) {
-        gl_.Uniform2f(uViewportSizeLoc_, logicalVpW, logicalVpH);
-    }
-    if (uQuadHalfExtentLoc_ >= 0) {
-        gl_.Uniform2f(uQuadHalfExtentLoc_, 0.0f, 0.0f);
-    }
-    if (atlasTextureId_ != 0u) {
-        gl_.ActiveTexture(kGlTexture0);
-        gl_.BindTexture(kGlTexture2D, atlasTextureId_);
-        if (uAtlasSamplerLoc_ >= 0) {
-            gl_.Uniform1i(uAtlasSamplerLoc_, 0);
+    auto setupMainProgramAndAtlas = [&]() {
+        gl_.Viewport(0, 0, static_cast<AeroGLsizei>(viewportWidth), static_cast<AeroGLsizei>(viewportHeight));
+        gl_.Enable(kGlBlend);
+        gl_.BlendFuncSeparate(kGlOne, kGlOneMinusSrcAlpha, kGlOne, kGlOneMinusSrcAlpha);
+        gl_.UseProgram(programId_);
+        activeBoundProgram = programId_;
+        if (uViewportSizeLoc_ >= 0) {
+            gl_.Uniform2f(uViewportSizeLoc_, logicalVpW, logicalVpH);
         }
-    }
-
-    std::uint32_t boundBatchTextureId = 0u;
-    AeroGLuint boundUnit1Tex = ResolveBatchImageTexture(0u, tree.ResourceStore());
-    gl_.ActiveTexture(kGlTexture1);
-    gl_.BindTexture(kGlTexture2D, boundUnit1Tex);
-    if (uImageSamplerLoc_ >= 0) {
-        gl_.Uniform1i(uImageSamplerLoc_, 1);
-    }
+        if (uQuadHalfExtentLoc_ >= 0) {
+            gl_.Uniform2f(uQuadHalfExtentLoc_, 0.0f, 0.0f);
+        }
+        if (uOutputEncodingLoc_ >= 0 && gl_.Uniform1ui) {
+            gl_.Uniform1ui(uOutputEncodingLoc_, static_cast<AeroGLuint>(colorEncoding_));
+        }
+        if (uPaperWhiteNitsLoc_ >= 0 && gl_.Uniform1f) {
+            gl_.Uniform1f(uPaperWhiteNitsLoc_, paperWhiteNits_);
+        }
+        if (uGlobalFlagsLoc_ >= 0 && gl_.Uniform1ui) {
+            gl_.Uniform1ui(uGlobalFlagsLoc_, globalFlagsVal);
+        }
+        if (atlasTextureId_ != 0u) {
+            gl_.ActiveTexture(kGlTexture0);
+            gl_.BindTexture(kGlTexture2D, atlasTextureId_);
+            if (uAtlasSamplerLoc_ >= 0) {
+                gl_.Uniform1i(uAtlasSamplerLoc_, 0);
+            }
+        }
+        boundBatchTextureId = 0u;
+        boundUnit1Tex = ResolveBatchImageTexture(0u, tree.ResourceStore());
+        gl_.ActiveTexture(kGlTexture1);
+        gl_.BindTexture(kGlTexture2D, boundUnit1Tex);
+        if (uImageSamplerLoc_ >= 0) {
+            gl_.Uniform1i(uImageSamplerLoc_, 1);
+        }
+    };
+    auto bindActiveBrushProgram = [&](std::uint32_t customBrushId, std::uint32_t texId) {
+        if (customBrushId > 0u && plasmaProgramId_ != 0u) {
+            if (const CustomBrushBatchState* cb = tree.GetCustomBrushState(customBrushId)) {
+                if (cb->shaderKey == kBuiltinPlasmaShaderKey) {
+                    if (activeBoundProgram != plasmaProgramId_) {
+                        gl_.UseProgram(plasmaProgramId_);
+                        activeBoundProgram = plasmaProgramId_;
+                        if (uPlasmaViewportSizeLoc_ >= 0) {
+                            gl_.Uniform2f(uPlasmaViewportSizeLoc_, logicalVpW, logicalVpH);
+                        }
+                        if (uPlasmaOutputEncodingLoc_ >= 0 && gl_.Uniform1ui) {
+                            gl_.Uniform1ui(uPlasmaOutputEncodingLoc_, static_cast<AeroGLuint>(colorEncoding_));
+                        }
+                        if (uPlasmaPaperWhiteNitsLoc_ >= 0 && gl_.Uniform1f) {
+                            gl_.Uniform1f(uPlasmaPaperWhiteNitsLoc_, paperWhiteNits_);
+                        }
+                        if (uPlasmaGlobalFlagsLoc_ >= 0 && gl_.Uniform1ui) {
+                            gl_.Uniform1ui(uPlasmaGlobalFlagsLoc_, globalFlagsVal);
+                        }
+                        if (uPlasmaTex0Loc_ >= 0) {
+                            gl_.Uniform1i(uPlasmaTex0Loc_, 1);
+                        }
+                        if (uPlasmaTex1Loc_ >= 0) {
+                            gl_.Uniform1i(uPlasmaTex1Loc_, 2);
+                        }
+                    }
+                    if (cb->userParamBytes >= 64u && gl_.Uniform4f) {
+                        float p[16]{};
+                        std::memcpy(p, cb->userParams.data(), 64u);
+                        if (uPlasmaScaleTimeSeedLoc_ >= 0) {
+                            gl_.Uniform4f(uPlasmaScaleTimeSeedLoc_, p[0], p[1], p[2], p[3]);
+                        }
+                        if (uPlasmaBaseColorRgbaLoc_ >= 0) {
+                            gl_.Uniform4f(uPlasmaBaseColorRgbaLoc_, p[4], p[5], p[6], p[7]);
+                        }
+                        if (uPlasmaViewportAndModeLoc_ >= 0) {
+                            gl_.Uniform4f(uPlasmaViewportAndModeLoc_, p[8], p[9], p[10], p[11]);
+                        }
+                        if (uPlasmaUvXformLoc_ >= 0) {
+                            gl_.Uniform4f(uPlasmaUvXformLoc_, p[12], p[13], p[14], p[15]);
+                        }
+                    }
+                    const AeroGLuint t0 = ResolveBatchImageTexture(cb->textureId0, tree.ResourceStore());
+                    if (t0 != boundUnit1Tex) {
+                        gl_.ActiveTexture(kGlTexture1);
+                        gl_.BindTexture(kGlTexture2D, t0);
+                        boundUnit1Tex = t0;
+                    }
+                    boundBatchTextureId = cb->textureId0;
+                    if (cb->textureId1 > 0u) {
+                        const AeroGLuint t1 = ResolveBatchImageTexture(cb->textureId1, tree.ResourceStore());
+                        gl_.ActiveTexture(kGlTexture2);
+                        gl_.BindTexture(kGlTexture2D, t1);
+                    }
+                    return;
+                }
+            }
+        }
+        if (activeBoundProgram != programId_) {
+            gl_.UseProgram(programId_);
+            activeBoundProgram = programId_;
+            if (uViewportSizeLoc_ >= 0) {
+                gl_.Uniform2f(uViewportSizeLoc_, logicalVpW, logicalVpH);
+            }
+            if (uQuadHalfExtentLoc_ >= 0) {
+                gl_.Uniform2f(uQuadHalfExtentLoc_, 0.0f, 0.0f);
+            }
+            if (uOutputEncodingLoc_ >= 0 && gl_.Uniform1ui) {
+                gl_.Uniform1ui(uOutputEncodingLoc_, static_cast<AeroGLuint>(colorEncoding_));
+            }
+            if (uPaperWhiteNitsLoc_ >= 0 && gl_.Uniform1f) {
+                gl_.Uniform1f(uPaperWhiteNitsLoc_, paperWhiteNits_);
+            }
+            if (uGlobalFlagsLoc_ >= 0 && gl_.Uniform1ui) {
+                gl_.Uniform1ui(uGlobalFlagsLoc_, globalFlagsVal);
+            }
+            if (atlasTextureId_ != 0u) {
+                gl_.ActiveTexture(kGlTexture0);
+                gl_.BindTexture(kGlTexture2D, atlasTextureId_);
+                if (uAtlasSamplerLoc_ >= 0) {
+                    gl_.Uniform1i(uAtlasSamplerLoc_, 0);
+                }
+            }
+            if (uImageSamplerLoc_ >= 0) {
+                gl_.Uniform1i(uImageSamplerLoc_, 1);
+            }
+        }
+        if (texId != boundBatchTextureId) {
+            const AeroGLuint nextTex = ResolveBatchImageTexture(texId, tree.ResourceStore());
+            if (nextTex != boundUnit1Tex) {
+                gl_.ActiveTexture(kGlTexture1);
+                gl_.BindTexture(kGlTexture2D, nextTex);
+                boundUnit1Tex = nextTex;
+            }
+            boundBatchTextureId = texId;
+        }
+    };
 
     // 4. Issue indexed GL_TRIANGLES draw calls over coalesced GpuClipDrawBatches
     gl_.BindVertexArray(vaoId_);
@@ -2869,6 +3418,12 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
     };
 
     if (tree.BlurLayerSpans().empty()) {
+        if (gl_.BindFramebuffer) {
+            gl_.BindFramebuffer(kGlFramebuffer, 0u);
+        }
+        gl_.ClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
+        gl_.Clear(kGlColorBufferBit);
+        setupMainProgramAndAtlas();
         for (const GpuClipDrawBatch& batch : drawBatches) {
             const std::size_t quadCount = batch.vertexCount / 4u;
             if (quadCount == 0u) {
@@ -2878,15 +3433,7 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
 
             setGlBlendMode(batch.blendMode);
 
-            if (batch.textureId != boundBatchTextureId) {
-                const AeroGLuint nextTex = ResolveBatchImageTexture(batch.textureId, tree.ResourceStore());
-                if (nextTex != boundUnit1Tex) {
-                    gl_.ActiveTexture(kGlTexture1);
-                    gl_.BindTexture(kGlTexture2D, nextTex);
-                    boundUnit1Tex = nextTex;
-                }
-                boundBatchTextureId = batch.textureId;
-            }
+            bindActiveBrushProgram(batch.customBrushId, batch.textureId);
 
             if (batch.scissorActive) {
                 if (!scissorCurrentlyEnabled) {
@@ -2944,16 +3491,7 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                        : BlendingMode::Normal);
             setGlBlendMode(bm);
 
-            const std::uint32_t texId = hdr.textureId;
-            if (texId != boundBatchTextureId) {
-                const AeroGLuint nextTex = ResolveBatchImageTexture(texId, tree.ResourceStore());
-                if (nextTex != boundUnit1Tex) {
-                    gl_.ActiveTexture(kGlTexture1);
-                    gl_.BindTexture(kGlTexture2D, nextTex);
-                    boundUnit1Tex = nextTex;
-                }
-                boundBatchTextureId = texId;
-            }
+            bindActiveBrushProgram(hdr.customBrushId, hdr.textureId);
 
             const bool scActive = (hdr.flags & CommandPageFlag_ScissorClipActive) != 0u;
             if (scActive) {
@@ -3094,6 +3632,9 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                     kGlDynamicDraw);
             }
 
+            if (activeBoundProgram != programId_) {
+                bindActiveBrushProgram(0u, 0u);
+            }
             gl_.ActiveTexture(kGlTexture1);
             gl_.BindTexture(kGlTexture2D, effectScratchTexId_);
             gl_.PixelStorei(kGlUnpackAlignment, 1);
@@ -3170,8 +3711,256 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
         const auto& blurSpans = tree.BlurLayerSpans();
         const int vpW = static_cast<int>(std::min<std::uint32_t>(viewportWidth, 0x3FFFFFFFu));
         const int vpH = static_cast<int>(std::min<std::uint32_t>(viewportHeight, 0x3FFFFFFFu));
+        const float fVpW = static_cast<float>(vpW);
+        const float fVpH = static_cast<float>(vpH);
+        const float invW = 1.0f / fVpW;
+        const float invH = 1.0f / fVpH;
 
-        auto executeBlurSpanViaFbo = [&](const BlurLayerSpan& span, std::size_t nextBlurCursor) -> bool {
+        struct PlannedSpan {
+            BlurLayerSpan span{};
+            std::size_t nextBlurCursor = 0u;
+            bool isBackdrop = false;
+            bool hasOffscreenResult = false;
+            bool useCpuPatchFallback = false;
+            bool useFrostFallback = false;
+            int bx0 = 0;
+            int by0 = 0;
+            int bx1 = 0;
+            int by1 = 0;
+            int compX0 = 0;
+            int compY0 = 0;
+            int compX1 = 0;
+            int compY1 = 0;
+            AeroGLuint resultTexId = 0u;
+            int patchX = 0;
+            int patchY = 0;
+            int patchW = 0;
+            int patchH = 0;
+            std::vector<std::uint8_t> cpuPatchRgba8;
+        };
+
+        struct MainPassOp {
+            enum class Kind : std::uint8_t {
+                RegularNodes = 0,
+                SpanResultQuad = 1,
+            };
+            Kind kind = Kind::RegularNodes;
+            std::uint32_t startNode = 0u;
+            std::uint32_t endNode = 0u;
+            std::size_t plannedIdx = 0u;
+        };
+
+        std::vector<PlannedSpan> plannedSpans;
+        std::vector<MainPassOp> mainOps;
+        const auto totalNodes = static_cast<std::uint32_t>(tree.NodeCount());
+        {
+            std::size_t blurCursor = 0u;
+            std::uint32_t regularSegStart = 0u;
+            std::uint32_t nid = 0u;
+
+            auto pushRegularRange = [&](std::uint32_t s, std::uint32_t e) {
+                if (e > s) {
+                    mainOps.push_back(MainPassOp{MainPassOp::Kind::RegularNodes, s, e, 0u});
+                }
+            };
+
+            while (nid < totalNodes) {
+                while (blurCursor < blurSpans.size() &&
+                       (blurSpans[blurCursor].firstNodeId < nid ||
+                        (blurSpans[blurCursor].endNodeId <= nid &&
+                         blurSpans[blurCursor].effectMode != UIEffectKind::BackdropBlur) ||
+                        !aero::render::detail::SpanNeedsEffectPass(blurSpans[blurCursor]))) {
+                    ++blurCursor;
+                }
+                if (blurCursor < blurSpans.size() &&
+                    blurSpans[blurCursor].firstNodeId == nid &&
+                    (blurSpans[blurCursor].endNodeId > nid ||
+                     blurSpans[blurCursor].effectMode == UIEffectKind::BackdropBlur) &&
+                    blurSpans[blurCursor].endNodeId <= totalNodes &&
+                    aero::render::detail::SpanNeedsEffectPass(blurSpans[blurCursor])) {
+                    const BlurLayerSpan span = blurSpans[blurCursor];
+                    ++blurCursor;
+
+                    pushRegularRange(regularSegStart, nid);
+
+                    const std::size_t pIdx = plannedSpans.size();
+                    PlannedSpan ps{};
+                    ps.span = span;
+                    ps.nextBlurCursor = blurCursor;
+                    ps.isBackdrop = (span.effectMode == UIEffectKind::BackdropBlur);
+                    plannedSpans.push_back(std::move(ps));
+                    mainOps.push_back(MainPassOp{MainPassOp::Kind::SpanResultQuad, 0u, 0u, pIdx});
+
+                    if (span.effectMode == UIEffectKind::BackdropBlur) {
+                        regularSegStart = nid;
+                        continue;
+                    }
+                    while (blurCursor < blurSpans.size() &&
+                           blurSpans[blurCursor].firstNodeId < span.endNodeId) {
+                        ++blurCursor;
+                    }
+                    nid = span.endNodeId;
+                    regularSegStart = nid;
+                    continue;
+                }
+                ++nid;
+            }
+            pushRegularRange(regularSegStart, totalNodes);
+
+            while (blurCursor < blurSpans.size()) {
+                const BlurLayerSpan& span = blurSpans[blurCursor++];
+                if (span.effectMode == UIEffectKind::BackdropBlur &&
+                    span.firstNodeId == totalNodes &&
+                    aero::render::detail::SpanNeedsEffectPass(span)) {
+                    const std::size_t pIdx = plannedSpans.size();
+                    PlannedSpan ps{};
+                    ps.span = span;
+                    ps.nextBlurCursor = blurCursor;
+                    ps.isBackdrop = true;
+                    plannedSpans.push_back(std::move(ps));
+                    mainOps.push_back(MainPassOp{MainPassOp::Kind::SpanResultQuad, 0u, 0u, pIdx});
+                }
+            }
+        }
+
+        auto ensureEffectQuadVboReady = [&]() -> bool {
+            if (!EnsureQuadIndexCapacity(1u)) {
+                return false;
+            }
+            if (effectQuadVboId_ == 0u) {
+                gl_.GenBuffers(1, &effectQuadVboId_);
+                if (effectQuadVboId_ == 0u) {
+                    return false;
+                }
+                const EffectQuadBufferInit initBuf{};
+                gl_.BindBuffer(kGlArrayBuffer, effectQuadVboId_);
+                gl_.BufferData(
+                    kGlArrayBuffer,
+                    static_cast<AeroGLsizeiptr>(sizeof(initBuf)),
+                    &initBuf,
+                    kGlDynamicDraw);
+            }
+            return true;
+        };
+
+        auto drawOffscreenResultQuadOnBoundTarget = [&](
+            int x0, int y0, int x1, int y1,
+            AeroGLuint texId,
+            BlendingMode blendMode,
+            bool clipActive,
+            const Rect& clipRect) {
+            if (x1 <= x0 || y1 <= y0 || texId == 0u || !ensureEffectQuadVboReady()) {
+                return;
+            }
+            if (activeBoundProgram != programId_) {
+                bindActiveBrushProgram(0u, 0u);
+            }
+            gl_.ActiveTexture(kGlTexture1);
+            gl_.BindTexture(kGlTexture2D, texId);
+            boundUnit1Tex = texId;
+            boundBatchTextureId = 0xFFFFFFFFu;
+
+            gl_.Enable(kGlBlend);
+            setGlBlendMode(blendMode);
+            if (clipActive) {
+                if (!scissorCurrentlyEnabled) {
+                    gl_.Enable(kGlScissorTest);
+                    scissorCurrentlyEnabled = true;
+                }
+                const GlScissorBox sc = ComputeGlScissorBox(
+                    ScaleRectByDpi(clipRect, dpiScale), viewportWidth, viewportHeight);
+                gl_.Scissor(sc.x, sc.y, sc.width, sc.height);
+                stats.scissorBatchCount += 1u;
+                if (sc.width <= 0 || sc.height <= 0) {
+                    return;
+                }
+            } else if (scissorCurrentlyEnabled) {
+                gl_.Disable(kGlScissorTest);
+                scissorCurrentlyEnabled = false;
+            }
+
+            const float fx0 = static_cast<float>(x0) / dpiScale;
+            const float fy0 = static_cast<float>(y0) / dpiScale;
+            const float fx1 = static_cast<float>(x1) / dpiScale;
+            const float fy1 = static_cast<float>(y1) / dpiScale;
+            const float u0 = static_cast<float>(x0) / fVpW;
+            const float u1 = static_cast<float>(x1) / fVpW;
+            const float vTop = 1.0f - static_cast<float>(y0) / fVpH;
+            const float vBot = 1.0f - static_cast<float>(y1) / fVpH;
+            const auto prim = static_cast<std::uint16_t>(AeroPrimType::TexturedQuad);
+            const AeroVertex quadVerts[4]{
+                {fx0, fy0, u0, vTop, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+                {fx1, fy0, u1, vTop, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+                {fx1, fy1, u1, vBot, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+                {fx0, fy1, u0, vBot, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+            };
+            bindEffectQuadVboAttribs();
+            gl_.BufferSubData(kGlArrayBuffer, 0, static_cast<AeroGLsizeiptr>(sizeof(quadVerts)), quadVerts);
+            gl_.DrawElements(kGlTriangles, 6, kGlUnsignedInt, nullptr);
+            BindAeroVertexLayout();
+
+            stats.clipBatchesProcessed += 1u;
+            stats.drawCallsIssued += 1u;
+            stats.quadsSubmitted += 1u;
+            stats.indicesSubmitted += 6u;
+            stats.trianglesSubmitted += 2u;
+        };
+
+        auto drawBackdropFrostQuadOnBoundTarget = [&](const BlurLayerSpan& span) {
+            if (!ensureEffectQuadVboReady()) {
+                return;
+            }
+            const Rect mr = span.maskDestRect;
+            if (!std::isfinite(mr.x) || !std::isfinite(mr.y) ||
+                !std::isfinite(mr.width) || !std::isfinite(mr.height) ||
+                mr.width <= 0.5f || mr.height <= 0.5f) {
+                return;
+            }
+            if (activeBoundProgram != programId_) {
+                bindActiveBrushProgram(0u, 0u);
+            }
+            gl_.Enable(kGlBlend);
+            setGlBlendMode(BlendingMode::Normal);
+            if (span.clipActive) {
+                if (!scissorCurrentlyEnabled) {
+                    gl_.Enable(kGlScissorTest);
+                    scissorCurrentlyEnabled = true;
+                }
+                const GlScissorBox sc = ComputeGlScissorBox(
+                    ScaleRectByDpi(span.clipRect, dpiScale), viewportWidth, viewportHeight);
+                gl_.Scissor(sc.x, sc.y, sc.width, sc.height);
+            } else if (scissorCurrentlyEnabled) {
+                gl_.Disable(kGlScissorTest);
+                scissorCurrentlyEnabled = false;
+            }
+            const float effOp = std::clamp(
+                (std::isfinite(span.maskOpacity) ? span.maskOpacity : 1.0f) * 0.72f, 0.0f, 1.0f);
+            const std::uint32_t frostRgba = PackColorRgba8(Color{0.14f, 0.17f, 0.22f, 1.0f}, effOp);
+            const auto prim = static_cast<std::uint16_t>(AeroPrimType::SolidQuad);
+            const float x0 = mr.x;
+            const float y0 = mr.y;
+            const float x1 = mr.x + mr.width;
+            const float y1 = mr.y + mr.height;
+            const AeroVertex quadVerts[4]{
+                {x0, y0, 0.0f, 0.0f, frostRgba, prim, 0u},
+                {x1, y0, 1.0f, 0.0f, frostRgba, prim, 0u},
+                {x1, y1, 1.0f, 1.0f, frostRgba, prim, 0u},
+                {x0, y1, 0.0f, 1.0f, frostRgba, prim, 0u},
+            };
+            bindEffectQuadVboAttribs();
+            gl_.BufferSubData(kGlArrayBuffer, 0, static_cast<AeroGLsizeiptr>(sizeof(quadVerts)), quadVerts);
+            gl_.DrawElements(kGlTriangles, 6, kGlUnsignedInt, nullptr);
+            BindAeroVertexLayout();
+
+            stats.clipBatchesProcessed += 1u;
+            stats.drawCallsIssued += 1u;
+            stats.quadsSubmitted += 1u;
+            stats.indicesSubmitted += 6u;
+            stats.trianglesSubmitted += 2u;
+        };
+
+        auto runSubtreeEffectToOffscreenFbo = [&](PlannedSpan& ps, std::size_t resultSlot) -> bool {
+            const BlurLayerSpan& span = ps.span;
             if (!gl_.HasFramebufferSupport() || effectGpuPipelineFailed_) {
                 return false;
             }
@@ -3206,7 +3995,7 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                         return a.offset < b.offset;
                     });
             }
-            for (std::size_t k = nextBlurCursor; k < blurSpans.size(); ++k) {
+            for (std::size_t k = ps.nextBlurCursor; k < blurSpans.size(); ++k) {
                 if (blurSpans[k].firstNodeId >= span.endNodeId) {
                     break;
                 }
@@ -3217,6 +4006,7 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
             float uMinX = 0.0f, uMinY = 0.0f, uMaxX = 0.0f, uMaxY = 0.0f;
             if (!aero::render::detail::ComputeNodeRangeScreenBounds(
                     tree, span.firstNodeId, span.endNodeId, uMinX, uMinY, uMaxX, uMaxY)) {
+                ps.hasOffscreenResult = false;
                 return true;
             }
             const int logicalPadPx = aero::render::detail::ComputeSpanPaddingPx(span);
@@ -3230,15 +4020,21 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
             const int by1 = std::clamp(
                 aero::render::detail::SafeCeilToInt(uMaxY * dpiScale, -padPx, vpH + padPx) + padPx, 0, vpH);
             if (bx1 <= bx0 || by1 <= by0) {
+                ps.hasOffscreenResult = false;
                 return true;
             }
-            if (!EnsureEffectGpuResources(viewportWidth, viewportHeight) || !EnsureQuadIndexCapacity(1u)) {
+            if (!EnsureEffectGpuResources(viewportWidth, viewportHeight) ||
+                !EnsureSpanResultFbo(resultSlot, viewportWidth, viewportHeight) ||
+                !EnsureQuadIndexCapacity(1u)) {
                 return false;
             }
 
-            // 1. Render child span subtree directly into offscreen FBO #0 using main UberShader
+            const AeroGLuint outFbo = spanResultTargets_[resultSlot].fboId;
+            const AeroGLuint outTex = spanResultTargets_[resultSlot].texId;
             const int bw = bx1 - bx0;
             const int bh = by1 - by0;
+
+            setupMainProgramAndAtlas();
             gl_.BindFramebuffer(kGlFramebuffer, effectFboIds_[0]);
             gl_.Enable(kGlScissorTest);
             scissorCurrentlyEnabled = true;
@@ -3251,12 +4047,10 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
             gl_.Clear(kGlColorBufferBit);
             gl_.Disable(kGlScissorTest);
             scissorCurrentlyEnabled = false;
+            gl_.Enable(kGlBlend);
             setGlBlendMode(BlendingMode::Normal);
             flushNodeRange(span.firstNodeId, span.endNodeId, span.blendMode != BlendingMode::Normal);
 
-            // 2. Post-process via FBO effect shader and composite back to default FBO (0)
-            const float fVpW = static_cast<float>(vpW);
-            const float fVpH = static_cast<float>(vpH);
             const float u0 = static_cast<float>(bx0) / fVpW;
             const float u1 = static_cast<float>(bx1) / fVpW;
             const float vTop = 1.0f - static_cast<float>(by0) / fVpH;
@@ -3267,20 +4061,13 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
             const float uvMaxY = std::max(uvMinY, 1.0f - (static_cast<float>(by0) + 0.5f) / fVpH);
 
             gl_.UseProgram(effectProgramId_);
-            if (uEffectViewportSizeLoc_ >= 0) {
-                gl_.Uniform2f(uEffectViewportSizeLoc_, fVpW, fVpH);
-            }
-            if (uEffectSrcTexLoc_ >= 0) {
-                gl_.Uniform1i(uEffectSrcTexLoc_, 0);
-            }
-            if (uEffectUvMinLoc_ >= 0) {
-                gl_.Uniform2f(uEffectUvMinLoc_, uvMinX, uvMinY);
-            }
-            if (uEffectUvMaxLoc_ >= 0) {
-                gl_.Uniform2f(uEffectUvMaxLoc_, uvMaxX, uvMaxY);
-            }
+            activeBoundProgram = effectProgramId_;
+            if (uEffectViewportSizeLoc_ >= 0) gl_.Uniform2f(uEffectViewportSizeLoc_, fVpW, fVpH);
+            if (uEffectSrcTexLoc_ >= 0) gl_.Uniform1i(uEffectSrcTexLoc_, 0);
+            if (uEffectUvMinLoc_ >= 0) gl_.Uniform2f(uEffectUvMinLoc_, uvMinX, uvMinY);
+            if (uEffectUvMaxLoc_ >= 0) gl_.Uniform2f(uEffectUvMaxLoc_, uvMaxX, uvMaxY);
 
-            auto issueEffectPass = [&](
+            auto issueOffscreenEffectPass = [&](
                 AeroGLuint targetFbo,
                 AeroGLint mode,
                 AeroGLuint srcTexId,
@@ -3288,40 +4075,29 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                 float texelY,
                 float paramX,
                 float paramY,
-                std::uint32_t packedColor,
-                bool enableBlend,
-                bool applyClipScissor) {
+                std::uint32_t packedColor) {
                 gl_.BindFramebuffer(kGlFramebuffer, targetFbo);
-                if (enableBlend) {
-                    gl_.Enable(kGlBlend);
-                    setGlBlendMode((targetFbo == 0u) ? span.blendMode : BlendingMode::Normal);
-                } else {
-                    gl_.Disable(kGlBlend);
+                gl_.Disable(kGlBlend);
+                if (targetFbo == outFbo) {
+                    gl_.Enable(kGlScissorTest);
+                    scissorCurrentlyEnabled = true;
+                    gl_.Scissor(
+                        static_cast<AeroGLint>(bx0),
+                        static_cast<AeroGLint>(vpH - by1),
+                        static_cast<AeroGLsizei>(bw),
+                        static_cast<AeroGLsizei>(bh));
+                    gl_.ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+                    gl_.Clear(kGlColorBufferBit);
                 }
-                if (applyClipScissor && span.clipActive) {
-                    if (!scissorCurrentlyEnabled) {
-                        gl_.Enable(kGlScissorTest);
-                        scissorCurrentlyEnabled = true;
-                    }
-                    const GlScissorBox sc = ComputeGlScissorBox(
-                        ScaleRectByDpi(span.clipRect, dpiScale), viewportWidth, viewportHeight);
-                    gl_.Scissor(sc.x, sc.y, sc.width, sc.height);
-                } else if (scissorCurrentlyEnabled) {
+                if (scissorCurrentlyEnabled) {
                     gl_.Disable(kGlScissorTest);
                     scissorCurrentlyEnabled = false;
                 }
-
                 gl_.ActiveTexture(kGlTexture0);
                 gl_.BindTexture(kGlTexture2D, srcTexId);
-                if (uEffectModeLoc_ >= 0) {
-                    gl_.Uniform1i(uEffectModeLoc_, mode);
-                }
-                if (uEffectTexelSizeLoc_ >= 0) {
-                    gl_.Uniform2f(uEffectTexelSizeLoc_, texelX, texelY);
-                }
-                if (uEffectParamsLoc_ >= 0) {
-                    gl_.Uniform2f(uEffectParamsLoc_, paramX, paramY);
-                }
+                if (uEffectModeLoc_ >= 0) gl_.Uniform1i(uEffectModeLoc_, mode);
+                if (uEffectTexelSizeLoc_ >= 0) gl_.Uniform2f(uEffectTexelSizeLoc_, texelX, texelY);
+                if (uEffectParamsLoc_ >= 0) gl_.Uniform2f(uEffectParamsLoc_, paramX, paramY);
 
                 const float fx0 = static_cast<float>(bx0);
                 const float fy0 = static_cast<float>(by0);
@@ -3352,8 +4128,6 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
             const float angRad = (std::isfinite(span.angleDeg) ? span.angleDeg : 0.0f) * kDegToRad;
             const float ws = (std::isfinite(span.worldScale) && span.worldScale > 0.0f) ? span.worldScale : 1.0f;
             const float effRadiusPhys = std::max(0.0f, span.radiusPx) * ws * dpiScale;
-            const float invW = 1.0f / fVpW;
-            const float invH = 1.0f / fVpH;
 
             switch (span.effectMode) {
                 case UIEffectKind::Blur: {
@@ -3444,7 +4218,6 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
 
                         gl_.Viewport(0, 0, static_cast<AeroGLsizei>(halfW), static_cast<AeroGLsizei>(halfH));
                         if (uEffectViewportSizeLoc_ >= 0) gl_.Uniform2f(uEffectViewportSizeLoc_, fHalfW, fHalfH);
-                        // Downsample FBO0 -> halfFBO[0] (clamped)
                         drawHalfQuad(halfEffectFboIds_[0], hbw, hbh, 10, effectFboTexIds_[0], invW, invH, 1.0f, u0, u1, vTop, vBot);
                         int curHalfIdx = 0;
                         for (int lvl = 1; lvl < pyrLevels; ++lvl) {
@@ -3460,14 +4233,12 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                                 0.0f, su1, 1.0f, svBot);
                             curHalfIdx = nextHalfIdx;
                         }
-                        // Separable H + V blur at coarsest level
                         setHalfUvWindow(topDim.w, topDim.h);
                         const float topU1 = static_cast<float>(topDim.w) / fHalfW;
                         const float topVBot = 1.0f - static_cast<float>(topDim.h) / fHalfH;
                         const int altHalfIdx = 1 - curHalfIdx;
                         drawHalfQuad(halfEffectFboIds_[altHalfIdx], topDim.w, topDim.h, 1, halfEffectFboTexIds_[curHalfIdx], invHalfW, 0.0f, radiusLevel, 0.0f, topU1, 1.0f, topVBot);
                         drawHalfQuad(halfEffectFboIds_[curHalfIdx], topDim.w, topDim.h, 1, halfEffectFboTexIds_[altHalfIdx], 0.0f, invHalfH, radiusLevel, 0.0f, topU1, 1.0f, topVBot);
-                        // Tent upsample back to level 0 (hbw x hbh)
                         for (int lvl = pyrLevels - 2; lvl >= 0; --lvl) {
                             const auto& sDim = pyrDims[lvl + 1];
                             const auto& tDim = pyrDims[lvl];
@@ -3487,27 +4258,25 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                         const float hU1 = static_cast<float>(hbw) / fHalfW;
                         const float hVTop = 1.0f;
                         const float hVBot = 1.0f - static_cast<float>(hbh) / fHalfH;
-                        // Upscale composite halfFBO[curHalfIdx] -> default FBO(0) using full-res viewport
                         gl_.Viewport(0, 0, static_cast<AeroGLsizei>(vpW), static_cast<AeroGLsizei>(vpH));
                         if (uEffectViewportSizeLoc_ >= 0) gl_.Uniform2f(uEffectViewportSizeLoc_, fVpW, fVpH);
-                        const float fx0 = static_cast<float>(bx0);
-                        const float fy0 = static_cast<float>(by0);
-                        const float fx1 = static_cast<float>(bx1);
-                        const float fy1 = static_cast<float>(by1);
-                        gl_.BindFramebuffer(kGlFramebuffer, 0u);
-                        gl_.Enable(kGlBlend);
-                        setGlBlendMode(span.blendMode);
-                        if (span.clipActive) {
-                            gl_.Enable(kGlScissorTest);
-                            scissorCurrentlyEnabled = true;
-                            const GlScissorBox sc = ComputeGlScissorBox(
-                                ScaleRectByDpi(span.clipRect, dpiScale), viewportWidth, viewportHeight);
-                            gl_.Scissor(sc.x, sc.y, sc.width, sc.height);
-                        }
+                        gl_.BindFramebuffer(kGlFramebuffer, outFbo);
+                        gl_.Disable(kGlBlend);
+                        gl_.Enable(kGlScissorTest);
+                        scissorCurrentlyEnabled = true;
+                        gl_.Scissor(static_cast<AeroGLint>(bx0), static_cast<AeroGLint>(vpH - by1), static_cast<AeroGLsizei>(bw), static_cast<AeroGLsizei>(bh));
+                        gl_.ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+                        gl_.Clear(kGlColorBufferBit);
+                        gl_.Disable(kGlScissorTest);
+                        scissorCurrentlyEnabled = false;
                         gl_.ActiveTexture(kGlTexture0);
                         gl_.BindTexture(kGlTexture2D, halfEffectFboTexIds_[curHalfIdx]);
                         if (uEffectModeLoc_ >= 0) gl_.Uniform1i(uEffectModeLoc_, 0);
                         if (uEffectParamsLoc_ >= 0) gl_.Uniform2f(uEffectParamsLoc_, 1.0f, 1.0f);
+                        const float fx0 = static_cast<float>(bx0);
+                        const float fy0 = static_cast<float>(by0);
+                        const float fx1 = static_cast<float>(bx1);
+                        const float fy1 = static_cast<float>(by1);
                         const auto prim = static_cast<std::uint16_t>(AeroPrimType::TexturedQuad);
                         const AeroVertex quadVerts[4]{
                             {fx0, fy0, hU0, hVTop, opacityColor, prim, AeroVertexFlag_PremultipliedAlpha},
@@ -3526,11 +4295,6 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                         break;
                     }
                     if (!EnsureSecondEffectFbo(viewportWidth, viewportHeight)) {
-                        gl_.BindFramebuffer(kGlFramebuffer, 0u);
-                        gl_.UseProgram(programId_);
-                        gl_.ActiveTexture(kGlTexture0);
-                        gl_.BindTexture(kGlTexture2D, atlasTextureId_);
-                        BindAeroVertexLayout();
                         return false;
                     }
                     gl_.BindFramebuffer(kGlFramebuffer, effectFboIds_[1]);
@@ -3545,8 +4309,8 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                     gl_.Clear(kGlColorBufferBit);
                     gl_.Disable(kGlScissorTest);
                     scissorCurrentlyEnabled = false;
-                    issueEffectPass(effectFboIds_[1], 1, effectFboTexIds_[0], invW, 0.0f, effRadiusPhys, 1.0f, 0xFFFFFFFFu, false, false);
-                    issueEffectPass(0u, 1, effectFboTexIds_[1], 0.0f, invH, effRadiusPhys, 1.0f, opacityColor, true, true);
+                    issueOffscreenEffectPass(effectFboIds_[1], 1, effectFboTexIds_[0], invW, 0.0f, effRadiusPhys, 1.0f, 0xFFFFFFFFu);
+                    issueOffscreenEffectPass(outFbo, 1, effectFboTexIds_[1], 0.0f, invH, effRadiusPhys, 1.0f, opacityColor);
                     break;
                 }
                 case UIEffectKind::DropShadow: {
@@ -3642,7 +4406,6 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
 
                         gl_.Viewport(0, 0, static_cast<AeroGLsizei>(halfW), static_cast<AeroGLsizei>(halfH));
                         if (uEffectViewportSizeLoc_ >= 0) gl_.Uniform2f(uEffectViewportSizeLoc_, fHalfW, fHalfH);
-                        // Downsample FBO0 -> halfFBO[0] (in-bounds)
                         drawHalfQuad(halfEffectFboIds_[0], hbw, hbh, 10, effectFboTexIds_[0], invW, invH, 0.0f, u0, u1, vTop, vBot);
                         int curHalfIdx = 0;
                         for (int lvl = 1; lvl < pyrLevels; ++lvl) {
@@ -3662,17 +4425,14 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                         const float topU1 = static_cast<float>(topDim.w) / fHalfW;
                         const float topVBot = 1.0f - static_cast<float>(topDim.h) / fHalfH;
                         const int altHalfIdx = 1 - curHalfIdx;
-                        // Pass H with shadow offset -> altHalfIdx
                         if (uEffectShadowOffsetLoc_ >= 0) {
                             gl_.Uniform2f(uEffectShadowOffsetLoc_, -dxPx * scaleX * invHalfW, dyPx * scaleY * invHalfH);
                         }
                         drawHalfQuad(halfEffectFboIds_[altHalfIdx], topDim.w, topDim.h, 8, halfEffectFboTexIds_[curHalfIdx], invHalfW, 0.0f, radiusLevel, 0.0f, topU1, 1.0f, topVBot);
-                        // Pass V (zero offset) -> curHalfIdx
                         if (uEffectShadowOffsetLoc_ >= 0) {
                             gl_.Uniform2f(uEffectShadowOffsetLoc_, 0.0f, 0.0f);
                         }
                         drawHalfQuad(halfEffectFboIds_[curHalfIdx], topDim.w, topDim.h, 8, halfEffectFboTexIds_[altHalfIdx], 0.0f, invHalfH, radiusLevel, 0.0f, topU1, 1.0f, topVBot);
-                        // Tent upsample back to level 0 (hbw x hbh)
                         for (int lvl = pyrLevels - 2; lvl >= 0; --lvl) {
                             const auto& sDim = pyrDims[lvl + 1];
                             const auto& tDim = pyrDims[lvl];
@@ -3688,7 +4448,6 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                         }
                         setHalfUvWindow(hbw, hbh);
 
-                        // Composite crisp FBO0 + blurred shadow halfFBO[curHalfIdx] onto default FBO(0)
                         gl_.Viewport(0, 0, static_cast<AeroGLsizei>(vpW), static_cast<AeroGLsizei>(vpH));
                         if (uEffectViewportSizeLoc_ >= 0) gl_.Uniform2f(uEffectViewportSizeLoc_, fVpW, fVpH);
                         if (uEffectMaskGradPtsLoc_ >= 0 && gl_.Uniform4f) {
@@ -3709,18 +4468,13 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                         }
                         gl_.ActiveTexture(kGlTexture0);
                         const std::uint32_t shadowPacked = PackColorRgba8(span.effectColor, 1.0f);
-                        issueEffectPass(0u, 11, halfEffectFboTexIds_[curHalfIdx], 0.0f, 0.0f, 0.0f, effSpanOpacity, shadowPacked, true, true);
+                        issueOffscreenEffectPass(outFbo, 11, halfEffectFboTexIds_[curHalfIdx], 0.0f, 0.0f, 0.0f, effSpanOpacity, shadowPacked);
                         gl_.ActiveTexture(kGlTexture1);
                         gl_.BindTexture(kGlTexture2D, 0u);
                         gl_.ActiveTexture(kGlTexture0);
                         break;
                     }
                     if (!EnsureSecondEffectFbo(viewportWidth, viewportHeight)) {
-                        gl_.BindFramebuffer(kGlFramebuffer, 0u);
-                        gl_.UseProgram(programId_);
-                        gl_.ActiveTexture(kGlTexture0);
-                        gl_.BindTexture(kGlTexture2D, atlasTextureId_);
-                        BindAeroVertexLayout();
                         return false;
                     }
                     if (uEffectShadowOffsetLoc_ >= 0) {
@@ -3738,7 +4492,7 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                     gl_.Clear(kGlColorBufferBit);
                     gl_.Disable(kGlScissorTest);
                     scissorCurrentlyEnabled = false;
-                    issueEffectPass(effectFboIds_[1], 8, effectFboTexIds_[0], invW, 0.0f, effRadiusPhys, 1.0f, 0xFFFFFFFFu, false, false);
+                    issueOffscreenEffectPass(effectFboIds_[1], 8, effectFboTexIds_[0], invW, 0.0f, effRadiusPhys, 1.0f, 0xFFFFFFFFu);
 
                     gl_.ActiveTexture(kGlTexture1);
                     gl_.BindTexture(kGlTexture2D, effectFboTexIds_[0]);
@@ -3748,54 +4502,32 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                     gl_.ActiveTexture(kGlTexture0);
 
                     const std::uint32_t shadowPacked = PackColorRgba8(span.effectColor, 1.0f);
-                    issueEffectPass(0u, 9, effectFboTexIds_[1], 0.0f, invH, effRadiusPhys, effSpanOpacity, shadowPacked, true, true);
+                    issueOffscreenEffectPass(outFbo, 9, effectFboTexIds_[1], 0.0f, invH, effRadiusPhys, effSpanOpacity, shadowPacked);
                     gl_.ActiveTexture(kGlTexture1);
                     gl_.BindTexture(kGlTexture2D, 0u);
                     gl_.ActiveTexture(kGlTexture0);
                     break;
                 }
                 case UIEffectKind::DirectionalBlur:
-                    issueEffectPass(
-                        0u,
-                        2,
-                        effectFboTexIds_[0],
-                        std::cos(angRad) * invW,
-                        std::sin(angRad) * invH,
-                        effRadiusPhys,
-                        1.0f,
-                        opacityColor,
-                        true,
-                        true);
+                    issueOffscreenEffectPass(outFbo, 2, effectFboTexIds_[0], std::cos(angRad) * invW, std::sin(angRad) * invH, effRadiusPhys, 1.0f, opacityColor);
                     break;
                 case UIEffectKind::Pixelate:
-                    issueEffectPass(0u, 3, effectFboTexIds_[0], invW, invH, effRadiusPhys, 1.0f, opacityColor, true, true);
+                    issueOffscreenEffectPass(outFbo, 3, effectFboTexIds_[0], invW, invH, effRadiusPhys, 1.0f, opacityColor);
                     break;
                 case UIEffectKind::Tint: {
                     const float tintStrength = std::clamp(
                         (std::isfinite(span.effectColor.a) ? span.effectColor.a : 1.0f) * effSpanOpacity,
-                        0.0f,
-                        1.0f);
+                        0.0f, 1.0f);
                     const std::uint32_t tintPacked = PackColorRgba8(
-                        Color{span.effectColor.r, span.effectColor.g, span.effectColor.b, 1.0f},
-                        1.0f);
-                    issueEffectPass(0u, 4, effectFboTexIds_[0], invW, invH, tintStrength, 1.0f, tintPacked, true, true);
+                        Color{span.effectColor.r, span.effectColor.g, span.effectColor.b, 1.0f}, 1.0f);
+                    issueOffscreenEffectPass(outFbo, 4, effectFboTexIds_[0], invW, invH, tintStrength, 1.0f, tintPacked);
                     break;
                 }
                 case UIEffectKind::ChromaticAberration:
-                    issueEffectPass(
-                        0u,
-                        5,
-                        effectFboTexIds_[0],
-                        std::cos(angRad) * invW,
-                        std::sin(angRad) * invH,
-                        span.amountX,
-                        1.0f,
-                        opacityColor,
-                        true,
-                        true);
+                    issueOffscreenEffectPass(outFbo, 5, effectFboTexIds_[0], std::cos(angRad) * invW, std::sin(angRad) * invH, span.amountX, 1.0f, opacityColor);
                     break;
                 case UIEffectKind::Saturation:
-                    issueEffectPass(0u, 6, effectFboTexIds_[0], invW, invH, span.saturation, 1.0f, opacityColor, true, true);
+                    issueOffscreenEffectPass(outFbo, 6, effectFboTexIds_[0], invW, invH, span.saturation, 1.0f, opacityColor);
                     break;
                 case UIEffectKind::OpacityMask: {
                     const float maskOp = std::clamp(span.opacityMaskOpacity, 0.0f, 1.0f);
@@ -3805,25 +4537,15 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                         if (uEffectMaskStopCountLoc_ >= 0) {
                             gl_.Uniform1i(uEffectMaskStopCountLoc_, 0);
                         }
-                        issueEffectPass(0u, 7, effectFboTexIds_[0], invW, invH, solidA, 1.0f, 0xFFFFFFFFu, true, true);
+                        issueOffscreenEffectPass(outFbo, 7, effectFboTexIds_[0], invW, invH, solidA, 1.0f, 0xFFFFFFFFu);
                     } else {
                         const float invDpi = 1.0f / std::max(0.25f, dpiScale);
                         const Matrix2D& invW2 = span.opacityMaskInvWorld2D;
                         if (uEffectMaskMatRow0Loc_ >= 0 && gl_.Uniform4f) {
-                            gl_.Uniform4f(
-                                uEffectMaskMatRow0Loc_,
-                                invW2.m00 * invDpi,
-                                invW2.m01 * invDpi,
-                                invW2.tx,
-                                span.opacityMaskLocalRect.x);
+                            gl_.Uniform4f(uEffectMaskMatRow0Loc_, invW2.m00 * invDpi, invW2.m01 * invDpi, invW2.tx, span.opacityMaskLocalRect.x);
                         }
                         if (uEffectMaskMatRow1Loc_ >= 0 && gl_.Uniform4f) {
-                            gl_.Uniform4f(
-                                uEffectMaskMatRow1Loc_,
-                                invW2.m10 * invDpi,
-                                invW2.m11 * invDpi,
-                                invW2.ty,
-                                span.opacityMaskLocalRect.y);
+                            gl_.Uniform4f(uEffectMaskMatRow1Loc_, invW2.m10 * invDpi, invW2.m11 * invDpi, invW2.ty, span.opacityMaskLocalRect.y);
                         }
                         if (uEffectMaskSizeGradLoc_ >= 0 && gl_.Uniform4f) {
                             const float modeVal =
@@ -3840,17 +4562,14 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                             if (maskGrad.kind == GradientBrushKind::Radial) {
                                 gl_.Uniform4f(
                                     uEffectMaskGradPtsLoc_,
-                                    maskGrad.center.x,
-                                    maskGrad.center.y,
+                                    maskGrad.center.x, maskGrad.center.y,
                                     std::max(1e-5f, std::fabs(maskGrad.radiusX)),
                                     std::max(1e-5f, std::fabs(maskGrad.radiusY)));
                             } else {
                                 gl_.Uniform4f(
                                     uEffectMaskGradPtsLoc_,
-                                    maskGrad.startPoint.x,
-                                    maskGrad.startPoint.y,
-                                    maskGrad.endPoint.x,
-                                    maskGrad.endPoint.y);
+                                    maskGrad.startPoint.x, maskGrad.startPoint.y,
+                                    maskGrad.endPoint.x, maskGrad.endPoint.y);
                             }
                         }
                         float offs[4]{0.0f, 1.0f, 1.0f, 1.0f};
@@ -3870,183 +4589,498 @@ GpuBackendFrameStats OpenGlDeviceBackend::ExecuteSubmission(
                             gl_.Uniform1i(uEffectMaskStopCountLoc_, sc);
                         }
                         const float totalMaskOp = std::clamp(maskGrad.opacity, 0.0f, 1.0f) * maskOp;
-                        issueEffectPass(0u, 7, effectFboTexIds_[0], invW, invH, totalMaskOp, 1.0f, 0xFFFFFFFFu, true, true);
+                        issueOffscreenEffectPass(outFbo, 7, effectFboTexIds_[0], invW, invH, totalMaskOp, 1.0f, 0xFFFFFFFFu);
                     }
                     break;
                 }
                 default:
-                    issueEffectPass(0u, 0, effectFboTexIds_[0], invW, invH, 1.0f, 1.0f, opacityColor, true, true);
+                    issueOffscreenEffectPass(outFbo, 0, effectFboTexIds_[0], invW, invH, 1.0f, 1.0f, opacityColor);
                     break;
             }
 
-            // 3. Restore primary UberShader + atlas binding + 24B vertex layout on default framebuffer (0)
-            gl_.BindFramebuffer(kGlFramebuffer, 0u);
-            gl_.Enable(kGlBlend);
-            gl_.BlendFuncSeparate(kGlOne, kGlOneMinusSrcAlpha, kGlOne, kGlOneMinusSrcAlpha);
-            activeGlBlend = BlendingMode::Normal;
-            if (scissorCurrentlyEnabled) {
-                gl_.Disable(kGlScissorTest);
-                scissorCurrentlyEnabled = false;
-            }
-            gl_.UseProgram(programId_);
-            gl_.ActiveTexture(kGlTexture0);
-            gl_.BindTexture(kGlTexture2D, atlasTextureId_);
-            boundBatchTextureId = 0xFFFFFFFFu;
-            boundUnit1Tex = 0u;
-            BindAeroVertexLayout();
+            ps.hasOffscreenResult = true;
+            ps.bx0 = bx0;
+            ps.by0 = by0;
+            ps.bx1 = bx1;
+            ps.by1 = by1;
+            ps.compX0 = bx0;
+            ps.compY0 = by0;
+            ps.compX1 = bx1;
+            ps.compY1 = by1;
+            ps.resultTexId = outTex;
             return true;
         };
 
-        auto executeBackdropBlurOnGpu = [&](const BlurLayerSpan& span) {
-            if (!gl_.ReadPixels || !aero::render::detail::SpanNeedsEffectPass(span)) {
-                return;
+        auto runBackdropBlurToOffscreenFbo = [&](PlannedSpan& ps, std::size_t resultSlot) -> bool {
+            if (!gl_.HasFramebufferSupport() || effectGpuPipelineFailed_ ||
+                backdropSceneTexId_ == 0u || !EnsureSpanResultFbo(resultSlot, viewportWidth, viewportHeight) ||
+                !ensureEffectQuadVboReady()) {
+                return false;
             }
-            BlurLayerSpan physSpan = span;
-            physSpan.maskDestRect = ScaleRectByDpi(span.maskDestRect, dpiScale);
-            physSpan.clipRect = ScaleRectByDpi(span.clipRect, dpiScale);
-            physSpan.radiusPx = span.radiusPx * dpiScale;
+            BlurLayerSpan physSpan = ps.span;
+            physSpan.maskDestRect = ScaleRectByDpi(ps.span.maskDestRect, dpiScale);
+            physSpan.clipRect = ScaleRectByDpi(ps.span.clipRect, dpiScale);
+            physSpan.radiusPx = ps.span.radiusPx * dpiScale;
             const Rect mr = physSpan.maskDestRect;
             if (!std::isfinite(mr.x) || !std::isfinite(mr.y) ||
                 !std::isfinite(mr.width) || !std::isfinite(mr.height) ||
                 mr.width <= 1.0f || mr.height <= 1.0f) {
-                return;
+                ps.hasOffscreenResult = false;
+                return true;
+            }
+            const int mx0 = std::clamp(aero::render::detail::SafeFloorToInt(mr.x, 0, vpW), 0, vpW);
+            const int my0 = std::clamp(aero::render::detail::SafeFloorToInt(mr.y, 0, vpH), 0, vpH);
+            const int mx1 = std::clamp(aero::render::detail::SafeCeilToInt(mr.x + mr.width, 0, vpW), 0, vpW);
+            const int my1 = std::clamp(aero::render::detail::SafeCeilToInt(mr.y + mr.height, 0, vpH), 0, vpH);
+            if (mx1 <= mx0 || my1 <= my0) {
+                ps.hasOffscreenResult = false;
+                return true;
             }
             const int boxR = aero::render::detail::ComputeSpanBoxRadius(physSpan);
             const int padPx = (boxR > 0) ? (boxR * 3 + 2) : 0;
-            const int bx0 = std::clamp(static_cast<int>(std::floor(mr.x)) - padPx, 0, vpW);
-            const int by0 = std::clamp(static_cast<int>(std::floor(mr.y)) - padPx, 0, vpH);
-            const int bx1 = std::clamp(static_cast<int>(std::ceil(mr.x + mr.width)) + padPx, 0, vpW);
-            const int by1 = std::clamp(static_cast<int>(std::ceil(mr.y + mr.height)) + padPx, 0, vpH);
+            const int bx0 = std::clamp(mx0 - padPx, 0, vpW);
+            const int by0 = std::clamp(my0 - padPx, 0, vpH);
+            const int bx1 = std::clamp(mx1 + padPx, 0, vpW);
+            const int by1 = std::clamp(my1 + padPx, 0, vpH);
             const int bw = bx1 - bx0;
             const int bh = by1 - by0;
             if (bw <= 0 || bh <= 0) {
-                return;
+                ps.hasOffscreenResult = false;
+                return true;
             }
 
-            if (scissorCurrentlyEnabled) {
-                gl_.Disable(kGlScissorTest);
-                scissorCurrentlyEnabled = false;
-            }
-            if (gl_.PixelStorei) {
-                gl_.PixelStorei(kGlPackAlignment, 1);
-            }
-            const std::size_t rowBytes = static_cast<std::size_t>(bw) * 4u;
-            effectReadbackBottomUp_.resize(rowBytes * static_cast<std::size_t>(bh));
-            gl_.ReadPixels(
-                static_cast<AeroGLint>(bx0),
-                static_cast<AeroGLint>(vpH - by1),
-                static_cast<AeroGLsizei>(bw),
-                static_cast<AeroGLsizei>(bh),
-                kGlRgba,
-                kGlUnsignedByte,
-                effectReadbackBottomUp_.data());
+            const AeroGLuint outFbo = spanResultTargets_[resultSlot].fboId;
+            const AeroGLuint outTex = spanResultTargets_[resultSlot].texId;
+            const float u0 = static_cast<float>(bx0) / fVpW;
+            const float u1 = static_cast<float>(bx1) / fVpW;
+            const float vTop = 1.0f - static_cast<float>(by0) / fVpH;
+            const float vBot = 1.0f - static_cast<float>(by1) / fVpH;
 
-            effectRowScratch_.resize(rowBytes);
-            for (int ry = 0; ry < bh / 2; ++ry) {
-                const int oppRow = (bh - 1) - ry;
-                std::uint8_t* topPtr = effectReadbackBottomUp_.data() + static_cast<std::size_t>(ry) * rowBytes;
-                std::uint8_t* botPtr = effectReadbackBottomUp_.data() + static_cast<std::size_t>(oppRow) * rowBytes;
-                std::memcpy(effectRowScratch_.data(), topPtr, rowBytes);
-                std::memcpy(topPtr, botPtr, rowBytes);
-                std::memcpy(botPtr, effectRowScratch_.data(), rowBytes);
+            AeroGLuint blurredTex = backdropSceneTexId_;
+            float bU0 = static_cast<float>(mx0) / fVpW;
+            float bU1 = static_cast<float>(mx1) / fVpW;
+            float bVTop = 1.0f - static_cast<float>(my0) / fVpH;
+            float bVBot = 1.0f - static_cast<float>(my1) / fVpH;
+            float bUvMinX = (static_cast<float>(bx0) + 0.5f) / fVpW;
+            float bUvMaxX = std::max(bUvMinX, (static_cast<float>(bx1) - 0.5f) / fVpW);
+            float bUvMinY = 1.0f - (static_cast<float>(by1) - 0.5f) / fVpH;
+            float bUvMaxY = std::max(bUvMinY, 1.0f - (static_cast<float>(by0) + 0.5f) / fVpH);
+
+            gl_.UseProgram(effectProgramId_);
+            activeBoundProgram = effectProgramId_;
+            if (uEffectSrcTexLoc_ >= 0) gl_.Uniform1i(uEffectSrcTexLoc_, 0);
+            if (uEffectUvMinLoc_ >= 0) gl_.Uniform2f(uEffectUvMinLoc_, bUvMinX, bUvMinY);
+            if (uEffectUvMaxLoc_ >= 0) gl_.Uniform2f(uEffectUvMaxLoc_, bUvMaxX, bUvMaxY);
+
+            const float ws = (std::isfinite(physSpan.worldScale) && physSpan.worldScale > 0.0f) ? physSpan.worldScale : 1.0f;
+            const float effRadiusPhys = std::max(0.0f, physSpan.radiusPx) * ws;
+            const int hbw = (bw + 1) / 2;
+            const int hbh = (bh + 1) / 2;
+            if (effRadiusPhys > 0.25f && bw >= 4 && bh >= 4 &&
+                EnsureHalfEffectGpuResources(viewportWidth, viewportHeight)) {
+                const int halfW = static_cast<int>(halfEffectFboW_);
+                const int halfH = static_cast<int>(halfEffectFboH_);
+                const float fHalfW = static_cast<float>(halfW);
+                const float fHalfH = static_cast<float>(halfH);
+                struct PyrDim { int w; int h; };
+                PyrDim pyrDims[4]{ {hbw, hbh}, {0, 0}, {0, 0}, {0, 0} };
+                int pyrLevels = 1;
+                if (effRadiusPhys >= 16.0f && pyrDims[0].w >= 16 && pyrDims[0].h >= 16) {
+                    pyrDims[1] = { (pyrDims[0].w + 1) / 2, (pyrDims[0].h + 1) / 2 };
+                    pyrLevels = 2;
+                }
+                if (pyrLevels == 2 && effRadiusPhys >= 36.0f && pyrDims[1].w >= 16 && pyrDims[1].h >= 16) {
+                    pyrDims[2] = { (pyrDims[1].w + 1) / 2, (pyrDims[1].h + 1) / 2 };
+                    pyrLevels = 3;
+                }
+                const auto& topDim = pyrDims[pyrLevels - 1];
+                const float scaleX = static_cast<float>(topDim.w) / static_cast<float>(bw);
+                const float scaleY = static_cast<float>(topDim.h) / static_cast<float>(bh);
+                const float radiusLevel = effRadiusPhys * 0.55f * (scaleX + scaleY);
+                const float invHalfW = 1.0f / fHalfW;
+                const float invHalfH = 1.0f / fHalfH;
+
+                auto setHalfUvWindow = [&](int sw, int sh) {
+                    const float fsw = static_cast<float>(sw);
+                    const float fsh = static_cast<float>(sh);
+                    const float mnX = 0.5f / fHalfW;
+                    const float mxX = std::max(mnX, (fsw - 0.5f) / fHalfW);
+                    const float mnY = 1.0f - (fsh - 0.5f) / fHalfH;
+                    const float mxY = std::max(mnY, 1.0f - 0.5f / fHalfH);
+                    if (uEffectUvMinLoc_ >= 0) gl_.Uniform2f(uEffectUvMinLoc_, mnX, mnY);
+                    if (uEffectUvMaxLoc_ >= 0) gl_.Uniform2f(uEffectUvMaxLoc_, mxX, mxY);
+                };
+
+                auto drawHalfQuad = [&](
+                    AeroGLuint targetFbo,
+                    int tw, int th,
+                    AeroGLint mode,
+                    AeroGLuint srcTexId,
+                    float texelX, float texelY,
+                    float paramX,
+                    float qu0, float qu1, float qvTop, float qvBot) {
+                    const float ftw = static_cast<float>(tw);
+                    const float fth = static_cast<float>(th);
+                    gl_.BindFramebuffer(kGlFramebuffer, targetFbo);
+                    gl_.Disable(kGlBlend);
+                    gl_.Enable(kGlScissorTest);
+                    scissorCurrentlyEnabled = true;
+                    gl_.Scissor(0, static_cast<AeroGLint>(halfH - th), static_cast<AeroGLsizei>(tw), static_cast<AeroGLsizei>(th));
+                    gl_.ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+                    gl_.Clear(kGlColorBufferBit);
+                    gl_.Disable(kGlScissorTest);
+                    scissorCurrentlyEnabled = false;
+                    gl_.ActiveTexture(kGlTexture0);
+                    gl_.BindTexture(kGlTexture2D, srcTexId);
+                    if (uEffectModeLoc_ >= 0) gl_.Uniform1i(uEffectModeLoc_, mode);
+                    if (uEffectTexelSizeLoc_ >= 0) gl_.Uniform2f(uEffectTexelSizeLoc_, texelX, texelY);
+                    if (uEffectParamsLoc_ >= 0) gl_.Uniform2f(uEffectParamsLoc_, paramX, 1.0f);
+                    const auto prim = static_cast<std::uint16_t>(AeroPrimType::TexturedQuad);
+                    const AeroVertex quadVerts[4]{
+                        {0.0f, 0.0f, qu0, qvTop, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+                        {ftw, 0.0f, qu1, qvTop, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+                        {ftw, fth, qu1, qvBot, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+                        {0.0f, fth, qu0, qvBot, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+                    };
+                    bindEffectQuadVboAttribs();
+                    gl_.BufferSubData(kGlArrayBuffer, 0, static_cast<AeroGLsizeiptr>(sizeof(quadVerts)), quadVerts);
+                    gl_.DrawElements(kGlTriangles, 6, kGlUnsignedInt, nullptr);
+                    stats.clipBatchesProcessed += 1u;
+                    stats.drawCallsIssued += 1u;
+                    stats.quadsSubmitted += 1u;
+                    stats.indicesSubmitted += 6u;
+                    stats.trianglesSubmitted += 2u;
+                };
+
+                gl_.Viewport(0, 0, static_cast<AeroGLsizei>(halfW), static_cast<AeroGLsizei>(halfH));
+                if (uEffectViewportSizeLoc_ >= 0) gl_.Uniform2f(uEffectViewportSizeLoc_, fHalfW, fHalfH);
+                drawHalfQuad(halfEffectFboIds_[0], hbw, hbh, 10, backdropSceneTexId_, invW, invH, 1.0f, u0, u1, vTop, vBot);
+                int curHalfIdx = 0;
+                for (int lvl = 1; lvl < pyrLevels; ++lvl) {
+                    const auto& sDim = pyrDims[lvl - 1];
+                    const auto& tDim = pyrDims[lvl];
+                    setHalfUvWindow(sDim.w, sDim.h);
+                    const float su1 = static_cast<float>(sDim.w) / fHalfW;
+                    const float svBot = 1.0f - static_cast<float>(sDim.h) / fHalfH;
+                    const int nextHalfIdx = 1 - curHalfIdx;
+                    drawHalfQuad(
+                        halfEffectFboIds_[nextHalfIdx], tDim.w, tDim.h, 10,
+                        halfEffectFboTexIds_[curHalfIdx], 0.5f * invHalfW, 0.5f * invHalfH, 1.0f,
+                        0.0f, su1, 1.0f, svBot);
+                    curHalfIdx = nextHalfIdx;
+                }
+                setHalfUvWindow(topDim.w, topDim.h);
+                const float topU1 = static_cast<float>(topDim.w) / fHalfW;
+                const float topVBot = 1.0f - static_cast<float>(topDim.h) / fHalfH;
+                const int altHalfIdx = 1 - curHalfIdx;
+                drawHalfQuad(halfEffectFboIds_[altHalfIdx], topDim.w, topDim.h, 1, halfEffectFboTexIds_[curHalfIdx], invHalfW, 0.0f, radiusLevel, 0.0f, topU1, 1.0f, topVBot);
+                drawHalfQuad(halfEffectFboIds_[curHalfIdx], topDim.w, topDim.h, 1, halfEffectFboTexIds_[altHalfIdx], 0.0f, invHalfH, radiusLevel, 0.0f, topU1, 1.0f, topVBot);
+                for (int lvl = pyrLevels - 2; lvl >= 0; --lvl) {
+                    const auto& sDim = pyrDims[lvl + 1];
+                    const auto& tDim = pyrDims[lvl];
+                    setHalfUvWindow(sDim.w, sDim.h);
+                    const float su1 = static_cast<float>(sDim.w) / fHalfW;
+                    const float svBot = 1.0f - static_cast<float>(sDim.h) / fHalfH;
+                    const int nextHalfIdx = 1 - curHalfIdx;
+                    drawHalfQuad(
+                        halfEffectFboIds_[nextHalfIdx], tDim.w, tDim.h, 10,
+                        halfEffectFboTexIds_[curHalfIdx], 0.5f * invHalfW, 0.5f * invHalfH, 1.0f,
+                        0.0f, su1, 1.0f, svBot);
+                    curHalfIdx = nextHalfIdx;
+                }
+                if (std::fabs(physSpan.saturation - 1.0f) > 0.001f) {
+                    setHalfUvWindow(hbw, hbh);
+                    const float hU1s = static_cast<float>(hbw) / fHalfW;
+                    const float hVBots = 1.0f - static_cast<float>(hbh) / fHalfH;
+                    const int satHalfIdx = 1 - curHalfIdx;
+                    drawHalfQuad(
+                        halfEffectFboIds_[satHalfIdx], hbw, hbh, 6,
+                        halfEffectFboTexIds_[curHalfIdx], invHalfW, invHalfH, physSpan.saturation,
+                        0.0f, hU1s, 1.0f, hVBots);
+                    curHalfIdx = satHalfIdx;
+                }
+
+                blurredTex = halfEffectFboTexIds_[curHalfIdx];
+                const float relX0 = static_cast<float>(mx0 - bx0) / static_cast<float>(bw);
+                const float relX1 = static_cast<float>(mx1 - bx0) / static_cast<float>(bw);
+                const float relY0 = static_cast<float>(my0 - by0) / static_cast<float>(bh);
+                const float relY1 = static_cast<float>(my1 - by0) / static_cast<float>(bh);
+                const float hSpanU = static_cast<float>(hbw) / fHalfW;
+                const float hSpanV = static_cast<float>(hbh) / fHalfH;
+                bU0 = relX0 * hSpanU;
+                bU1 = relX1 * hSpanU;
+                bVTop = 1.0f - relY0 * hSpanV;
+                bVBot = 1.0f - relY1 * hSpanV;
+                bUvMinX = 0.5f / fHalfW;
+                bUvMaxX = std::max(bUvMinX, (static_cast<float>(hbw) - 0.5f) / fHalfW);
+                bUvMinY = 1.0f - (static_cast<float>(hbh) - 0.5f) / fHalfH;
+                bUvMaxY = std::max(bUvMinY, 1.0f - 0.5f / fHalfH);
             }
-            if (clearColor.a >= 0.999f) {
-                const std::size_t pxCount = static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh);
-                for (std::size_t i = 0u; i < pxCount; ++i) {
-                    effectReadbackBottomUp_[i * 4u + 3u] = 255u;
+
+            // Composite blurred backdrop with optional MTSDF path mask (mode 12) into outFbo
+            gl_.Viewport(0, 0, static_cast<AeroGLsizei>(vpW), static_cast<AeroGLsizei>(vpH));
+            if (uEffectViewportSizeLoc_ >= 0) gl_.Uniform2f(uEffectViewportSizeLoc_, fVpW, fVpH);
+            if (uEffectUvMinLoc_ >= 0) gl_.Uniform2f(uEffectUvMinLoc_, bUvMinX, bUvMinY);
+            if (uEffectUvMaxLoc_ >= 0) gl_.Uniform2f(uEffectUvMaxLoc_, bUvMaxX, bUvMaxY);
+
+            float cellBoxX0 = 0.0f, cellBoxY0 = 0.0f, scaledW = 1.0f, scaledH = 1.0f;
+            float cellW = 1.0f, cellH = 1.0f, screenPxRange = 1.0f;
+            AeroGLuint maskTexId = 0u;
+            if (physSpan.maskMtsdfHash != 0u) {
+                const AxbMtsdfPathEntry* maskEntry = tree.FindMtsdfEntry(physSpan.maskMtsdfHash);
+                if (!maskEntry) {
+                    const UIResourceStore* store = tree.ResourceStore() ? tree.ResourceStore() : &UIResourceStore::Default();
+                    maskEntry = store->FindMtsdfPath(physSpan.maskMtsdfHash);
+                }
+                maskTexId = ResolveMtsdfMaskTexture(physSpan.maskMtsdfHash, tree);
+                if (maskEntry && maskTexId != 0u && maskEntry->cellWidth > 0u && maskEntry->cellHeight > 0u) {
+                    cellW = static_cast<float>(maskEntry->cellWidth);
+                    cellH = static_cast<float>(maskEntry->cellHeight);
+                    const float safeRange = std::max(maskEntry->pxRange, 1.0f);
+                    const float padTexels = std::ceil(safeRange) + 1.0f;
+                    const float usableW = std::max(2.0f, cellW - 2.0f * padTexels);
+                    const float usableH = std::max(2.0f, cellH - 2.0f * padTexels);
+                    const float uniformScale = std::min(
+                        usableW / std::max(1e-3f, maskEntry->boundsW),
+                        usableH / std::max(1e-3f, maskEntry->boundsH));
+                    scaledW = std::max(1e-3f, maskEntry->boundsW * uniformScale);
+                    scaledH = std::max(1e-3f, maskEntry->boundsH * uniformScale);
+                    cellBoxX0 = (cellW - scaledW) * 0.5f;
+                    cellBoxY0 = (cellH - scaledH) * 0.5f;
+                    const float cellRenderedW = mr.width * (cellW / scaledW);
+                    const float cellRenderedH = mr.height * (cellH / scaledH);
+                    screenPxRange = std::max(1.0f, safeRange * 0.5f * ((cellRenderedW / cellW) + (cellRenderedH / cellH)));
+                } else {
+                    maskTexId = 0u;
                 }
             }
-
-            int patchX = 0, patchY = 0, patchW = 0, patchH = 0;
-            if (ZeroCopyGpuStream::ComputeBackdropBlurPatchPremulRgba8(
-                    physSpan,
-                    viewportWidth,
-                    viewportHeight,
-                    bx0,
-                    by0,
-                    bw,
-                    bh,
-                    effectReadbackBottomUp_.data(),
-                    patchX,
-                    patchY,
-                    patchW,
-                    patchH,
-                    effectPatchScratch_,
-                    tree.ResourceStore())) {
-                drawPremulEffectPatch(
-                    patchX, patchY, patchW, patchH, effectPatchScratch_.data(), true, BlendingMode::Normal);
+            const AeroGLuint origTexToBind = (maskTexId != 0u) ? maskTexId : fallbackWhiteTexId_;
+            if (uEffectMaskGradPtsLoc_ >= 0 && gl_.Uniform4f) {
+                gl_.Uniform4f(uEffectMaskGradPtsLoc_, mr.x, mr.y, 1.0f / std::max(1.0f, mr.width), 1.0f / std::max(1.0f, mr.height));
             }
+            if (uEffectMaskStopOffsetsLoc_ >= 0 && gl_.Uniform4f) {
+                gl_.Uniform4f(
+                    uEffectMaskStopOffsetsLoc_,
+                    cellBoxX0 / cellW,
+                    cellBoxY0 / cellH,
+                    scaledW / cellW,
+                    scaledH / cellH);
+            }
+            if (uEffectMaskStopAlphasLoc_ >= 0 && gl_.Uniform4f) {
+                gl_.Uniform4f(
+                    uEffectMaskStopAlphasLoc_,
+                    screenPxRange,
+                    screenPxRange,
+                    std::clamp(physSpan.maskOpacity, 0.0f, 1.0f),
+                    (maskTexId != 0u) ? 1.0f : 0.0f);
+            }
+
+            gl_.BindFramebuffer(kGlFramebuffer, outFbo);
+            gl_.Disable(kGlBlend);
+            gl_.Enable(kGlScissorTest);
+            scissorCurrentlyEnabled = true;
+            gl_.Scissor(static_cast<AeroGLint>(mx0), static_cast<AeroGLint>(vpH - my1), static_cast<AeroGLsizei>(mx1 - mx0), static_cast<AeroGLsizei>(my1 - my0));
+            gl_.ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            gl_.Clear(kGlColorBufferBit);
+            gl_.Disable(kGlScissorTest);
+            scissorCurrentlyEnabled = false;
+
+            gl_.ActiveTexture(kGlTexture1);
+            gl_.BindTexture(kGlTexture2D, origTexToBind);
+            if (uEffectOrigTexLoc_ >= 0) gl_.Uniform1i(uEffectOrigTexLoc_, 1);
+            gl_.ActiveTexture(kGlTexture0);
+            gl_.BindTexture(kGlTexture2D, blurredTex);
+            if (uEffectModeLoc_ >= 0) gl_.Uniform1i(uEffectModeLoc_, 12);
+            if (uEffectTexelSizeLoc_ >= 0) gl_.Uniform2f(uEffectTexelSizeLoc_, invW, invH);
+            if (uEffectParamsLoc_ >= 0) gl_.Uniform2f(uEffectParamsLoc_, 1.0f, 1.0f);
+
+            const float fmx0 = static_cast<float>(mx0);
+            const float fmy0 = static_cast<float>(my0);
+            const float fmx1 = static_cast<float>(mx1);
+            const float fmy1 = static_cast<float>(my1);
+            const auto prim = static_cast<std::uint16_t>(AeroPrimType::TexturedQuad);
+            const AeroVertex compVerts[4]{
+                {fmx0, fmy0, bU0, bVTop, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+                {fmx1, fmy0, bU1, bVTop, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+                {fmx1, fmy1, bU1, bVBot, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+                {fmx0, fmy1, bU0, bVBot, 0xFFFFFFFFu, prim, AeroVertexFlag_PremultipliedAlpha},
+            };
+            bindEffectQuadVboAttribs();
+            gl_.BufferSubData(kGlArrayBuffer, 0, static_cast<AeroGLsizeiptr>(sizeof(compVerts)), compVerts);
+            gl_.DrawElements(kGlTriangles, 6, kGlUnsignedInt, nullptr);
+
+            gl_.ActiveTexture(kGlTexture1);
+            gl_.BindTexture(kGlTexture2D, 0u);
+            gl_.ActiveTexture(kGlTexture0);
+            BindAeroVertexLayout();
+
+            stats.clipBatchesProcessed += 1u;
+            stats.drawCallsIssued += 1u;
+            stats.quadsSubmitted += 1u;
+            stats.indicesSubmitted += 6u;
+            stats.trianglesSubmitted += 2u;
+
+            ps.hasOffscreenResult = true;
+            ps.compX0 = mx0;
+            ps.compY0 = my0;
+            ps.compX1 = mx1;
+            ps.compY1 = my1;
+            ps.resultTexId = outTex;
+            return true;
         };
 
-        const auto totalNodes = static_cast<std::uint32_t>(tree.NodeCount());
-        std::size_t blurCursor = 0u;
-        std::uint32_t regularSegStart = 0u;
-        std::uint32_t nid = 0u;
-
-        while (nid < totalNodes) {
-            while (blurCursor < blurSpans.size() &&
-                   (blurSpans[blurCursor].firstNodeId < nid ||
-                    (blurSpans[blurCursor].endNodeId <= nid &&
-                     blurSpans[blurCursor].effectMode != UIEffectKind::BackdropBlur) ||
-                    !aero::render::detail::SpanNeedsEffectPass(blurSpans[blurCursor]))) {
-                ++blurCursor;
-            }
-            if (blurCursor < blurSpans.size() &&
-                blurSpans[blurCursor].firstNodeId == nid &&
-                (blurSpans[blurCursor].endNodeId > nid ||
-                 blurSpans[blurCursor].effectMode == UIEffectKind::BackdropBlur) &&
-                blurSpans[blurCursor].endNodeId <= totalNodes &&
-                aero::render::detail::SpanNeedsEffectPass(blurSpans[blurCursor])) {
-                const BlurLayerSpan span = blurSpans[blurCursor];
-                ++blurCursor;
-
-                flushNodeRange(regularSegStart, nid);
-
-                if (span.effectMode == UIEffectKind::BackdropBlur) {
-                    executeBackdropBlurOnGpu(span);
-                    regularSegStart = nid;
-                    continue;
-                }
-
-                if (!executeBlurSpanViaFbo(span, blurCursor)) {
-                    const auto logVpW = static_cast<std::uint32_t>(std::max(1.0f, std::round(logicalVpW)));
-                    const auto logVpH = static_cast<std::uint32_t>(std::max(1.0f, std::round(logicalVpH)));
-                    int patchX = 0, patchY = 0, patchW = 0, patchH = 0;
-                    if (ZeroCopyGpuStream::RasterizeBlurSpanPatchPremulRgba8(
-                            tree,
-                            span,
-                            blurCursor,
-                            logVpW,
-                            logVpH,
-                            patchX,
-                            patchY,
-                            patchW,
-                            patchH,
-                            effectPatchScratch_)) {
-                        drawPremulEffectPatch(
-                            patchX, patchY, patchW, patchH, effectPatchScratch_.data(), false, span.blendMode);
-                    }
-                }
-                while (blurCursor < blurSpans.size() &&
-                       blurSpans[blurCursor].firstNodeId < span.endNodeId) {
-                    ++blurCursor;
-                }
-                nid = span.endNodeId;
-                regularSegStart = nid;
+        // Phase 1: Execute ALL subtree effect passes offscreen
+        std::size_t nextResultSlot = 0u;
+        bool hasAnyBackdrop = false;
+        for (std::size_t i = 0u; i < plannedSpans.size(); ++i) {
+            PlannedSpan& ps = plannedSpans[i];
+            if (ps.isBackdrop) {
+                hasAnyBackdrop = true;
                 continue;
             }
-            ++nid;
-        }
-
-        flushNodeRange(regularSegStart, totalNodes);
-
-        while (blurCursor < blurSpans.size()) {
-            const BlurLayerSpan& span = blurSpans[blurCursor++];
-            if (span.effectMode == UIEffectKind::BackdropBlur &&
-                span.firstNodeId == totalNodes) {
-                executeBackdropBlurOnGpu(span);
+            if (!runSubtreeEffectToOffscreenFbo(ps, nextResultSlot)) {
+                const auto logVpW = static_cast<std::uint32_t>(std::max(1.0f, std::round(logicalVpW)));
+                const auto logVpH = static_cast<std::uint32_t>(std::max(1.0f, std::round(logicalVpH)));
+                if (ZeroCopyGpuStream::RasterizeBlurSpanPatchPremulRgba8(
+                        tree,
+                        ps.span,
+                        ps.nextBlurCursor,
+                        logVpW,
+                        logVpH,
+                        ps.patchX,
+                        ps.patchY,
+                        ps.patchW,
+                        ps.patchH,
+                        ps.cpuPatchRgba8)) {
+                    ps.useCpuPatchFallback = true;
+                }
+            } else if (ps.hasOffscreenResult) {
+                ++nextResultSlot;
             }
         }
+
+        // Phase 1B: Execute ALL BackdropBlur passes offscreen using GPU scene RT + pyramid (ZERO glReadPixels!)
+        if (hasAnyBackdrop) {
+            if (gl_.HasFramebufferSupport() && !effectGpuPipelineFailed_ &&
+                EnsureBackdropSceneFbo(viewportWidth, viewportHeight)) {
+                bool sceneCleared = false;
+                std::size_t drawnUpToOp = 0u;
+                for (std::size_t opIdx = 0u; opIdx < mainOps.size(); ++opIdx) {
+                    const MainPassOp& op = mainOps[opIdx];
+                    if (op.kind != MainPassOp::Kind::SpanResultQuad || !plannedSpans[op.plannedIdx].isBackdrop) {
+                        continue;
+                    }
+                    // Render preceding mainOps into backdropSceneFboId_ before blurring
+                    setupMainProgramAndAtlas();
+                    gl_.BindFramebuffer(kGlFramebuffer, backdropSceneFboId_);
+                    if (!sceneCleared) {
+                        if (scissorCurrentlyEnabled) {
+                            gl_.Disable(kGlScissorTest);
+                            scissorCurrentlyEnabled = false;
+                        }
+                        gl_.ClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
+                        gl_.Clear(kGlColorBufferBit);
+                        sceneCleared = true;
+                    }
+                    for (; drawnUpToOp < opIdx; ++drawnUpToOp) {
+                        const MainPassOp& preOp = mainOps[drawnUpToOp];
+                        if (preOp.kind == MainPassOp::Kind::RegularNodes) {
+                            flushNodeRange(preOp.startNode, preOp.endNode);
+                        } else if (preOp.kind == MainPassOp::Kind::SpanResultQuad) {
+                            const PlannedSpan& prePs = plannedSpans[preOp.plannedIdx];
+                            if (prePs.hasOffscreenResult) {
+                                drawOffscreenResultQuadOnBoundTarget(
+                                    prePs.compX0, prePs.compY0, prePs.compX1, prePs.compY1,
+                                    prePs.resultTexId, prePs.span.blendMode, prePs.span.clipActive, prePs.span.clipRect);
+                            } else if (prePs.useCpuPatchFallback) {
+                                drawPremulEffectPatch(
+                                    prePs.patchX, prePs.patchY, prePs.patchW, prePs.patchH,
+                                    prePs.cpuPatchRgba8.data(), false, prePs.span.blendMode);
+                            }
+                        }
+                    }
+                    PlannedSpan& bdPs = plannedSpans[op.plannedIdx];
+                    if (runBackdropBlurToOffscreenFbo(bdPs, nextResultSlot)) {
+                        if (bdPs.hasOffscreenResult) {
+                            ++nextResultSlot;
+                            // Composite this backdrop into backdropSceneFboId_ if any subsequent BackdropBlur exists
+                            bool moreBackdrops = false;
+                            for (std::size_t k = opIdx + 1u; k < mainOps.size(); ++k) {
+                                if (mainOps[k].kind == MainPassOp::Kind::SpanResultQuad &&
+                                    plannedSpans[mainOps[k].plannedIdx].isBackdrop) {
+                                    moreBackdrops = true;
+                                    break;
+                                }
+                            }
+                            if (moreBackdrops) {
+                                setupMainProgramAndAtlas();
+                                gl_.BindFramebuffer(kGlFramebuffer, backdropSceneFboId_);
+                                drawOffscreenResultQuadOnBoundTarget(
+                                    bdPs.compX0, bdPs.compY0, bdPs.compX1, bdPs.compY1,
+                                    bdPs.resultTexId, BlendingMode::Normal, bdPs.span.clipActive, bdPs.span.clipRect);
+                                drawnUpToOp = opIdx + 1u;
+                            }
+                        }
+                    } else {
+                        bdPs.useFrostFallback = true;
+                    }
+                }
+            } else {
+                for (PlannedSpan& ps : plannedSpans) {
+                    if (ps.isBackdrop) {
+                        ps.useFrostFallback = true;
+                    }
+                }
+            }
+        }
+
+        // Phase 2: Bind FBO 0 ONCE and execute entire main pass with ZERO mid-pass FBO switches!
+        if (gl_.BindFramebuffer) {
+            gl_.BindFramebuffer(kGlFramebuffer, 0u);
+        }
+        if (scissorCurrentlyEnabled) {
+            gl_.Disable(kGlScissorTest);
+            scissorCurrentlyEnabled = false;
+        }
+        gl_.ClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
+        gl_.Clear(kGlColorBufferBit);
+        setupMainProgramAndAtlas();
+        activeGlBlend = BlendingMode::Normal;
+
+        for (const MainPassOp& op : mainOps) {
+            switch (op.kind) {
+                case MainPassOp::Kind::RegularNodes:
+                    flushNodeRange(op.startNode, op.endNode);
+                    break;
+                case MainPassOp::Kind::SpanResultQuad: {
+                    const PlannedSpan& ps = plannedSpans[op.plannedIdx];
+                    if (ps.hasOffscreenResult) {
+                        drawOffscreenResultQuadOnBoundTarget(
+                            ps.compX0, ps.compY0, ps.compX1, ps.compY1,
+                            ps.resultTexId, ps.span.blendMode, ps.span.clipActive, ps.span.clipRect);
+                    } else if (ps.useCpuPatchFallback) {
+                        drawPremulEffectPatch(
+                            ps.patchX, ps.patchY, ps.patchW, ps.patchH,
+                            ps.cpuPatchRgba8.data(), false, ps.span.blendMode);
+                    } else if (ps.useFrostFallback) {
+                        drawBackdropFrostQuadOnBoundTarget(ps.span);
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        if (activeBoundProgram != programId_) {
+            gl_.UseProgram(programId_);
+            activeBoundProgram = programId_;
+        }
+        if (atlasTextureId_ != 0u) {
+            gl_.ActiveTexture(kGlTexture0);
+            gl_.BindTexture(kGlTexture2D, atlasTextureId_);
+        }
+        BindAeroVertexLayout();
     }
 
     if (activeGlBlend != BlendingMode::Normal) {

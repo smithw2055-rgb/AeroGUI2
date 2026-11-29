@@ -8,12 +8,17 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "aero/host/HostDrivers.hpp"
+#include "aero/host/IDisplaySurface.hpp"
+#include "aero/host/IRenderContext.hpp"
 #include "aero/render/GpuBackend.hpp"
 
 namespace aero {
+
+class IView;
 
 enum class NativeWindowMode : std::uint8_t {
     Uninitialized = 0,
@@ -23,6 +28,13 @@ enum class NativeWindowMode : std::uint8_t {
     Win32GdiSoftware = 4,
     EmscriptenWebGL2 = 5,
     HeadlessSoftware = 6,
+    HeadlessOpenGL = 7,
+    HeadlessGpu = 8,
+    Win32D3D11 = 9,
+    Win32D3D12 = 10,
+    Win32Vulkan = 11,
+    LinuxX11Vulkan = 12,
+    CocoaMetal = 13,
 };
 
 struct NativeWindowConfig {
@@ -39,6 +51,7 @@ struct NativeWindowConfig {
     std::size_t maxPagesInRing = 32u;
     std::uint32_t defaultAtlasSize = 256u;
     float animationFrameIntervalMs = 16.0f;
+    RequestedBackend requestedBackend = RequestedBackend::Auto;
 };
 
 struct NativeWindowTelemetry {
@@ -106,7 +119,11 @@ public:
     [[nodiscard]] bool IsInitialized() const noexcept { return mode_ != NativeWindowMode::Uninitialized; }
     [[nodiscard]] NativeWindowMode Mode() const noexcept { return mode_; }
     [[nodiscard]] std::string_view ModeName() const noexcept;
-    [[nodiscard]] bool IsHeadless() const noexcept { return mode_ == NativeWindowMode::HeadlessSoftware; }
+    [[nodiscard]] bool IsHeadless() const noexcept {
+        return mode_ == NativeWindowMode::HeadlessSoftware ||
+               mode_ == NativeWindowMode::HeadlessOpenGL ||
+               mode_ == NativeWindowMode::HeadlessGpu;
+    }
     [[nodiscard]] bool ShouldClose() const noexcept {
         return closeRequested_.load(std::memory_order_acquire);
     }
@@ -186,6 +203,10 @@ public:
 
     [[nodiscard]] IGpuDeviceBackend* GpuBackend() const noexcept { return gpuBackend_.get(); }
     [[nodiscard]] ZeroCopyGpuStream* GpuStream() noexcept { return activeGpuStream_; }
+    [[nodiscard]] IDisplaySurface* DisplaySurface() const noexcept { return displaySurface_.get(); }
+    [[nodiscard]] IRenderContext* RenderContext() const noexcept { return renderContext_.get(); }
+    void BindView(IView* view) noexcept { boundView_ = view; }
+    [[nodiscard]] std::string_view ActiveBackendName() const noexcept;
     [[nodiscard]] DesktopImeAdapter& DesktopIme() noexcept { return desktopIme_; }
     [[nodiscard]] const DesktopImeAdapter& DesktopIme() const noexcept { return desktopIme_; }
     [[nodiscard]] ITextInputMethodHost* ActiveImeHost() noexcept;
@@ -207,9 +228,6 @@ private:
     void NotifyHostInputArrived() noexcept;
     [[nodiscard]] std::shared_ptr<UIResourceStore> EffectiveResourceStore() const noexcept;
 
-#if defined(_WIN32)
-    bool EnsureWin32ImmLoaded() noexcept;
-#endif
 #if defined(__EMSCRIPTEN__)
     void ScheduleEmscriptenRafIfNeeded() noexcept;
 #endif
@@ -222,6 +240,16 @@ private:
     std::unique_ptr<ZeroCopyGpuStream> ownedGpuStream_;
     ZeroCopyGpuStream* activeGpuStream_ = nullptr;
     std::unique_ptr<IGpuDeviceBackend> gpuBackend_;
+    std::unique_ptr<IDisplaySurface> displaySurface_;
+    std::unique_ptr<IRenderContext> renderContext_;
+    IView* boundView_ = nullptr;
+    TextureHandle fallbackUiAtlasTex_{};
+    TextureHandle fallbackWhiteTex_{};
+    std::unordered_map<std::uint32_t, TextureHandle> fallbackImageSlots_;
+    std::uint64_t fallbackAtlasFontRev_ = 0u;
+    std::uint64_t fallbackAtlasMtsdfRev_ = 0u;
+    std::uint32_t fallbackAtlasGradRev_ = 0u;
+    std::uint64_t fallbackFrameSeq_ = 0u;
 
     DesktopImeAdapter desktopIme_{};
     NativeWindowConfig config_{};
@@ -245,39 +273,11 @@ private:
     std::chrono::steady_clock::time_point lastFrameTimestamp_{};
     bool hasLastFrameTimestamp_ = false;
 
-#if (defined(__linux__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__)
-    int wakePipeFds_[2]{-1, -1};
-#endif
-#if defined(__linux__) && !defined(__EMSCRIPTEN__)
-    struct LinuxX11State;
-    std::unique_ptr<LinuxX11State> x11_;
-#elif defined(_WIN32)
-    void* win32Hwnd_ = nullptr;
-    void* win32Hdc_ = nullptr;
-    void* win32Hglrc_ = nullptr;
-    void* win32OpenglModule_ = nullptr;
-    void* win32ImmModule_ = nullptr;
-    void* win32ImmGetContext_ = nullptr;
-    void* win32ImmSetCompositionWindow_ = nullptr;
-    void* win32ImmGetCompositionStringW_ = nullptr;
-    void* win32ImmReleaseContext_ = nullptr;
-    bool win32ImmProbed_ = false;
-    void* win32WakeEvent_ = nullptr;
-    std::uint16_t pendingHighSurrogate_ = 0u;
-    std::uint8_t win32PressedMouseMask_ = 0u;
-    bool win32WindowShown_ = false;
-    bool win32InSizeMove_ = false;
-    std::chrono::steady_clock::time_point win32LastModalTick_{};
-    std::unique_ptr<class Win32AudioEngine> win32Audio_;
-#elif defined(__EMSCRIPTEN__)
-    std::string emCanvasSelector_;
-    int webglContextHandle_ = 0;
+#if defined(__EMSCRIPTEN__)
     bool rafScheduled_ = false;
     float lastRafTimeMs_ = -1.0f;
 #endif
 
-    mutable std::vector<std::uint8_t> swReadbackRgbaBuffer_;
-    mutable std::vector<std::uint8_t> swWin32BgraBuffer_;
     std::string diagnostics_;
     NativeWindowTelemetry telemetry_{};
     mutable std::mutex clipboardMutex_;

@@ -3,6 +3,7 @@
 #include "aero/asset/GradientBrush.hpp"
 #include "aero/compiler/AeroCompilerV3.hpp"
 #include "aero/core/RsAliases.hpp"
+#include "aero/render/ImageAtlas.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/ZeroCopyGpuStream.hpp"
 
@@ -853,17 +854,52 @@ void TestInteractiveLogin(aero::rs_comp::CompilerSession& session) {
     Require(RequireNodeCenter(host, "PassBox", px, py), "Login PassBox missing");
     Require(RequireNodeCenter(host, "LoginBtn", lx, ly), "Login LoginBtn missing");
 
-    // First verify wrong attempt transitions attempts & message, then valid credentials succeed
+    // 1. Verify wrong credentials update Message text AND animate visible error foreground
     host.InjectClick(ux, uy);
-    host.InjectTextInput("noesis");
+    host.InjectTextInput("wrong");
     host.StepFrame(1.0f / 60.0f, true);
 
     host.InjectClick(px, py);
+    host.InjectTextInput("000");
+    host.StepFrame(1.0f / 60.0f, true);
+
+    host.InjectClick(lx, ly);
+    for (int f = 0; f < 15; ++f) {
+        host.StepFrame(1.0f / 60.0f, f == 14);
+    }
+
+    const aero::VisualNodeId msgId = host.FindVisualByOwnerName("Message");
+    Require(msgId.IsValid(), "Login Message TextBlock missing");
+    bool okWrong = true;
+    std::int64_t attemptsWrong = 0;
+    std::string msgWrong;
+    (void)ReadBoolMember(host, vmRef, "LoginSuccessful", okWrong);
+    (void)ReadIntMember(host, vmRef, "LoginAttempts", attemptsWrong);
+    (void)ReadStringMember(host, vmRef, "Message", msgWrong);
+    Require(!okWrong && attemptsWrong >= 1 && msgWrong == "ACCOUNT NAME OR PASSWORD IS INCORRECT",
+        "Wrong login should set error Message on VM (msg='" + msgWrong + "')");
+    const aero::VisualNode* msgNodeWrong = msgId.IsValid() ? host.World().GetNode(msgId) : nullptr;
+    const std::uint32_t msgAlphaWrong = msgNodeWrong ? ((msgNodeWrong->Text().fgRgba >> 24) & 0xFFu) : 0u;
+    Require(msgNodeWrong && msgNodeWrong->Text().text == "ACCOUNT NAME OR PASSWORD IS INCORRECT" && msgAlphaWrong >= 180u,
+        "Wrong login should render visible error Message (text='" +
+        (msgNodeWrong ? msgNodeWrong->Text().text : std::string{}) +
+        "', alpha=" + std::to_string(msgAlphaWrong) + ")");
+
+    // 2. Verify valid credentials authenticate AND animate visible green success prompt
+    host.InjectPointerMove(ux, uy);
+    host.StepFrame(1.0f / 60.0f, true);
+    host.InjectTextInput("noesis");
+    host.StepFrame(1.0f / 60.0f, true);
+
+    host.InjectPointerMove(px, py);
+    host.StepFrame(1.0f / 60.0f, true);
     host.InjectTextInput("12345");
     host.StepFrame(1.0f / 60.0f, true);
 
     host.InjectClick(lx, ly);
-    host.StepFrame(1.0f / 60.0f, true);
+    for (int f = 0; f < 15; ++f) {
+        host.StepFrame(1.0f / 60.0f, f == 14);
+    }
 
     bool ok1 = false;
     std::int64_t attempts1 = 0;
@@ -872,10 +908,17 @@ void TestInteractiveLogin(aero::rs_comp::CompilerSession& session) {
     (void)ReadIntMember(host, vmRef, "LoginAttempts", attempts1);
     (void)ReadStringMember(host, vmRef, "Message", msg1);
 
-    Require(ok1 && attempts1 >= 1,
+    Require(ok1 && attempts1 >= 2 && msg1 == "LOGIN SUCCESSFUL",
         "LoginBtn click should authenticate with real UI input (ok1=" +
         std::string(ok1 ? "true" : "false") + ", attempts=" +
         std::to_string(attempts1) + ", msg='" + msg1 + "')");
+
+    const aero::VisualNode* msgNodeOk = msgId.IsValid() ? host.World().GetNode(msgId) : nullptr;
+    const std::uint32_t msgAlphaOk = msgNodeOk ? ((msgNodeOk->Text().fgRgba >> 24) & 0xFFu) : 0u;
+    Require(msgNodeOk && msgNodeOk->Text().text == "LOGIN SUCCESSFUL" && msgAlphaOk >= 180u,
+        "Valid login should render visible success Message (text='" +
+        (msgNodeOk ? msgNodeOk->Text().text : std::string{}) +
+        "', alpha=" + std::to_string(msgAlphaOk) + ")");
 
     std::vector<std::uint8_t> frame1;
     Require(host.RenderHeadlessRgba(800u, 600u, frame1), "Login post-login render failed");
@@ -904,24 +947,129 @@ void TestInteractiveTicTacToe(aero::rs_comp::CompilerSession& session) {
     std::vector<std::uint8_t> frame0;
     Require(host.RenderHeadlessRgba(800u, 600u, frame0), "TicTacToe initial render failed");
 
+    // Verify background blue mountain (MappingMode="Absolute" RadialGradientBrush on Path) has a true
+    // vertical gradient (deeper blue near base vs lighter cyan near peak), not flat #FF42C9F7.
+    {
+        const aero::VisualNodeId bgId = host.FindVisualByOwnerName("Mountains");
+        Require(bgId.IsValid(), "TicTacToe Mountains Grid missing");
+        if (bgId.IsValid()) {
+            // Right-side blue mountain sits around x ~ 78% of 800 (x=625), peak near y~395, lower slope near y~445
+            const std::size_t topOff = (static_cast<std::size_t>(395u) * 800u + 625u) * 4u;
+            const std::size_t botOff = (static_cast<std::size_t>(445u) * 800u + 625u) * 4u;
+            const int topG = static_cast<int>(frame0[topOff + 1u]);
+            const int botG = static_cast<int>(frame0[botOff + 1u]);
+            Require(topG > botG + 12,
+                "TicTacToe blue mountain should show smooth radial gradient (topG=" +
+                std::to_string(topG) + ", botG=" + std::to_string(botG) + ")");
+        }
+    }
+
     std::int64_t cell0Before = -1;
     Require(ReadIntMember(host, vmRef, "Cell0", cell0Before) && cell0Before == 0,
         "TicTacToe Cell0 should start empty (0)");
 
-    float cx = 0.0f, cy = 0.0f;
-    Require(RequireNodeCenter(host, "Cell0", cx, cy), "TicTacToe Cell0 element missing");
-    host.InjectClick(cx, cy);
-    for (int f = 0; f < 5; ++f) {
-        host.StepFrame(1.0f / 60.0f, f == 4);
-    }
+    auto verifyCellMark = [&](const char* cellName, int expectedMark, std::string_view phase) {
+        const aero::VisualNodeId cellId = host.FindVisualByOwnerName(cellName);
+        Require(cellId.IsValid(), std::string(phase) + " missing " + cellName);
+        if (!cellId.IsValid()) { return; }
+        const aero::VisualNodeId cgId = FindDescendantByOwnerName(host, cellId, "CheckGroup");
+        const aero::VisualNodeId noughtId = FindDescendantByOwnerName(host, cellId, "CheckNought");
+        const aero::VisualNodeId crossId = FindDescendantByOwnerName(host, cellId, "CheckCross");
+        const aero::VisualNode* cgNode = cgId.IsValid() ? host.World().GetNode(cgId) : nullptr;
+        const aero::VisualNode* noughtNode = noughtId.IsValid() ? host.World().GetNode(noughtId) : nullptr;
+        const aero::VisualNode* crossNode = crossId.IsValid() ? host.World().GetNode(crossId) : nullptr;
+        Require(cgNode && noughtNode && crossNode,
+            std::string(phase) + " " + cellName + " missing CheckGroup/CheckNought/CheckCross");
+        if (!cgNode || !noughtNode || !crossNode) { return; }
 
+        if (expectedMark == 0) {
+            Require(cgNode->layout.visibility == aero::Visibility::Collapsed,
+                std::string(phase) + " " + cellName + " empty cell CheckGroup must be Collapsed");
+        } else if (expectedMark == 1) {
+            Require(cgNode->layout.visibility == aero::Visibility::Visible &&
+                    noughtNode->layout.visibility == aero::Visibility::Visible &&
+                    crossNode->layout.visibility == aero::Visibility::Collapsed,
+                std::string(phase) + " " + cellName + " mark=1 must show ONLY CheckNought (O) without X overlap");
+        } else if (expectedMark == 2) {
+            Require(cgNode->layout.visibility == aero::Visibility::Visible &&
+                    crossNode->layout.visibility == aero::Visibility::Visible &&
+                    noughtNode->layout.visibility == aero::Visibility::Collapsed,
+                std::string(phase) + " " + cellName + " mark=2 must show ONLY CheckCross (X) without O overlap");
+        }
+    };
+
+    auto hoverAndClickCell = [&](const char* cellName, int waitFrames) {
+        float cx = 0.0f, cy = 0.0f;
+        Require(RequireNodeCenter(host, cellName, cx, cy), std::string("TicTacToe missing ") + cellName);
+        host.InjectPointerMove(cx, cy);
+        host.StepFrame(1.0f / 60.0f, false);
+        host.InjectClick(cx, cy);
+        for (int f = 0; f < waitFrames; ++f) {
+            host.StepFrame(1.0f / 60.0f, f == waitFrames - 1);
+        }
+    };
+
+    // Game 1 (Player 1 starts: alternating O / X moves -> WinRow0 -> ScorePlayer1 = 1)
+    hoverAndClickCell("Cell0", 5);
     std::int64_t cell0After = 0;
-    Require(ReadIntMember(host, vmRef, "Cell0", cell0After) && cell0After != 0,
-        "TicTacToe clicking Cell0 should place Player 1 mark (Cell0 != 0)");
+    Require(ReadIntMember(host, vmRef, "Cell0", cell0After) && cell0After == 1,
+        "TicTacToe clicking Cell0 should place Player 1 mark (Cell0 == 1)");
+    verifyCellMark("Cell0", 1, "Game1 move 1");
 
     std::vector<std::uint8_t> frame1;
     Require(host.RenderHeadlessRgba(800u, 600u, frame1), "TicTacToe post-move render failed");
     Require(CountChangedPixels(frame0, frame1) > 0u, "TicTacToe visuals should change after move");
+
+    hoverAndClickCell("Cell3", 5);
+    std::int64_t cell3After = 0;
+    Require(ReadIntMember(host, vmRef, "Cell3", cell3After) && cell3After == 2,
+        "TicTacToe clicking Cell3 after Cell0 must place Player 2 mark (Cell3 == 2)");
+    verifyCellMark("Cell3", 2, "Game1 move 2");
+
+    hoverAndClickCell("Cell1", 5);
+    verifyCellMark("Cell1", 1, "Game1 move 3");
+    hoverAndClickCell("Cell4", 5);
+    verifyCellMark("Cell4", 2, "Game1 move 4");
+    hoverAndClickCell("Cell2", 5);
+    verifyCellMark("Cell2", 1, "Game1 move 5");
+
+    std::int64_t scoreP1 = -1;
+    Require(ReadIntMember(host, vmRef, "ScorePlayer1", scoreP1) && scoreP1 == 1,
+        "TicTacToe WinRow0 must increment VM.ScorePlayer1 to 1");
+    verifyCellMark("Cell0", 1, "Game1 WinRow0");
+    verifyCellMark("Cell1", 1, "Game1 WinRow0");
+    verifyCellMark("Cell2", 1, "Game1 WinRow0");
+    verifyCellMark("Cell3", 2, "Game1 WinRow0");
+    verifyCellMark("Cell4", 2, "Game1 WinRow0");
+    for (const char* emptyCell : {"Cell5", "Cell6", "Cell7", "Cell8"}) {
+        verifyCellMark(emptyCell, 0, "Game1 WinRow0");
+    }
+
+    // Restart via Start button -> BoardFlip1Anim (0.1s) + reset + BoardFlip2Anim (0.3s)
+    for (int f = 0; f < 30; ++f) {
+        host.StepFrame(1.0f / 60.0f, f == 29);
+    }
+    float startX = 0.0f, startY = 0.0f;
+    Require(RequireNodeCenter(host, "Start", startX, startY), "TicTacToe Start button missing");
+    host.InjectClick(startX, startY);
+    for (int f = 0; f < 90; ++f) {
+        host.StepFrame(1.0f / 60.0f, f == 89);
+    }
+    for (int idx = 0; idx < 9; ++idx) {
+        const std::string prop = "Cell" + std::to_string(idx);
+        std::int64_t val = -1;
+        Require(ReadIntMember(host, vmRef, prop, val) && val == 0,
+            "TicTacToe reset must clear VM." + prop + " to 0");
+        verifyCellMark(prop.c_str(), 0, "PostReset");
+    }
+
+    // Game 2 (Player 2 starts because numGames == 1: X -> O -> X without OX overlap)
+    hoverAndClickCell("Cell0", 5);
+    verifyCellMark("Cell0", 2, "Game2 move 1");
+    hoverAndClickCell("Cell3", 5);
+    verifyCellMark("Cell3", 1, "Game2 move 2");
+    hoverAndClickCell("Cell6", 5);
+    verifyCellMark("Cell6", 2, "Game2 move 3");
 }
 
 
@@ -1443,6 +1591,51 @@ void TestInteractiveQuestLog(aero::rs_comp::CompilerSession& session) {
             qGrads.TryGetBrush(static_cast<std::uint32_t>(bdMidNode->Vector().fillGradId), thumbLeaveGrad) &&
             !thumbLeaveGrad.stops.empty() && thumbLeaveGrad.stops[0].color.r < 0.55f,
         "QuestLog Thumb MouseLeave should restore BdMiddle stop 0 back to #FF696140");
+
+    // 8. Shrunk-window & repeated hover highlight on QuestLog left scrollbar Thumb
+    for (const auto [sw, sh] : std::array<std::pair<std::uint32_t, std::uint32_t>, 3>{{{800u, 600u}, {600u, 400u}, {400u, 300u}}}) {
+        if (sw != 800u || sh != 600u) {
+            host.InjectResize(sw, sh);
+            host.StepFrame(1.0f / 60.0f, true);
+            host.StepFrame(1.0f / 60.0f, true);
+        }
+        const aero::VisualNode* tNode = host.World().GetNode(thumbId);
+        Require(tNode != nullptr, "QuestLog Thumb missing after resize");
+        if (!tNode) { break; }
+        const aero::Rect tVp = NodeViewportBounds(*tNode);
+        const float hx = tVp.x + tVp.width * 0.5f;
+        const float hy = tVp.y + tVp.height * 0.5f;
+        std::vector<std::uint8_t> preShrunk;
+        Require(host.RenderHeadlessRgba(sw, sh, preShrunk), "QuestLog pre-shrunk-hover render failed");
+        host.InjectPointerMove(hx, hy);
+        for (int f = 0; f < 16; ++f) {
+            host.StepFrame(1.0f / 60.0f, f == 15);
+        }
+        const aero::VisualNode* bmNode = host.World().GetNode(bdMidId);
+        aero::GradientBrushDesc overG{};
+        Require(bmNode && bmNode->Vector().fillGradId > 0 &&
+                qGrads.TryGetBrush(static_cast<std::uint32_t>(bmNode->Vector().fillGradId), overG) &&
+                !overG.stops.empty() && overG.stops[0].color.r > 0.75f,
+            "QuestLog Thumb hover at " + std::to_string(sw) + "x" + std::to_string(sh) +
+            " should highlight BdMiddle stop 0 (got r=" +
+            std::to_string(overG.stops.empty() ? -1.0f : overG.stops[0].color.r) + ")");
+        std::vector<std::uint8_t> postShrunk;
+        Require(host.RenderHeadlessRgba(sw, sh, postShrunk), "QuestLog post-shrunk-hover render failed");
+        Require(CountChangedPixels(preShrunk, postShrunk) > 0u,
+            "QuestLog Thumb hover highlight at " + std::to_string(sw) + "x" + std::to_string(sh) +
+            " should visibly change rendered pixels");
+        host.InjectPointerMove(2.0f, 2.0f);
+        for (int f = 0; f < 22; ++f) {
+            host.StepFrame(1.0f / 60.0f, f == 21);
+        }
+        bmNode = host.World().GetNode(bdMidId);
+        aero::GradientBrushDesc leaveG{};
+        Require(bmNode && bmNode->Vector().fillGradId > 0 &&
+                qGrads.TryGetBrush(static_cast<std::uint32_t>(bmNode->Vector().fillGradId), leaveG) &&
+                !leaveG.stops.empty() && leaveG.stops[0].color.r < 0.55f,
+            "QuestLog Thumb MouseLeave at " + std::to_string(sw) + "x" + std::to_string(sh) +
+            " should restore BdMiddle stop 0");
+    }
 }
 
 void TestInteractiveLocalization(aero::rs_comp::CompilerSession& session) {
@@ -1533,6 +1726,24 @@ void TestInteractiveUserControl(aero::rs_comp::CompilerSession& session) {
 
     std::vector<std::uint8_t> frame0;
     Require(host.RenderHeadlessRgba(800u, 600u, frame0), "UserControl initial render failed");
+
+    // Verify panel DropShadow encodes softShadowPad > 0 into GPU SdfRoundedRect vertices (no sharp dark box)
+    {
+        bool foundSoftPanelShadow = false;
+        const std::size_t nCnt = host.RenderTree().NodeCount();
+        for (std::size_t i = 0u; i < nCnt; ++i) {
+            const auto* nd = host.RenderTree().GetNode(static_cast<std::uint32_t>(i));
+            if (nd && nd->primType == aero::AeroPrimType::SdfRoundedRect && nd->sdfPadPx > 10.0f) {
+                const std::uint16_t hi11 = static_cast<std::uint16_t>((nd->encodedPrimExtra >> 5u) & 0x07FFu);
+                if (hi11 >= 20u) {
+                    foundSoftPanelShadow = true;
+                    break;
+                }
+            }
+        }
+        Require(foundSoftPanelShadow,
+            "UserControl central panel DropShadow must encode softShadowPad into GPU SdfRoundedRect vertex payload");
+    }
 
     // Clamp Strength to available budget (10 + 6 = 16) when requesting 25
     Require(host.InvokeScriptMethod(host.RootScriptObject(), "SetStrength",
@@ -2257,6 +2468,73 @@ void TestInteractiveIntegration(aero::rs_comp::CompilerSession& session) {
     std::vector<aero::VisualNodeId> tabs;
     CollectDescendantsByTypeName(host, host.RootVisualNode(), "TabItem", tabs);
     Require(tabs.size() == 3u, "Integration should have 3 TabItems (got " + std::to_string(tabs.size()) + ")");
+    if (tabs.size() == 3u) {
+        const aero::Rect tab0Vp = NodeViewportBounds(*host.World().GetNode(tabs[0]));
+        const aero::VisualNodeId bd0Id = FindDescendantByOwnerName(host, tabs[0], "Bd");
+        const aero::VisualNode* bd0Node = bd0Id.IsValid() ? host.World().GetNode(bd0Id) : nullptr;
+        Require(bd0Node != nullptr, "Integration selected TabItem should contain Bd border");
+        if (bd0Node != nullptr) {
+            const aero::Rect bd0Vp = NodeViewportBounds(*bd0Node);
+            Require(bd0Node->box.borderThickness.top >= 1.9f &&
+                    std::fabs(bd0Vp.width - tab0Vp.width) <= 0.5f &&
+                    std::fabs(bd0Vp.y - tab0Vp.y) <= 0.5f,
+                "Integration selected TabItem top accent border should span full tab width flush at top edge (borderTop=" +
+                std::to_string(bd0Node->box.borderThickness.top) + ", bdW=" + std::to_string(bd0Vp.width) +
+                ", tabW=" + std::to_string(tab0Vp.width) + ")");
+        }
+        const aero::VisualNodeId hp0 = FindDescendantByOwnerName(host, tabs[0], "PART_HeaderPresenter");
+        const aero::VisualNodeId hp1 = FindDescendantByOwnerName(host, tabs[1], "PART_HeaderPresenter");
+        const aero::VisualNodeId hp2 = FindDescendantByOwnerName(host, tabs[2], "PART_HeaderPresenter");
+        Require(hp0.IsValid() && hp1.IsValid() && hp2.IsValid(), "Integration TabItems missing PART_HeaderPresenter");
+        if (hp0.IsValid() && hp1.IsValid() && hp2.IsValid()) {
+            const aero::Rect r0 = NodeViewportBounds(*host.World().GetNode(hp0));
+            const aero::Rect r1 = NodeViewportBounds(*host.World().GetNode(hp1));
+            const aero::Rect r2 = NodeViewportBounds(*host.World().GetNode(hp2));
+            Require(std::fabs(r0.y - r1.y) <= 0.5f && std::fabs(r0.y - r2.y) <= 0.5f,
+                "Integration TabItem headers should share vertical alignment (y0=" + std::to_string(r0.y) +
+                ", y1=" + std::to_string(r1.y) + ", y2=" + std::to_string(r2.y) + ")");
+        }
+    }
+
+    // Verify CheckBox hover changes rendered pixels and shows 2px hover border, then reverts on leave
+    std::vector<aero::VisualNodeId> cbs;
+    CollectDescendantsByTypeName(host, host.RootVisualNode(), "CheckBox", cbs);
+    aero::VisualNodeId hoverCbId;
+    for (aero::VisualNodeId cbid : cbs) {
+        const aero::VisualNode* cbn = host.World().GetNode(cbid);
+        const aero::Rect cbvp = cbn ? NodeViewportBounds(*cbn) : aero::Rect{};
+        if (cbn && cbn->layout.visibility == aero::Visibility::Visible && cbvp.width > 20.0f && cbvp.height > 10.0f) {
+            hoverCbId = cbid;
+            break;
+        }
+    }
+    Require(hoverCbId.IsValid(), "Integration visible CheckBox not found");
+    if (hoverCbId.IsValid()) {
+        const aero::Rect cbVp = NodeViewportBounds(*host.World().GetNode(hoverCbId));
+        const aero::VisualNodeId boxId = FindDescendantByOwnerName(host, hoverCbId, "PART_CheckBox");
+        Require(boxId.IsValid(), "Integration CheckBox missing PART_CheckBox");
+        std::vector<std::uint8_t> preCbHover;
+        Require(host.RenderHeadlessRgba(960u, 540u, preCbHover), "Integration pre-checkbox-hover render failed");
+        host.InjectPointerMove(cbVp.x + cbVp.width * 0.5f, cbVp.y + cbVp.height * 0.5f);
+        for (int f = 0; f < 3; ++f) {
+            host.StepFrame(1.0f / 60.0f, f == 2);
+        }
+        const aero::VisualNode* boxHoverNode = boxId.IsValid() ? host.World().GetNode(boxId) : nullptr;
+        std::vector<std::uint8_t> postCbHover;
+        Require(host.RenderHeadlessRgba(960u, 540u, postCbHover), "Integration post-checkbox-hover render failed");
+        Require(boxHoverNode && boxHoverNode->box.borderThickness.left >= 1.9f &&
+                CountChangedPixels(preCbHover, postCbHover) >= 20u,
+            "Integration CheckBox hover should apply 2px outline and change pixels");
+
+        host.InjectPointerMove(0.0f, 0.0f);
+        for (int f = 0; f < 3; ++f) {
+            host.StepFrame(1.0f / 60.0f, f == 2);
+        }
+        const aero::VisualNode* boxLeaveNode = boxId.IsValid() ? host.World().GetNode(boxId) : nullptr;
+        Require(boxLeaveNode && boxLeaveNode->box.borderThickness.left == 0.0f,
+            "Integration CheckBox leave should clear 2px hover outline");
+    }
+
     MaybeDumpScreenshot(host, "integration_game.ppm", 960u, 540u);
 
     if (tabs.size() >= 2u) {
@@ -2989,6 +3267,133 @@ void TestInteractiveGallery(aero::rs_comp::CompilerSession& session) {
     Require(CountChangedPixels(frameBrushes, frameButton) > 200u,
         "Switching Gallery samples (Brushes -> Button) must produce substantial visual changes");
 
+    // Verify Gallery scrollbars (SampleScrollViewerTemplate -> NoesisTheme Template.ScrollBar.Vertical)
+    // stay visible as thin ScaleX=0.5 thumbs at rest, expand on hover via Anim.ExpandBar, and collapse on leave.
+    {
+        host.InjectPointerMove(400.0f, 10.0f);
+        host.InjectResize(1280u, 360u);
+        for (int f = 0; f < 6; ++f) {
+            host.StepFrame(1.0f / 60.0f, f == 5);
+        }
+
+        auto verifyGalleryThinScrollBar = [&](aero::VisualNodeId svScopeId, std::string_view label) {
+            const aero::VisualNodeId vBarId = FindDescendantByOwnerName(host, svScopeId, "PART_VerticalScrollBar");
+            const aero::VisualNodeId bgId = vBarId.IsValid() ? FindDescendantByOwnerName(host, vBarId, "Background") : aero::VisualNodeId{};
+            const aero::VisualNodeId lineUpId = vBarId.IsValid() ? FindDescendantByOwnerName(host, vBarId, "LineUpButton") : aero::VisualNodeId{};
+            const aero::VisualNodeId lineDownId = vBarId.IsValid() ? FindDescendantByOwnerName(host, vBarId, "LineDownButton") : aero::VisualNodeId{};
+            const aero::VisualNodeId thumbId = vBarId.IsValid() ? FindDescendantByOwnerName(host, vBarId, "Thumb") : aero::VisualNodeId{};
+            const aero::VisualNodeId thumbBorderId = thumbId.IsValid() ? FindDescendantByTypeName(host, thumbId, "Border") : aero::VisualNodeId{};
+
+            const aero::VisualNode* vBarNode = vBarId.IsValid() ? host.World().GetNode(vBarId) : nullptr;
+            const aero::VisualNode* bgNode = bgId.IsValid() ? host.World().GetNode(bgId) : nullptr;
+            const aero::VisualNode* lineUpNode = lineUpId.IsValid() ? host.World().GetNode(lineUpId) : nullptr;
+            const aero::VisualNode* lineDownNode = lineDownId.IsValid() ? host.World().GetNode(lineDownId) : nullptr;
+            const aero::VisualNode* thumbBorderNode = thumbBorderId.IsValid() ? host.World().GetNode(thumbBorderId) : nullptr;
+
+            Require(vBarNode != nullptr && vBarNode->layout.visibility == aero::Visibility::Visible &&
+                vBarNode->layout.opacity >= 0.95f,
+                std::string(label) + " PART_VerticalScrollBar must be visible with Opacity>=0.95 at rest");
+            Require(bgNode != nullptr && lineUpNode != nullptr && lineDownNode != nullptr && thumbBorderNode != nullptr,
+                std::string(label) + " must apply Template.ScrollBar.Vertical parts (Background/LineUpButton/LineDownButton/Thumb)");
+            if (!vBarNode || !bgNode || !lineUpNode || !lineDownNode || !thumbBorderNode) { return; }
+
+            Require(bgNode->layout.opacity <= 0.05f && lineUpNode->layout.opacity <= 0.05f &&
+                lineDownNode->layout.opacity <= 0.05f,
+                std::string(label) + " track Background and arrow buttons must start hidden (Opacity<=0.05) at rest");
+
+            const aero::Rect vBarVp = NodeViewportBounds(*vBarNode);
+            const aero::Rect restInnerVp = NodeViewportBounds(*thumbBorderNode);
+            Require(vBarVp.width >= 15.0f &&
+                restInnerVp.width >= 2.5f && restInnerVp.width <= 5.0f && restInnerVp.height >= 10.0f,
+                std::string(label) + " rest thin Thumb Border geometry invalid (vBarW=" +
+                std::to_string(vBarVp.width) + ", innerW=" + std::to_string(restInnerVp.width) +
+                ", innerH=" + std::to_string(restInnerVp.height) + ")");
+
+            std::vector<std::uint8_t> frameRest;
+            Require(host.RenderHeadlessRgba(1280u, 360u, frameRest),
+                std::string(label) + " rest scrollbar render failed");
+
+            const int thumbCx = std::clamp(static_cast<int>(restInnerVp.x + restInnerVp.width * 0.5f), 0, 1279);
+            const int trackLeftX = std::clamp(static_cast<int>(vBarVp.x) + 1, 0, 1279);
+            const int y0 = std::max(0, static_cast<int>(std::ceil(restInnerVp.y)) + 1);
+            const int y1 = std::min(360, static_cast<int>(std::floor(restInnerVp.y + restInnerVp.height)) - 1);
+            int visibleThumbRows = 0;
+            for (int py = y0; py < y1; ++py) {
+                const std::size_t offThumb = (static_cast<std::size_t>(py) * 1280u + static_cast<std::size_t>(thumbCx)) * 4u;
+                const std::size_t offTrack = (static_cast<std::size_t>(py) * 1280u + static_cast<std::size_t>(trackLeftX)) * 4u;
+                const int dr = std::abs(static_cast<int>(frameRest[offThumb]) - static_cast<int>(frameRest[offTrack]));
+                const int dg = std::abs(static_cast<int>(frameRest[offThumb + 1u]) - static_cast<int>(frameRest[offTrack + 1u]));
+                const int db = std::abs(static_cast<int>(frameRest[offThumb + 2u]) - static_cast<int>(frameRest[offTrack + 2u]));
+                if (dr + dg + db > 18) {
+                    ++visibleThumbRows;
+                }
+            }
+            Require(visibleThumbRows >= 8,
+                std::string(label) + " thin Thumb must contrast against track at rest (rows=" + std::to_string(visibleThumbRows) + ")");
+
+            // Hover scrollbar -> Anim.ExpandBar (BeginTime 0.1s + Duration 0.1s)
+            host.InjectPointerMove(vBarVp.x + vBarVp.width * 0.5f, vBarVp.y + vBarVp.height * 0.5f);
+            for (int f = 0; f < 22; ++f) {
+                host.StepFrame(1.0f / 60.0f, f == 21);
+            }
+
+            const aero::VisualNode* hoverBgNode = host.World().GetNode(bgId);
+            const aero::VisualNode* hoverLineUpNode = host.World().GetNode(lineUpId);
+            const aero::VisualNode* hoverLineDownNode = host.World().GetNode(lineDownId);
+            const aero::VisualNode* hoverThumbBorderNode = host.World().GetNode(thumbBorderId);
+            Require(hoverBgNode && hoverLineUpNode && hoverLineDownNode && hoverThumbBorderNode,
+                std::string(label) + " scrollbar nodes missing after hover");
+            if (!hoverBgNode || !hoverLineUpNode || !hoverLineDownNode || !hoverThumbBorderNode) { return; }
+
+            const aero::Rect hoverInnerVp = NodeViewportBounds(*hoverThumbBorderNode);
+            Require(hoverInnerVp.width >= 6.0f && hoverInnerVp.width <= 8.5f &&
+                hoverInnerVp.width > restInnerVp.width + 2.0f,
+                std::string(label) + " Thumb must expand on hover (restW=" +
+                std::to_string(restInnerVp.width) + ", hoverW=" + std::to_string(hoverInnerVp.width) + ")");
+            Require(hoverBgNode->layout.opacity >= 0.95f && hoverLineUpNode->layout.opacity >= 0.95f &&
+                hoverLineDownNode->layout.opacity >= 0.95f,
+                std::string(label) + " track Background and arrow buttons must become visible on hover");
+
+            std::vector<std::uint8_t> frameHover;
+            Require(host.RenderHeadlessRgba(1280u, 360u, frameHover),
+                std::string(label) + " hover scrollbar render failed");
+            Require(CountChangedPixels(frameRest, frameHover) >= 80u,
+                std::string(label) + " hovering scrollbar must visually expand bar and buttons");
+
+            // Move pointer away -> Anim.CollapseBar (BeginTime 2.0s + Duration 0.15s)
+            host.InjectPointerMove(400.0f, 10.0f);
+            for (int f = 0; f < 25; ++f) {
+                host.StepFrame(0.1f, f == 24);
+            }
+
+            const aero::VisualNode* collapseBgNode = host.World().GetNode(bgId);
+            const aero::VisualNode* collapseLineUpNode = host.World().GetNode(lineUpId);
+            const aero::VisualNode* collapseThumbBorderNode = host.World().GetNode(thumbBorderId);
+            Require(collapseBgNode && collapseLineUpNode && collapseThumbBorderNode,
+                std::string(label) + " scrollbar nodes missing after collapse");
+            if (collapseBgNode && collapseLineUpNode && collapseThumbBorderNode) {
+                const aero::Rect collapseInnerVp = NodeViewportBounds(*collapseThumbBorderNode);
+                Require(collapseInnerVp.width <= 5.0f && collapseBgNode->layout.opacity <= 0.05f &&
+                    collapseLineUpNode->layout.opacity <= 0.05f,
+                    std::string(label) + " scrollbar must collapse back to thin thumb on mouse leave (collapseW=" +
+                    std::to_string(collapseInnerVp.width) + ", bgOp=" + std::to_string(collapseBgNode->layout.opacity) +
+                    ", luOp=" + std::to_string(collapseLineUpNode->layout.opacity) + ")");
+            }
+        };
+
+        verifyGalleryThinScrollBar(selectorTreeId, "Gallery SelectorTree");
+        const aero::VisualNodeId activeCid = activeSampleContainerId();
+        Require(activeCid.IsValid(), "Gallery active SampleContainer missing during thin scrollbar check");
+        if (activeCid.IsValid()) {
+            verifyGalleryThinScrollBar(activeCid, "Gallery SampleContainer");
+        }
+
+        host.InjectResize(1280u, 800u);
+        for (int f = 0; f < 6; ++f) {
+            host.StepFrame(1.0f / 60.0f, f == 5);
+        }
+    }
+
     // Theme switching via ThemeColorPicker ComboBox (Light -> Dark) -> real pixel difference
     const aero::VisualNodeId colorPickerId = host.FindVisualByOwnerName("ThemeColorPicker");
     Require(colorPickerId.IsValid(), "Gallery ThemeColorPicker ComboBox missing");
@@ -3489,6 +3894,15 @@ void TestInteractiveGalleryReportedSubPages(aero::rs_comp::CompilerSession& sess
                         Require(thumbRightGap >= 0.0f && thumbRightGap <= 12.0f,
                             "Gallery ThemeAccentPicker scrollbar Thumb must stay aligned near right edge (thumbRightGap=" +
                             std::to_string(thumbRightGap) + ")");
+                        const aero::VisualNodeId innerThumbId = FindDescendantByTypeName(host, thumbId, "Border");
+                        const aero::VisualNode* innerThumbNode = innerThumbId.IsValid() ? host.World().GetNode(innerThumbId) : nullptr;
+                        Require(innerThumbNode != nullptr, "Gallery ThemeAccentPicker missing inner Thumb Border");
+                        if (innerThumbNode) {
+                            const aero::Rect innerVp = NodeViewportBounds(*innerThumbNode);
+                            Require(innerVp.width >= 2.5f && innerVp.height >= 8.0f,
+                                "Gallery ThemeAccentPicker inner Thumb Border collapsed (w=" +
+                                std::to_string(innerVp.width) + ", h=" + std::to_string(innerVp.height) + ")");
+                        }
                     }
                 }
             }
@@ -4287,6 +4701,12 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
         "Rive focusing start should drive background RiveInput States=1 (got: " +
             std::to_string(statesVal) + ")");
 
+    const aero::ImageAtlasEntry* bgLoaded = host.ResourceStore()
+        ? host.ResourceStore()->Images().FindLoadedRive(bgImg->Image().rive.instanceId, bgImg->Image().rive.assetPath)
+        : nullptr;
+    Require(bgLoaded && bgLoaded->width >= 1280u && bgLoaded->height >= 720u,
+        "Rive background should rasterize at high physical resolution (>=1280x720)");
+
     // Hover rewards button -> MouseEnter SetFocusAction sets focus and switches background States=2
     host.InjectPointerMove(rewardsCx, rewardsCy);
     host.StepFrame(1.0f / 60.0f, true);
@@ -4301,6 +4721,27 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
     Require(findRiveInput(bgImg, "States", statesVal) && std::fabs(statesVal - 2.0f) < 0.01f,
         "Rive hovering rewards should drive background RiveInput States=2 (got: " +
             std::to_string(statesVal) + ")");
+
+    // Hover settings button -> States=3 (Settings mode must not draw red Carpet across center waterfall)
+    float settingsCx = 0.0f, settingsCy = 0.0f;
+    Require(RequireNodeCenter(host, "settings", settingsCx, settingsCy), "Rive settings button missing");
+    host.InjectPointerMove(settingsCx, settingsCy);
+    for (int f = 0; f < 65; ++f) {
+        host.StepFrame(1.0f / 60.0f, f == 64);
+    }
+    bgImg = host.World().GetNode(bgImgId);
+    statesVal = -1.0f;
+    Require(findRiveInput(bgImg, "States", statesVal) && std::fabs(statesVal - 3.0f) < 0.01f,
+        "Rive hovering settings should drive background RiveInput States=3 (got: " +
+            std::to_string(statesVal) + ")");
+    std::vector<std::uint8_t> settingsFrame;
+    Require(host.RenderHeadlessRgba(1280u, 720u, settingsFrame), "Rive settings render failed");
+    const std::size_t ctrIdx = (407u * 1280u + 640u) * 4u;
+    const std::uint8_t ctrR = settingsFrame[ctrIdx + 0u];
+    const std::uint8_t ctrB = settingsFrame[ctrIdx + 2u];
+    Require(ctrB > ctrR,
+        "Rive Settings mode must not render red Carpet across center waterfall (r=" +
+        std::to_string(ctrR) + ", b=" + std::to_string(ctrB) + ")");
 }
 
 void TestInteractiveCustomRender(aero::rs_comp::CompilerSession&) {

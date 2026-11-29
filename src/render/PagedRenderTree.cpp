@@ -477,8 +477,8 @@ void PackSdfRoundedRectVertexParams(
         if (IsUniformThickness(bt)) {
             const auto basePacked = static_cast<std::uint32_t>(PackSdfRoundedRectParams(cr.topLeft, bt.left));
             std::uint32_t subBt16 = 0u;
-            if (bt.left > 0.001f && bt.left <= 63.0f) {
-                subBt16 = static_cast<std::uint32_t>(std::clamp(bt.left * 16.0f + 0.5f, 1.0f, 1023.0f)) & 0x3FFu;
+            if (bt.left > 0.001f && bt.left <= 31.5f) {
+                subBt16 = static_cast<std::uint32_t>(std::clamp(bt.left * 16.0f + 0.5f, 1.0f, 511.0f)) & 0x1FFu;
             }
             writeModePayload(AeroSdfPrimMode_UniformHollowBorder, basePacked | (subBt16 << 16u));
         } else {
@@ -528,15 +528,53 @@ void PackSdfRoundedRectVertexParams(
 
     const std::uint32_t scaleBit = (maxR > 31.0f) ? 1u : 0u;
     const float invStep = (scaleBit != 0u) ? 0.5f : 1.0f;
-    const auto qTL = static_cast<std::uint32_t>(std::clamp(cr.topLeft * invStep + 0.5f, 0.0f, 31.0f)) & 0x1Fu;
-    const auto qTR = static_cast<std::uint32_t>(std::clamp(cr.topRight * invStep + 0.5f, 0.0f, 31.0f)) & 0x1Fu;
-    const auto qBR = static_cast<std::uint32_t>(std::clamp(cr.bottomRight * invStep + 0.5f, 0.0f, 31.0f)) & 0x1Fu;
-    const auto qBL = static_cast<std::uint32_t>(std::clamp(cr.bottomLeft * invStep + 0.5f, 0.0f, 31.0f)) & 0x1Fu;
-    const float avgBt = 0.25f * (bt.left + bt.top + bt.right + bt.bottom);
-    const auto qBt = static_cast<std::uint32_t>(std::clamp(avgBt * 2.0f + 0.5f, 0.0f, 63.0f)) & 0x3Fu;
-    const std::uint32_t payload27 =
-        qTL | (qTR << 5u) | (qBR << 10u) | (qBL << 15u) | (qBt << 20u) | (scaleBit << 26u);
-    writeModePayload(AeroSdfPrimMode_AsymmetricHollowBorder, payload27);
+    if (IsUniformThickness(bt)) {
+        const auto qTL = static_cast<std::uint32_t>(std::clamp(cr.topLeft * invStep + 0.5f, 0.0f, 31.0f)) & 0x1Fu;
+        const auto qTR = static_cast<std::uint32_t>(std::clamp(cr.topRight * invStep + 0.5f, 0.0f, 31.0f)) & 0x1Fu;
+        const auto qBR = static_cast<std::uint32_t>(std::clamp(cr.bottomRight * invStep + 0.5f, 0.0f, 31.0f)) & 0x1Fu;
+        const auto qBL = static_cast<std::uint32_t>(std::clamp(cr.bottomLeft * invStep + 0.5f, 0.0f, 31.0f)) & 0x1Fu;
+        auto qBt = static_cast<std::uint32_t>(std::clamp(bt.left * 2.0f + 0.5f, 0.0f, 31.0f)) & 0x1Fu;
+        if (bt.left > 0.001f && qBt == 0u) {
+            qBt = 1u;
+        }
+        const std::uint32_t payload27 =
+            qTL | (qTR << 5u) | (qBR << 10u) | (qBL << 15u) | (qBt << 20u) | (scaleBit << 25u);
+        writeModePayload(AeroSdfPrimMode_AsymmetricHollowBorder, payload27);
+    } else {
+        std::uint32_t rScaleSel = 0u;
+        float rInvStep = 4.0f;
+        if (maxR > 7.0f) {
+            rScaleSel = 3u;
+            rInvStep = 0.25f;
+        } else if (maxR > 3.5f) {
+            rScaleSel = 2u;
+            rInvStep = 1.0f;
+        } else if (maxR > 1.75f) {
+            rScaleSel = 1u;
+            rInvStep = 2.0f;
+        }
+        auto quantCorner3 = [&](float r) noexcept -> std::uint32_t {
+            return static_cast<std::uint32_t>(std::clamp(r * rInvStep + 0.5f, 0.0f, 7.0f)) & 0x7u;
+        };
+        auto quantSide3 = [](float v) noexcept -> std::uint32_t {
+            auto q = static_cast<std::uint32_t>(std::clamp(v + 0.5f, 0.0f, 7.0f)) & 0x7u;
+            if (v > 0.001f && q == 0u) q = 1u;
+            return q;
+        };
+        const auto qTL = quantCorner3(cr.topLeft);
+        const auto qTR = quantCorner3(cr.topRight);
+        const auto qBR = quantCorner3(cr.bottomRight);
+        const auto qBL = quantCorner3(cr.bottomLeft);
+        const auto qL = quantSide3(bt.left);
+        const auto qT = quantSide3(bt.top);
+        const auto qRi = quantSide3(bt.right);
+        const auto qB = quantSide3(bt.bottom);
+        const std::uint32_t payload27 =
+            qTL | (qTR << 3u) | (qBR << 6u) | (qBL << 9u) |
+            (qL << 12u) | (qT << 15u) | (qRi << 18u) | (qB << 21u) |
+            (rScaleSel << 24u) | (1u << 26u);
+        writeModePayload(AeroSdfPrimMode_AsymmetricHollowBorder, payload27);
+    }
 }
 
 void UnpackSdfRoundedRectVertexParams(
@@ -567,7 +605,7 @@ void UnpackSdfRoundedRectVertexParams(
             float r = 0.0f;
             float b = 0.0f;
             UnpackSdfRoundedRectParams(static_cast<std::uint16_t>(payload27 & 0xFFFFu), r, b);
-            const std::uint32_t subBt16 = (payload27 >> 16u) & 0x3FFu;
+            const std::uint32_t subBt16 = (payload27 >> 16u) & 0x1FFu;
             if (subBt16 > 0u) {
                 b = static_cast<float>(subBt16) * (1.0f / 16.0f);
             }
@@ -599,14 +637,30 @@ void UnpackSdfRoundedRectVertexParams(
     }
 
     outHollowBorder = true;
-    const float rStep = (((payload27 >> 26u) & 1u) != 0u) ? 2.0f : 1.0f;
-    outCornerRadii = CornerRadius{
-        static_cast<float>((payload27 >> 0u) & 0x1Fu) * rStep,
-        static_cast<float>((payload27 >> 5u) & 0x1Fu) * rStep,
-        static_cast<float>((payload27 >> 10u) & 0x1Fu) * rStep,
-        static_cast<float>((payload27 >> 15u) & 0x1Fu) * rStep};
-    const float bt = static_cast<float>((payload27 >> 20u) & 0x3Fu) * 0.5f;
-    outBorderThickness = Thickness{bt};
+    const bool asymBt = ((payload27 >> 26u) & 1u) != 0u;
+    if (!asymBt) {
+        const float rStep = (((payload27 >> 25u) & 1u) != 0u) ? 2.0f : 1.0f;
+        outCornerRadii = CornerRadius{
+            static_cast<float>((payload27 >> 0u) & 0x1Fu) * rStep,
+            static_cast<float>((payload27 >> 5u) & 0x1Fu) * rStep,
+            static_cast<float>((payload27 >> 10u) & 0x1Fu) * rStep,
+            static_cast<float>((payload27 >> 15u) & 0x1Fu) * rStep};
+        const float bt = static_cast<float>((payload27 >> 20u) & 0x1Fu) * 0.5f;
+        outBorderThickness = Thickness{bt};
+    } else {
+        const std::uint32_t rSel = (payload27 >> 24u) & 0x3u;
+        const float rStep = (rSel == 0u) ? 0.25f : ((rSel == 1u) ? 0.5f : ((rSel == 2u) ? 1.0f : 4.0f));
+        outCornerRadii = CornerRadius{
+            static_cast<float>((payload27 >> 0u) & 0x7u) * rStep,
+            static_cast<float>((payload27 >> 3u) & 0x7u) * rStep,
+            static_cast<float>((payload27 >> 6u) & 0x7u) * rStep,
+            static_cast<float>((payload27 >> 9u) & 0x7u) * rStep};
+        outBorderThickness = Thickness{
+            static_cast<float>((payload27 >> 12u) & 0x7u),
+            static_cast<float>((payload27 >> 15u) & 0x7u),
+            static_cast<float>((payload27 >> 18u) & 0x7u),
+            static_cast<float>((payload27 >> 21u) & 0x7u)};
+    }
 }
 
 float EvaluateSdfRoundedRectCoverage(
@@ -874,8 +928,8 @@ float EvaluateSdfRadialArcCoverage(
 }
 
 std::uint16_t PackSdfEllipseParams(float strokeThickness, bool hollowStroke) noexcept {
-    const float clamped = std::clamp(strokeThickness, 0.0f, 16383.5f);
-    const auto qStroke = static_cast<std::uint16_t>(clamped * 2.0f + 0.5f) & 0x7FFFu;
+    const float clamped = std::clamp(strokeThickness, 0.0f, 8191.5f);
+    const auto qStroke = static_cast<std::uint16_t>(clamped * 2.0f + 0.5f) & 0x3FFFu;
     return static_cast<std::uint16_t>(qStroke | (hollowStroke ? 0x8000u : 0x0000u));
 }
 
@@ -883,7 +937,7 @@ void UnpackSdfEllipseParams(
     std::uint16_t packedFlags,
     float& outStrokeThickness,
     bool& outHollowStroke) noexcept {
-    outStrokeThickness = static_cast<float>(packedFlags & 0x7FFFu) * 0.5f;
+    outStrokeThickness = static_cast<float>(packedFlags & 0x3FFFu) * 0.5f;
     outHollowStroke = (packedFlags & 0x8000u) != 0u;
 }
 
@@ -946,8 +1000,8 @@ void PackGradientRoundedRectVertexParams(
     const auto clampedId = static_cast<std::uint16_t>(
         std::clamp<std::uint32_t>(gradientBrushId, 1u, GradientBrushRegistry::kMaxBrushId));
     outPrimExtra = static_cast<std::uint16_t>((clampedId & 0x0FFFu) << 4u);
-    const float clampedR = std::clamp(cornerRadius, 0.0f, 16383.5f);
-    const auto qRad = static_cast<std::uint16_t>(clampedR * 2.0f + 0.5f) & 0x7FFFu;
+    const float clampedR = std::clamp(cornerRadius, 0.0f, 8191.5f);
+    const auto qRad = static_cast<std::uint16_t>(clampedR * 2.0f + 0.5f) & 0x3FFFu;
     outFlags = static_cast<std::uint16_t>(qRad | (isEllipseShape ? 0x8000u : 0x0000u));
 }
 
@@ -958,7 +1012,7 @@ void UnpackGradientRoundedRectVertexParams(
     float& outCornerRadius,
     bool& outIsEllipseShape) noexcept {
     outGradientBrushId = static_cast<std::uint32_t>((vertexPrimWord >> 4u) & 0x0FFFu);
-    outCornerRadius = static_cast<float>(vertexFlags & 0x7FFFu) * 0.5f;
+    outCornerRadius = static_cast<float>(vertexFlags & 0x3FFFu) * 0.5f;
     outIsEllipseShape = (vertexFlags & 0x8000u) != 0u;
 }
 
@@ -1199,6 +1253,9 @@ void PagedRenderTree::Clear() noexcept {
     syncedDrawBufferVersion_ = 0u;
     activeClipRect_ = Rect{0.0f, 0.0f, 16384.0f, 16384.0f};
     activeClipEnabled_ = false;
+    activeLocal3DClipEnabled_ = false;
+    activeLocal3DClipRect_ = Rect{};
+    activeLocal3DClipRefWorld2D_ = Matrix2D::Identity();
     activeBlendMode_ = BlendingMode::Normal;
     pages_.clear();
     pageScreenBounds_.clear();
@@ -1215,6 +1272,7 @@ void PagedRenderTree::Clear() noexcept {
     pageDirtyFlags_.clear();
     dirtyPageList_.clear();
     blurLayerSpans_.clear();
+    customBrushStates_.clear();
     standaloneTextRuns_.clear();
     treeId_ = gNextRenderTreeId.fetch_add(1u, std::memory_order_relaxed);
 }
@@ -1284,7 +1342,8 @@ std::uint32_t PagedRenderTree::EnsurePageForAllocation(
     std::uint32_t neededVertices,
     const Rect& clipRect,
     bool clipActive,
-    std::uint32_t textureId) {
+    std::uint32_t textureId,
+    std::uint32_t customBrushId) {
     bool effectiveClipActive = clipActive;
     if (effectiveClipActive &&
         hasHintNextBounds_ &&
@@ -1302,10 +1361,11 @@ std::uint32_t PagedRenderTree::EnsurePageForAllocation(
         return (pg.header.vertexCount + neededVertices <= kVerticesPerCommandPage) &&
                SameClipRect(pg.header, clipRect, effectiveClipActive) &&
                (pg.header.textureId == textureId) &&
-               (pg.header.blendMode == desiredBlend);
+               (pg.header.blendMode == desiredBlend) &&
+               (pg.header.customBrushId == customBrushId);
     };
 
-    if (!pages_.empty() && pageMatchesState(pages_.back())) {
+    if (!pages_.empty() && pages_.size() > coalesceBarrierPage_ && pageMatchesState(pages_.back())) {
         return static_cast<std::uint32_t>(pages_.size() - 1u);
     }
 
@@ -1353,6 +1413,10 @@ std::uint32_t PagedRenderTree::EnsurePageForAllocation(
     newPage.header.firstNodeId = static_cast<std::uint32_t>(nodes_.size());
     newPage.header.textureId = textureId;
     newPage.header.blendMode = desiredBlend;
+    newPage.header.customBrushId = customBrushId;
+    if (customBrushId > 0u) {
+        newPage.header.flags |= CommandPageFlag_CustomShader;
+    }
     if (effectiveClipActive) {
         newPage.header.clipX = clipRect.x;
         newPage.header.clipY = clipRect.y;
@@ -2055,6 +2119,92 @@ std::uint32_t PagedRenderTree::AllocateTexturedNode(
     return nodeId;
 }
 
+std::uint32_t PagedRenderTree::AllocateCustomBrushNode(
+    float x,
+    float y,
+    float width,
+    float height,
+    float u0,
+    float v0,
+    float u1,
+    float v1,
+    const Color& tintColor,
+    float opacity,
+    const void* owner,
+    std::uint64_t shaderKey,
+    const void* userParamsData,
+    std::uint8_t userParamBytes,
+    std::uint32_t textureId0,
+    std::uint32_t textureId1,
+    CustomShaderHandle externalShader) {
+    const std::uint8_t clampedParamBytes = static_cast<std::uint8_t>(
+        std::min<std::uint32_t>(userParamBytes, 128u));
+    CustomBrushBatchState state{};
+    state.shaderKey = shaderKey;
+    state.externalShader = externalShader;
+    state.textureId0 = textureId0;
+    state.textureId1 = textureId1;
+    state.userParamBytes = clampedParamBytes;
+    if (userParamsData != nullptr && clampedParamBytes > 0u) {
+        std::memcpy(state.userParams.data(), userParamsData, clampedParamBytes);
+    }
+
+    std::uint32_t brushId = 0u;
+    if (!customBrushStates_.empty()) {
+        const CustomBrushBatchState& prev = customBrushStates_.back();
+        if (prev.shaderKey == state.shaderKey &&
+            prev.externalShader == state.externalShader &&
+            prev.textureId0 == state.textureId0 &&
+            prev.textureId1 == state.textureId1 &&
+            prev.userParamBytes == state.userParamBytes &&
+            std::memcmp(prev.userParams.data(), state.userParams.data(), state.userParamBytes) == 0) {
+            brushId = static_cast<std::uint32_t>(customBrushStates_.size());
+        }
+    }
+    if (brushId == 0u) {
+        customBrushStates_.push_back(state);
+        brushId = static_cast<std::uint32_t>(customBrushStates_.size());
+    }
+
+    const std::uint32_t pageIdx = EnsurePageForAllocation(
+        4u,
+        activeClipRect_,
+        activeClipEnabled_,
+        textureId0,
+        brushId);
+    CommandPage& page = pages_[pageIdx];
+    const auto vOffset = static_cast<std::uint16_t>(page.header.vertexCount);
+    page.header.vertexCount += 4u;
+    page.header.nodeCount += 1u;
+
+    const auto nodeId = static_cast<std::uint32_t>(nodes_.size());
+    RenderNodeDescriptor desc{};
+    desc.nodeId = nodeId;
+    desc.pageIndex = pageIdx;
+    desc.vertexOffsetInPage = vOffset;
+    desc.vertexCount = 4u;
+    desc.primType = AeroPrimType::TexturedQuad;
+    desc.encodedSdfParams = AeroVertexFlag_None;
+    desc.x = x;
+    desc.y = y;
+    desc.width = width;
+    desc.height = height;
+    desc.opacity = opacity;
+    desc.uv0X = u0;
+    desc.uv0Y = v0;
+    desc.uv1X = u1;
+    desc.uv1Y = v1;
+    desc.baseRgba = PackColorRgba8(tintColor, 1.0f);
+    desc.blendMode = activeBlendMode_;
+    desc.textureId = textureId0;
+    desc.customBrushId = brushId;
+    desc.sourceElement = owner;
+
+    nodes_.push_back(desc);
+    WriteQuadVertices(nodes_.back());
+    MarkPageDirty(pageIdx, vOffset);
+    return nodeId;
+}
 
 std::uint32_t PagedRenderTree::AllocateRadialArcNode(
     float x,

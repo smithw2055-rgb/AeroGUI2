@@ -191,6 +191,18 @@ public:
         const realscript::runtime::Value& value,
         realscript::runtime::RuntimeError* error);
 
+    using SimCommandForwarderFn = std::function<bool(const SimCommandEnvelope&)>;
+
+    bool RebindSimHeap(
+        std::shared_ptr<realscript::runtime::ManagedHeap> simHeap,
+        std::shared_ptr<realscript::runtime::NativeHandleRegistry> nativeHandles = nullptr);
+
+    void SetSimCommandForwarder(SimCommandForwarderFn forwarder);
+    void ClearSimCommandForwarder() noexcept;
+    [[nodiscard]] bool HasSimCommandForwarder() const noexcept;
+    std::size_t flushSimCommandsToForwarder();
+    [[nodiscard]] std::weak_ptr<const bool> LifetimeToken() const noexcept { return lifetimeToken_; }
+
     void enqueueSimCommand(SimCommandEnvelope command);
     [[nodiscard]] std::vector<SimCommandEnvelope> consumeSimCommands();
     [[nodiscard]] std::size_t pendingSimCommandCount() const noexcept {
@@ -426,6 +438,7 @@ private:
     std::uint64_t simHeapId_ = 0;
     std::uint64_t uiHeapId_ = 0;
     std::shared_ptr<realscript::runtime::NativeHandleRegistry> nativeHandles_;
+    std::shared_ptr<realscript::runtime::NativeHandleRegistry> simNativeHandles_;
     DomainKind activeDomain_ = DomainKind::UiPresentation;
 
     mutable DomainPolicy simPolicy_;
@@ -451,6 +464,7 @@ private:
         std::optional<PropertySlotHandle> handle;
     };
 
+    std::shared_ptr<const bool> lifetimeToken_{std::make_shared<bool>(true)};
     mutable std::mutex mutex_;
     mutable std::unordered_map<realscript::semantic::SymbolId, TypeObservableMeta> typeMeta_;
     mutable std::unordered_map<realscript::semantic::SymbolId, bool> simCommandFunctions_;
@@ -474,6 +488,8 @@ private:
     std::atomic<bool> hasWrapperOwners_{false};
 
     std::vector<SimCommandEnvelope> pendingSimCommands_;
+    SimCommandForwarderFn simCommandForwarder_{};
+    std::atomic<bool> hasSimCommandForwarder_{false};
     UiTaskId nextUiTaskId_ = 1;
     std::vector<std::unique_ptr<UiAsyncTaskFrame>> uiTasks_;
     std::unordered_set<std::uint64_t> cancelledControlKeys_;

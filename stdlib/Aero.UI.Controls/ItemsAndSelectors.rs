@@ -2712,13 +2712,13 @@ public class TabItem : HeaderedContentControl {
     private bool _isSelected = false;
     private int _tabSlotIndex = -1;
     private TabControl _ownerTabControl;
-    private Border _accentUnderline;
+    private Border _tabBorder;
 
     public event RoutedEventHandler Selected;
     public event RoutedEventHandler Unselected;
 
     public TabItem() : base() {
-        SetPadding4(12.0f, 5.0f, 12.0f, 5.0f);
+        SetPadding4(12.0f, 7.5f, 12.0f, 7.5f);
         Focusable = true;
     }
     public TabItem(string headerText, UIElement content = null) : this() {
@@ -2731,7 +2731,7 @@ public class TabItem : HeaderedContentControl {
     protected override void CollectExtraDisposeTargets(UIElement[] q) {
         base.CollectExtraDisposeTargets(q);
         _ownerTabControl = null;
-        _accentUnderline = null;
+        _tabBorder = null;
     }
 
     public int TabSlotIndex { get { return _tabSlotIndex; } set { _tabSlotIndex = value; } }
@@ -2778,28 +2778,76 @@ public class TabItem : HeaderedContentControl {
         UpdateTabVisual();
     }
 
+    protected override bool IsSelfHitTestSolid() {
+        if (Template != null || _tabBorder != null) { return false; }
+        return base.IsSelfHitTestSolid();
+    }
+
+    protected override void SyncBoxStyleToNative() {
+        if (!ParseUtil.IsValidHandle(__nativeHandle)) { return; }
+        if (Template == null && _tabBorder != null) {
+            Visual_SetNodeVisualFlags(__nativeHandle, true, true, false);
+            UpdateTabVisual();
+            return;
+        }
+        base.SyncBoxStyleToNative();
+    }
+
     protected override void SyncPadding() {
-        if (Template == null && _headerPresenter != null) {
+        if (Template == null && _tabBorder != null) {
             if (ParseUtil.IsValidHandle(__nativeHandle)) {
                 float pl = Visual_GetNodeFloat(__nativeHandle, 4);
                 float pt = Visual_GetNodeFloat(__nativeHandle, 5);
                 float pr = Visual_GetNodeFloat(__nativeHandle, 6);
                 float pb = Visual_GetNodeFloat(__nativeHandle, 7);
-                _headerPresenter.SetMargin4(pl, pt, pr, pb);
-                Visual_SetNodeVisualFlags(__nativeHandle, true, false, false);
+                _tabBorder.SetPadding4(pl, pt, pr, pb);
+                Visual_SetNodeVisualFlags(__nativeHandle, true, true, false);
             }
             return;
         }
         base.SyncPadding();
     }
 
-    private void UpdateTabVisual() {
-        if (Style == null && _appliedStyle == null && Template == null) {
-            Background = new SolidColorBrush(_isSelected ? "#FF282D32" : (IsMouseOver ? "#FF23272B" : "#00000000"));
-            Foreground = new SolidColorBrush(_isSelected ? "#FFF1F5F9" : "#FFD0D6DC");
+    internal void UpdateTabVisual() {
+        if (Style != null || _appliedStyle != null || Template != null || _tabBorder == null) {
+            return;
         }
-        if (_accentUnderline != null) {
-            _accentUnderline.Visibility = _isSelected ? Visibility.Visible : Visibility.Collapsed;
+        TabStripPlacement placement = _ownerTabControl != null ? _ownerTabControl.TabStripPlacement : TabStripPlacement.Top;
+        if (placement == TabStripPlacement.Bottom) {
+            _tabBorder.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 2.0f);
+            _tabBorder.CornerRadius = new CornerRadius(0.0f, 0.0f, 0.75f, 0.75f);
+            if (_headerPresenter != null) { _headerPresenter.SetMargin4(0.0f, 0.0f, 0.0f, -2.0f); }
+        } else if (placement == TabStripPlacement.Left) {
+            _tabBorder.BorderThickness = new Thickness(2.0f, 0.0f, 0.0f, 0.0f);
+            _tabBorder.CornerRadius = new CornerRadius(0.75f, 0.0f, 0.0f, 0.75f);
+            if (_headerPresenter != null) { _headerPresenter.SetMargin4(-2.0f, 0.0f, 0.0f, 0.0f); }
+        } else if (placement == TabStripPlacement.Right) {
+            _tabBorder.BorderThickness = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
+            _tabBorder.CornerRadius = new CornerRadius(0.0f, 0.75f, 0.75f, 0.0f);
+            if (_headerPresenter != null) { _headerPresenter.SetMargin4(0.0f, 0.0f, -2.0f, 0.0f); }
+        } else {
+            _tabBorder.BorderThickness = new Thickness(0.0f, 2.0f, 0.0f, 0.0f);
+            _tabBorder.CornerRadius = new CornerRadius(0.75f, 0.75f, 0.0f, 0.0f);
+            if (_headerPresenter != null) { _headerPresenter.SetMargin4(0.0f, -2.0f, 0.0f, 0.0f); }
+        }
+
+        if (_isSelected) {
+            Brush selBg = (HasLocalProperty("Background") && Background != null)
+                ? Background
+                : ((_ownerTabControl != null && _ownerTabControl.DefaultContentBackground() != null)
+                    ? _ownerTabControl.DefaultContentBackground()
+                    : new SolidColorBrush("#FF2C343A"));
+            _tabBorder.Background = selBg;
+            _tabBorder.BorderBrush = new SolidColorBrush("#FF0B80C1");
+            SetInheritedDefaultForeground(new SolidColorBrush(IsEnabled ? "#FFE4E6E8" : "#FF6D7378"));
+        } else if (IsMouseOver && IsEnabled) {
+            _tabBorder.Background = new SolidColorBrush("#FF262E35");
+            _tabBorder.BorderBrush = new SolidColorBrush("#FF262E35");
+            SetInheritedDefaultForeground(new SolidColorBrush("#FFE4E6E8"));
+        } else {
+            _tabBorder.Background = Brushes.Transparent();
+            _tabBorder.BorderBrush = Brushes.Transparent();
+            SetInheritedDefaultForeground(new SolidColorBrush(IsEnabled ? "#FFBDC0C4" : "#FF6D7378"));
         }
     }
 
@@ -2814,6 +2862,7 @@ public class TabItem : HeaderedContentControl {
 
     public override void OnApplyTemplate() {
         if (Template == null) { return; }
+        _tabBorder = null;
         _presenter = null;
         _headerPresenter = null;
         UIElement hFound = GetTemplateChild("PART_HeaderPresenter");
@@ -2837,33 +2886,21 @@ public class TabItem : HeaderedContentControl {
     }
 
     protected override UIElement CreateDefaultTemplate() {
-        var box = new StackPanel(Orientation.Vertical, 0.0f);
-
-        _accentUnderline = new Border();
-        _accentUnderline.Height = 2.0f;
-        _accentUnderline.Background = new SolidColorBrush("#FF2D7EC4");
-        _accentUnderline.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _tabBorder = new Border();
+        _tabBorder.Name = "Bd";
 
         _headerPresenter = new ContentPresenter();
         _headerPresenter.Name = "PART_HeaderPresenter";
         _headerPresenter.ContentSource = "Header";
         _headerPresenter.HorizontalAlignment = HorizontalAlignment.Center;
         _headerPresenter.VerticalAlignment = VerticalAlignment.Center;
-        if (ParseUtil.IsValidHandle(__nativeHandle)) {
-            _headerPresenter.SetMargin4(
-                Visual_GetNodeFloat(__nativeHandle, 4),
-                Visual_GetNodeFloat(__nativeHandle, 5),
-                Visual_GetNodeFloat(__nativeHandle, 6),
-                Visual_GetNodeFloat(__nativeHandle, 7));
-        }
         _headerPresenter.ContentTemplate = HeaderTemplate;
         _headerPresenter.SetContentBox(HeaderBox);
 
-        box.AddChild(_accentUnderline);
-        box.AddChild(_headerPresenter);
+        _tabBorder.Child = _headerPresenter;
         SyncPadding();
         UpdateTabVisual();
-        return box;
+        return _tabBorder;
     }
 }
 
@@ -2890,6 +2927,10 @@ public class TabControl : Selector {
         }
     }
 
+    internal Brush DefaultContentBackground() {
+        return _contentFrame != null ? _contentFrame.Background : null;
+    }
+
     private void SyncTabStripOrientation() {
         if (_tabStrip is StackPanel) {
             (_tabStrip as StackPanel).Orientation =
@@ -2901,6 +2942,9 @@ public class TabControl : Selector {
             for (int i = 0; i < _activeContainers.Length; i += 1) {
                 if (_activeContainers[i] != null) {
                     _activeContainers[i].RefreshTriggersAndStates();
+                    if (_activeContainers[i] is TabItem) {
+                        (_activeContainers[i] as TabItem).UpdateTabVisual();
+                    }
                 }
             }
         }
@@ -2924,6 +2968,23 @@ public class TabControl : Selector {
         get { return _selectedContentHost != null ? DependencyObject.Unbox(_selectedContentHost.ContentBox) : null; }
     }
 
+    protected override bool IsSelfHitTestSolid() {
+        if (Template != null || _contentFrame != null) { return false; }
+        return base.IsSelfHitTestSolid();
+    }
+
+    protected override void SyncBoxStyleToNative() {
+        if (!ParseUtil.IsValidHandle(__nativeHandle)) { return; }
+        if (Template == null && _contentFrame != null) {
+            _contentFrame.Background = (HasLocalProperty("Background") && Background != null)
+                ? Background
+                : new SolidColorBrush("#FF2C343A");
+            Visual_SetNodeVisualFlags(__nativeHandle, true, true, false);
+            return;
+        }
+        base.SyncBoxStyleToNative();
+    }
+
     protected override void SyncPadding() {
         if (_contentFrame != null && ParseUtil.IsValidHandle(__nativeHandle)) {
             _contentFrame.SetPadding4(
@@ -2933,7 +2994,7 @@ public class TabControl : Selector {
                 Visual_GetNodeFloat(__nativeHandle, 7));
         }
         if (ParseUtil.IsValidHandle(__nativeHandle)) {
-            Visual_SetNodeVisualFlags(__nativeHandle, true, Template != null, false);
+            Visual_SetNodeVisualFlags(__nativeHandle, true, Template != null || _contentFrame != null, false);
         }
     }
 
@@ -3091,7 +3152,18 @@ public class TabControl : Selector {
         UIElement.SetDock(_tabStrip, stripDock);
 
         _contentFrame = new Border();
-        _contentFrame.Background = new SolidColorBrush("#FF272C31");
+        _contentFrame.Background = (HasLocalProperty("Background") && Background != null)
+            ? Background
+            : new SolidColorBrush("#FF2C343A");
+        if (_tabStripPlacement == TabStripPlacement.Bottom) {
+            _contentFrame.CornerRadius = new CornerRadius(1.75f, 1.75f, 0.0f, 0.0f);
+        } else if (_tabStripPlacement == TabStripPlacement.Left) {
+            _contentFrame.CornerRadius = new CornerRadius(0.0f, 1.75f, 1.75f, 0.0f);
+        } else if (_tabStripPlacement == TabStripPlacement.Right) {
+            _contentFrame.CornerRadius = new CornerRadius(1.75f, 0.0f, 0.0f, 1.75f);
+        } else {
+            _contentFrame.CornerRadius = new CornerRadius(0.0f, 0.0f, 1.75f, 1.75f);
+        }
         _contentFrame.Padding = Padding;
         _selectedContentHost = new ContentPresenter();
         _selectedContentHost.Name = "PART_SelectedContentHost";

@@ -220,6 +220,7 @@ public class TimelineAnimation : DependencyObject {
         if (builtinPropId == 16) { dest.Background = new SolidColorBrush(rgba); return; }
         if (builtinPropId == 17) {
             if (dest is Control) { (dest as Control).Foreground = new SolidColorBrush(rgba); return; }
+            if (dest is TextBlock) { (dest as TextBlock).Foreground = new SolidColorBrush(rgba); return; }
         }
         if (builtinPropId == 18) { dest.BorderBrush = new SolidColorBrush(rgba); return; }
         dest.SetPropertyValue(propName, DependencyObject.BoxColor(rgba));
@@ -267,6 +268,21 @@ public class TimelineAnimation : DependencyObject {
         mb.TargetProp = TargetProperty;
         mb.SyncOnFinishOnly = true;
         mb.NativePropId = propId;
+        mb.SnapEndOnFinish = false;
+        _lastManagedBindings.Push(mb);
+    }
+
+    private void PushFinishOnlyColorSync(UIElement dest, int tid, int propId, uint endColor) {
+        if (tid <= 0 || dest == null) { return; }
+        if (_lastManagedBindings == null) { _lastManagedBindings = new ManagedAnimBinding[0]; }
+        var mb = new ManagedAnimBinding();
+        mb.TrackId = tid;
+        mb.Dest = dest;
+        mb.TargetProp = TargetProperty;
+        mb.SyncOnFinishOnly = true;
+        mb.IsColor = true;
+        mb.NativePropId = propId;
+        mb.EndColor = endColor;
         mb.SnapEndOnFinish = false;
         _lastManagedBindings.Push(mb);
     }
@@ -352,10 +368,24 @@ public class TimelineAnimation : DependencyObject {
                 }
                 return RecordStartedForScope(rootScope, dest, propId, started);
             }
-            int tidCol = (HasColorUint || HasFrom || FromColor.Length > 0)
-                ? Anim_StartColorEx(dest.__nativeHandle, propId,
-                    HasColorUint ? FromRgba : ParseUtil.ParseColor(FromColor), toCol, effDur, ek, em, effDelay, AutoReverse, effRepeat)
+            bool hasExpFrom = HasColorUint || HasFrom || FromColor.Length > 0;
+            uint fromCol = hasExpFrom ? (HasColorUint ? FromRgba : ParseUtil.ParseColor(FromColor)) : 0u;
+            int tidCol = hasExpFrom
+                ? Anim_StartColorEx(dest.__nativeHandle, propId, fromCol, toCol, effDur, ek, em, effDelay, AutoReverse, effRepeat)
                 : Anim_StartColorToEx(dest.__nativeHandle, propId, toCol, effDur, ek, em, effDelay, AutoReverse, effRepeat);
+            if (propId == 17 && dest is TextBlock) {
+                TextBlock tb = dest as TextBlock;
+                if (effDelay <= 0.0005f) {
+                    uint initCol = (effDur <= 0.0005f)
+                        ? (AutoReverse ? fromCol : toCol)
+                        : (hasExpFrom ? fromCol : Anim_ReadCurrentColor(dest.__nativeHandle, 17));
+                    tb.SetAnimatedForegroundRgbaSilent(initCol);
+                    Anim_ApplyColor(dest.__nativeHandle, 17, initCol);
+                }
+                if (tidCol > 0 && effRepeat > 0) {
+                    PushFinishOnlyColorSync(dest, tidCol, propId, AutoReverse ? fromCol : toCol);
+                }
+            }
             if (tidCol > 0) { started.Push(tidCol); }
             return RecordStartedForScope(rootScope, dest, propId, started);
         }
@@ -869,7 +899,11 @@ public class Storyboard : DependencyObject {
             if (Anim_IsTrackActive(mb.TrackId)) {
                 return true;
             }
-            if (ParseUtil.IsNativeReady() && ParseUtil.IsValidHandle(mb.Dest.__nativeHandle)) {
+            if (mb.IsColor) {
+                if (mb.NativePropId == 17 && mb.Dest is TextBlock) {
+                    (mb.Dest as TextBlock).SetAnimatedForegroundRgbaSilent(mb.EndColor);
+                }
+            } else if (ParseUtil.IsNativeReady() && ParseUtil.IsValidHandle(mb.Dest.__nativeHandle)) {
                 float curVal = Anim_ReadCurrentFloat(mb.Dest.__nativeHandle, mb.NativePropId);
                 mb.Dest.UpdateManagedTransformScalarOnly(mb.NativePropId, curVal);
             }

@@ -21,6 +21,7 @@
 
 #include "aero/asset/GradientBrush.hpp"
 #include "aero/asset/MtsdfPathBaker.hpp"
+#include "aero/render/BakedShaders.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/FontAtlas.hpp"
 #include "aero/render/ImageAtlas.hpp"
@@ -38,6 +39,124 @@ using aero::render::detail::ComputeSpanPaddingPx;
 using aero::render::detail::SafeCeilToInt;
 using aero::render::detail::SafeFloorToInt;
 using aero::render::detail::SpanNeedsEffectPass;
+
+[[nodiscard]] std::uint32_t SwPlasmaHashLattice3D(int ix, int iy, int iz, std::uint32_t seed) noexcept {
+    std::uint32_t h = static_cast<std::uint32_t>(ix) * 374761393u +
+                      static_cast<std::uint32_t>(iy) * 668265263u +
+                      static_cast<std::uint32_t>(iz) * 2147483647u +
+                      seed * 1442695041u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return h ^ (h >> 16u);
+}
+
+[[nodiscard]] float SwPlasmaGrad3D(std::uint32_t h, float x, float y, float z) noexcept {
+    switch (h & 15u) {
+        case 0u:  return  x + y;
+        case 1u:  return -x + y;
+        case 2u:  return  x - y;
+        case 3u:  return -x - y;
+        case 4u:  return  x + z;
+        case 5u:  return -x + z;
+        case 6u:  return  x - z;
+        case 7u:  return -x - z;
+        case 8u:  return  y + z;
+        case 9u:  return -y + z;
+        case 10u: return  y - z;
+        case 11u: return -y - z;
+        case 12u: return  y + x;
+        case 13u: return -y + z;
+        case 14u: return  y - x;
+        default:  return -y - z;
+    }
+}
+
+[[nodiscard]] float SwPlasmaPerlin3D(float x, float y, float z, std::uint32_t seed) noexcept {
+    const float flX = std::floor(x);
+    const float flY = std::floor(y);
+    const float flZ = std::floor(z);
+    const int x0 = static_cast<int>(flX);
+    const int y0 = static_cast<int>(flY);
+    const int z0 = static_cast<int>(flZ);
+    const float fx = x - flX;
+    const float fy = y - flY;
+    const float fz = z - flZ;
+    const float ux = fx * fx * fx * (fx * (fx * 6.0f - 15.0f) + 10.0f);
+    const float uy = fy * fy * fy * (fy * (fy * 6.0f - 15.0f) + 10.0f);
+    const float uz = fz * fz * fz * (fz * (fz * 6.0f - 15.0f) + 10.0f);
+    auto lrp = [](float a, float b, float t) noexcept -> float { return a + (b - a) * t; };
+    const float n000 = SwPlasmaGrad3D(SwPlasmaHashLattice3D(x0,     y0,     z0,     seed), fx,        fy,        fz);
+    const float n100 = SwPlasmaGrad3D(SwPlasmaHashLattice3D(x0 + 1, y0,     z0,     seed), fx - 1.0f, fy,        fz);
+    const float n010 = SwPlasmaGrad3D(SwPlasmaHashLattice3D(x0,     y0 + 1, z0,     seed), fx,        fy - 1.0f, fz);
+    const float n110 = SwPlasmaGrad3D(SwPlasmaHashLattice3D(x0 + 1, y0 + 1, z0,     seed), fx - 1.0f, fy - 1.0f, fz);
+    const float n001 = SwPlasmaGrad3D(SwPlasmaHashLattice3D(x0,     y0,     z0 + 1, seed), fx,        fy,        fz - 1.0f);
+    const float n101 = SwPlasmaGrad3D(SwPlasmaHashLattice3D(x0 + 1, y0,     z0 + 1, seed), fx - 1.0f, fy,        fz - 1.0f);
+    const float n011 = SwPlasmaGrad3D(SwPlasmaHashLattice3D(x0,     y0 + 1, z0 + 1, seed), fx,        fy - 1.0f, fz - 1.0f);
+    const float n111 = SwPlasmaGrad3D(SwPlasmaHashLattice3D(x0 + 1, y0 + 1, z0 + 1, seed), fx - 1.0f, fy - 1.0f, fz - 1.0f);
+    const float nx00 = lrp(n000, n100, ux);
+    const float nx10 = lrp(n010, n110, ux);
+    const float nx01 = lrp(n001, n101, ux);
+    const float nx11 = lrp(n011, n111, ux);
+    return lrp(lrp(nx00, nx10, uy), lrp(nx01, nx11, uy), uz);
+}
+
+[[nodiscard]] Color SwEvaluatePlasmaBrushPixel(
+    const float* cb16,
+    float su,
+    float sv,
+    float maskAlpha) noexcept {
+    if (maskAlpha <= 0.0005f) {
+        return Color{0.0f, 0.0f, 0.0f, 0.0f};
+    }
+    const float sx = std::max(4.0f, cb16[0]);
+    const float sy = std::max(4.0f, cb16[1]);
+    const float timeSec = cb16[2];
+    const float seedF = cb16[3];
+    const float baseR = cb16[4];
+    const float baseG = cb16[5];
+    const float baseB = cb16[6];
+    const float baseA = cb16[7];
+    const float vw = std::clamp(cb16[8], 32.0f, 512.0f);
+    const float vh = std::clamp(cb16[9], 16.0f, 512.0f);
+    const bool tileWrap = cb16[10] > 0.5f;
+    float normX = su * cb16[14] + cb16[12];
+    float normY = sv * cb16[15] + cb16[13];
+    if (tileWrap) {
+        normX -= std::floor(normX);
+        normY -= std::floor(normY);
+    } else if (normX < 0.0f || normX > 1.0f || normY < 0.0f || normY > 1.0f) {
+        return Color{0.0f, 0.0f, 0.0f, 0.0f};
+    }
+    const float pxF = std::clamp(normX * vw - 0.5f, 0.0f, std::max(0.0f, vw - 1.0f));
+    const float pyF = std::clamp(normY * vh - 0.5f, 0.0f, std::max(0.0f, vh - 1.0f));
+    const std::uint32_t seedU = static_cast<std::uint32_t>(static_cast<int>(std::floor(seedF + 0.5f)));
+    const float seedOx = static_cast<float>((seedU * 17u) % 997u) * 0.37f;
+    const float seedOy = static_cast<float>((seedU * 31u) % 997u) * 0.43f;
+    const float invSx = 0.88f / sx;
+    const float invSy = 0.88f / sy;
+    const float tz = timeSec * 0.55f;
+    const float x = (pxF + 0.5f) * invSx + seedOx + timeSec * 0.35f;
+    const float y = (pyF + 0.5f) * invSy + seedOy - timeSec * 0.18f;
+    const float wx = SwPlasmaPerlin3D(x * 0.65f, y * 0.65f, tz * 0.80f, seedU * 3u + 11u);
+    const float wy = SwPlasmaPerlin3D(x * 0.65f + 13.7f, y * 0.65f + 7.3f, tz * 0.80f + 5.1f, seedU * 5u + 29u);
+    const float n0 = SwPlasmaPerlin3D(x + wx * 0.60f, y + wy * 0.60f, tz, seedU * 7u + 53u);
+    const float n1 = 0.10f * SwPlasmaPerlin3D(x * 1.40f - wx * 0.20f, y * 1.40f + wy * 0.20f, tz * 1.20f + 9.4f, seedU * 11u + 97u);
+    const float field = n0 + n1;
+    const float band = std::fabs(std::sin(field * 3.5f + 0.40f));
+    const float haloRaw = std::clamp(1.0f - band / 0.68f, 0.0f, 1.0f);
+    const float halo = haloRaw * haloRaw * (3.0f - 2.0f * haloRaw);
+    const float plasmaAlpha = std::clamp(halo * 1.15f, 0.0f, 1.0f);
+    const float boost = 1.0f + 0.35f * halo;
+    const float coreT = std::clamp(1.0f - band / 0.28f, 0.0f, 1.0f);
+    const float hotCore = coreT * coreT * (3.0f - 2.0f * coreT) * 0.42f;
+    const float cR = std::clamp(baseR * boost, 0.0f, 1.0f);
+    const float cG = std::clamp(baseG * boost, 0.0f, 1.0f);
+    const float cB = std::clamp(baseB * boost, 0.0f, 1.0f);
+    return Color{
+        cR + (1.0f - cR) * hotCore,
+        cG + (1.0f - cG) * hotCore,
+        cB + (1.0f - cB) * hotCore,
+        std::clamp(baseA * plasmaAlpha, 0.0f, 1.0f) * maskAlpha};
+}
 
 struct RasterBandClip {
     int x0 = 0;
@@ -1666,6 +1785,17 @@ void RasterizeSingleNode(
         }
         const bool hasBoundTexture =
             (cachedNodeTexPixels != nullptr && cachedNodeTexW > 0u && cachedNodeTexH > 0u);
+        const CustomBrushBatchState* customBrushState = (nd->customBrushId > 0u)
+            ? tree.GetCustomBrushState(nd->customBrushId)
+            : nullptr;
+        float customPlasmaCb[16]{};
+        const bool hasCustomPlasma =
+            (customBrushState != nullptr &&
+             customBrushState->shaderKey == kBuiltinPlasmaShaderKey &&
+             customBrushState->userParamBytes >= 64u);
+        if (hasCustomPlasma) {
+            std::memcpy(customPlasmaCb, customBrushState->userParams.data(), 64u);
+        }
 
         float e1x = v1.x - v0.x;
         float e1y = v1.y - v0.y;
@@ -2271,24 +2401,21 @@ void RasterizeSingleNode(
                     const float boxHalfH = std::max(0.5f, halfH - pad);
 
                     if (nd->softFeatherPx > 0.0f) {
-                        const float softFeather = std::max(aaFeather, nd->softFeatherPx * 1.6f);
-                        if (uniformSdfCr) {
-                            coverage = EvaluateSdfRoundedRectCoverage(
-                                localX,
-                                localY,
-                                boxHalfW,
-                                boxHalfH,
-                                sdfRadii.topLeft,
-                                softFeather);
-                        } else {
-                            coverage = EvaluateSdfRoundedRectCoverage(
-                                localX,
-                                localY,
-                                boxHalfW,
-                                boxHalfH,
-                                sdfRadii,
-                                softFeather);
-                        }
+                        const float effPad = std::max(nd->softFeatherPx, pad);
+                        const float r = std::clamp(
+                            uniformSdfCr
+                                ? sdfRadii.topLeft
+                                : std::max({sdfRadii.topLeft, sdfRadii.topRight, sdfRadii.bottomRight, sdfRadii.bottomLeft}),
+                            0.0f,
+                            std::min(boxHalfW, boxHalfH));
+                        const float qx = std::fabs(localX) - (boxHalfW - r);
+                        const float qy = std::fabs(localY) - (boxHalfH - r);
+                        const float dist = std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) +
+                                           std::min(std::max(qx, qy), 0.0f) - r;
+                        const float s = std::max(0.5f, effPad * 0.145f);
+                        const float efT = std::clamp((effPad - dist) / std::max(1e-4f, effPad * 0.28f), 0.0f, 1.0f);
+                        const float edgeFade = efT * efT * (3.0f - 2.0f * efT);
+                        coverage = (1.0f / (1.0f + std::exp(std::clamp(dist / s, -16.0f, 16.0f)))) * edgeFade;
                     } else if (sdfSafeInteriorHalfW > 0.0f && sdfSafeInteriorHalfH > 0.0f &&
                                std::fabs(localX) <= sdfSafeInteriorHalfW &&
                                std::fabs(localY) <= sdfSafeInteriorHalfH) {
@@ -2625,6 +2752,10 @@ void RasterizeSingleNode(
                             cachedNodeTexW, cachedNodeTexH, *cachedNodeTexPixels, uInterp, vInterp,
                             resolvedNodeTexAlpha8);
                     }
+                    if (hasCustomPlasma) {
+                        const float maskAlpha = (customPlasmaCb[11] > 0.5f && hasBoundTexture) ? texel.a : 1.0f;
+                        texel = SwEvaluatePlasmaBrushPixel(customPlasmaCb, su, sv, maskAlpha);
+                    }
 
                     float vertR = static_cast<float>(r8) * (1.0f / 255.0f);
                     float vertG = static_cast<float>(g8) * (1.0f / 255.0f);
@@ -2695,26 +2826,31 @@ void RasterizeSingleNode(
                 } else if (prim == AeroPrimType::SdfEllipse) {
                     const float strokePx = hoistedEllipseStrokePx;
                     const bool hollowStroke = hoistedEllipseHollow;
+                    const float padPx = std::max(0.0f, nd->sdfPadPx);
                     const float halfW = quadHalfW;
                     const float halfH = quadHalfH;
+                    const float boxHalfW = std::max(0.5f, halfW - padPx);
+                    const float boxHalfH = std::max(0.5f, halfH - padPx);
                     const float localX = (su - 0.5f) * (2.0f * halfW);
                     const float localY = (sv - 0.5f) * (2.0f * halfH);
                     const float aaFeather = quadAaFeather;
                     coverage = EvaluateSdfEllipseCoverage(
                         localX,
                         localY,
-                        halfW,
-                        halfH,
+                        boxHalfW,
+                        boxHalfH,
                         strokePx,
                         hollowStroke,
                         aaFeather);
                     if (hoistedPathGradBrush != nullptr && coverage > 0.0f) {
+                        const float gradU = std::clamp(localX / (2.0f * boxHalfW) + 0.5f, 0.0f, 1.0f);
+                        const float gradV = std::clamp(localY / (2.0f * boxHalfH) + 0.5f, 0.0f, 1.0f);
                         const Color gc = EvaluateGradientBrushSafe(
                             *hoistedPathGradBrush,
-                            std::clamp(su, 0.0f, 1.0f),
-                            std::clamp(sv, 0.0f, 1.0f),
-                            std::max(1.0f, 2.0f * halfW),
-                            std::max(1.0f, 2.0f * halfH));
+                            gradU,
+                            gradV,
+                            std::max(1.0f, 2.0f * boxHalfW),
+                            std::max(1.0f, 2.0f * boxHalfH));
                         shadeR = static_cast<std::uint8_t>(std::clamp((static_cast<float>(shadeR) / 255.0f) * gc.r * 255.0f + 0.5f, 0.0f, 255.0f));
                         shadeG = static_cast<std::uint8_t>(std::clamp((static_cast<float>(shadeG) / 255.0f) * gc.g * 255.0f + 0.5f, 0.0f, 255.0f));
                         shadeB = static_cast<std::uint8_t>(std::clamp((static_cast<float>(shadeB) / 255.0f) * gc.b * 255.0f + 0.5f, 0.0f, 255.0f));
@@ -2723,8 +2859,11 @@ void RasterizeSingleNode(
                 } else if (prim == AeroPrimType::GradientRoundedRect) {
                     const float gradRadius = hoistedGradRadius;
                     const bool isEllipse = hoistedGradIsEllipse;
+                    const float padPx = std::max(0.0f, nd->sdfPadPx);
                     const float halfW = quadHalfW;
                     const float halfH = quadHalfH;
+                    const float boxHalfW = std::max(0.5f, halfW - padPx);
+                    const float boxHalfH = std::max(0.5f, halfH - padPx);
                     const float localX = (su - 0.5f) * (2.0f * halfW);
                     const float localY = (sv - 0.5f) * (2.0f * halfH);
                     const float aaFeather = quadAaFeather;
@@ -2735,41 +2874,43 @@ void RasterizeSingleNode(
                         shapeCov = EvaluateSdfEllipseCoverage(
                             localX,
                             localY,
-                            halfW,
-                            halfH,
+                            boxHalfW,
+                            boxHalfH,
                             0.0f,
                             false,
                             aaFeather);
-                    } else if (std::fabs(localX) <= (halfW - maxGradCr - aaFeather - 0.5f) &&
-                               std::fabs(localY) <= (halfH - maxGradCr - aaFeather - 0.5f)) {
+                    } else if (std::fabs(localX) <= (boxHalfW - maxGradCr - aaFeather - 0.5f) &&
+                               std::fabs(localY) <= (boxHalfH - maxGradCr - aaFeather - 0.5f)) {
                         shapeCov = 1.0f;
                     } else if (!hoistedUniformGradCr) {
                         shapeCov = EvaluateSdfRoundedRectCoverage(
                             localX,
                             localY,
-                            halfW,
-                            halfH,
+                            boxHalfW,
+                            boxHalfH,
                             nd->cornerRadii,
                             aaFeather);
                     } else {
                         shapeCov = EvaluateSdfRoundedRectCoverage(
                             localX,
                             localY,
-                            halfW,
-                            halfH,
+                            boxHalfW,
+                            boxHalfH,
                             gradRadius,
                             aaFeather);
                     }
 
                     if (shapeCov > 0.002f) {
                         const GradientEvalPod* brush = hoistedRectGradBrush;
+                        const float gradU = std::clamp(localX / (2.0f * boxHalfW) + 0.5f, 0.0f, 1.0f);
+                        const float gradV = std::clamp(localY / (2.0f * boxHalfH) + 0.5f, 0.0f, 1.0f);
                         const Color gradCol = brush
                             ? EvaluateGradientBrushSafe(
                                   *brush,
-                                  su,
-                                  sv,
-                                  2.0f * halfW,
-                                  2.0f * halfH)
+                                  gradU,
+                                  gradV,
+                                  2.0f * boxHalfW,
+                                  2.0f * boxHalfH)
                             : Color{1.0f, 1.0f, 1.0f, 1.0f};
                         const float modR = static_cast<float>(r8) * (1.0f / 255.0f);
                         const float modG = static_cast<float>(g8) * (1.0f / 255.0f);

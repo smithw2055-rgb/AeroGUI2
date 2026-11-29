@@ -50,21 +50,32 @@ void XamlEmitter::EmitGradientBrushCommonProps(
     if (relTrProp == nullptr) {
         relTrProp = brushNode.FindPropertyElement("Brush", "RelativeTransform");
     }
-    if (relTrProp != nullptr && !relTrProp->children.empty() &&
-        relTrProp->children.front()->localName == "TranslateTransform") {
-        const XamlNode& tr = *relTrProp->children.front();
-        if (const auto* xa = tr.FindAttribute("X")) {
-            float xVal = 0.0f;
-            if (!LooksLikeMarkupExtension(xa->value) && aero::str::TryParseFloat32(xa->value, xVal)) {
-                Indent(out, indent);
-                out << bVar << ".RelativeTranslateX = " << FormatFloatLiteral(xVal) << ";\n";
+    if (relTrProp != nullptr && !relTrProp->children.empty()) {
+        const XamlNode* trNode = nullptr;
+        if (relTrProp->children.front()->localName == "TranslateTransform") {
+            trNode = relTrProp->children.front().get();
+        } else if (relTrProp->children.front()->localName == "TransformGroup") {
+            for (const auto& ch : relTrProp->children.front()->children) {
+                if (ch && ch->localName == "TranslateTransform") {
+                    trNode = ch.get();
+                    break;
+                }
             }
         }
-        if (const auto* ya = tr.FindAttribute("Y")) {
-            float yVal = 0.0f;
-            if (!LooksLikeMarkupExtension(ya->value) && aero::str::TryParseFloat32(ya->value, yVal)) {
-                Indent(out, indent);
-                out << bVar << ".RelativeTranslateY = " << FormatFloatLiteral(yVal) << ";\n";
+        if (trNode != nullptr) {
+            if (const auto* xa = trNode->FindAttribute("X")) {
+                float xVal = 0.0f;
+                if (!LooksLikeMarkupExtension(xa->value) && aero::str::TryParseFloat32(xa->value, xVal)) {
+                    Indent(out, indent);
+                    out << bVar << ".RelativeTranslateX = " << FormatFloatLiteral(xVal) << ";\n";
+                }
+            }
+            if (const auto* ya = trNode->FindAttribute("Y")) {
+                float yVal = 0.0f;
+                if (!LooksLikeMarkupExtension(ya->value) && aero::str::TryParseFloat32(ya->value, yVal)) {
+                    Indent(out, indent);
+                    out << bVar << ".RelativeTranslateY = " << FormatFloatLiteral(yVal) << ";\n";
+                }
             }
         }
     }
@@ -765,6 +776,21 @@ void XamlEmitter::EmitGradientStops(
                 if (const char* enumType = LookupEnumType(targetProp)) {
                     const std::size_t dot = lit.rfind('.');
                     const std::string_view member = (dot != std::string_view::npos) ? lit.substr(dot + 1) : lit;
+                    if (std::string_view(enumType) == "CursorKind") {
+                        const std::string_view m = aero::str::Trim(member);
+                        std::string norm = "Arrow";
+                        if (aero::str::EqualsIgnoreCase(m, "IBeam")) norm = "IBeam";
+                        else if (aero::str::EqualsIgnoreCase(m, "Hand")) norm = "Hand";
+                        else if (aero::str::EqualsIgnoreCase(m, "Crosshair") || aero::str::EqualsIgnoreCase(m, "Cross")) norm = "Crosshair";
+                        else if (aero::str::EqualsIgnoreCase(m, "Wait")) norm = "Wait";
+                        else if (aero::str::EqualsIgnoreCase(m, "SizeNS") || aero::str::EqualsIgnoreCase(m, "ScrollNS")) norm = "SizeNS";
+                        else if (aero::str::EqualsIgnoreCase(m, "SizeWE") || aero::str::EqualsIgnoreCase(m, "ScrollWE")) norm = "SizeWE";
+                        else if (aero::str::EqualsIgnoreCase(m, "SizeNWSE")) norm = "SizeNWSE";
+                        else if (aero::str::EqualsIgnoreCase(m, "SizeNESW")) norm = "SizeNESW";
+                        else if (aero::str::EqualsIgnoreCase(m, "SizeAll") || aero::str::EqualsIgnoreCase(m, "ScrollAll")) norm = "SizeAll";
+                        else if (aero::str::EqualsIgnoreCase(m, "No") || aero::str::EqualsIgnoreCase(m, "None")) norm = "No";
+                        return "DependencyObject.BoxInt(UIElement.CursorKindToInt(CursorKind." + norm + "))";
+                    }
                     return "DependencyObject.BoxInt(EnumConvert.ToInt(" + std::string(enumType) + "." +
                            std::string(aero::str::Trim(member)) + "))";
                 }

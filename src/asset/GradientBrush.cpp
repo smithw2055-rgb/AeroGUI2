@@ -138,20 +138,25 @@ template <typename BrushT>
     float normV,
     float quadWidthPx,
     float quadHeightPx) noexcept {
-    const float sampleX = (brush.mappingMode == BrushMappingMode::Absolute)
-        ? (normU * std::max(1.0f, quadWidthPx))
-        : normU;
-    const float sampleY = (brush.mappingMode == BrushMappingMode::Absolute)
-        ? (normV * std::max(1.0f, quadHeightPx))
-        : normV;
+    const float safeW = std::max(1e-4f, quadWidthPx);
+    const float safeH = std::max(1e-4f, quadHeightPx);
+    const bool isAbsolute = (brush.mappingMode == BrushMappingMode::Absolute);
+    const float sampleX = isAbsolute ? (normU * safeW) : normU;
+    const float sampleY = isAbsolute ? (normV * safeH) : normV;
 
     float t = 0.0f;
     if (brush.kind == GradientBrushKind::Linear) {
-        const float dx = brush.endPoint.x - brush.startPoint.x;
-        const float dy = brush.endPoint.y - brush.startPoint.y;
+        const float scX = isAbsolute ? 1.0f : safeW;
+        const float scY = isAbsolute ? 1.0f : safeH;
+        const float p0x = brush.startPoint.x * scX;
+        const float p0y = brush.startPoint.y * scY;
+        const float dx = (brush.endPoint.x - brush.startPoint.x) * scX;
+        const float dy = (brush.endPoint.y - brush.startPoint.y) * scY;
         const float lenSq = dx * dx + dy * dy;
         if (lenSq > 1e-8f) {
-            t = ((sampleX - brush.startPoint.x) * dx + (sampleY - brush.startPoint.y) * dy) / lenSq;
+            const float px = normU * safeW;
+            const float py = normV * safeH;
+            t = ((px - p0x) * dx + (py - p0y) * dy) / lenSq;
         }
     } else if (brush.kind == GradientBrushKind::Conic) {
         constexpr float kTwoPi = 6.2831853071795864769f;
@@ -417,7 +422,9 @@ std::uint32_t GradientBrushRegistry::CloneMutableBrush(std::uint32_t sourceBrush
     if (!freeMutableBrushIds_.empty()) {
         const std::uint32_t reuseId = freeMutableBrushIds_.back();
         freeMutableBrushIds_.pop_back();
+        const std::uint32_t nextRev = brushes_[reuseId - 1u].contentRevision + 1u;
         copy.brushId = reuseId;
+        copy.contentRevision = (nextRev == 0u) ? 1u : nextRev;
         brushes_[reuseId - 1u] = std::move(copy);
         revision_.fetch_add(1u, std::memory_order_release);
         return reuseId;
@@ -427,6 +434,7 @@ std::uint32_t GradientBrushRegistry::CloneMutableBrush(std::uint32_t sourceBrush
     }
     const auto newId = static_cast<std::uint32_t>(brushes_.size() + 1u);
     copy.brushId = newId;
+    copy.contentRevision = 1u;
     brushes_.push_back(std::move(copy));
     revision_.fetch_add(1u, std::memory_order_release);
     return newId;
@@ -470,7 +478,9 @@ std::uint32_t GradientBrushRegistry::RegisterOrUpdateMutableLinearGradient(
     if (reuseBrushId > 0u && reuseBrushId <= brushes_.size()) {
         GradientBrushDesc& existing = brushes_[reuseBrushId - 1u];
         if (existing.brushId == reuseBrushId && existing.isMutableClone) {
+            const std::uint32_t nextRev = existing.contentRevision + 1u;
             desc.brushId = reuseBrushId;
+            desc.contentRevision = (nextRev == 0u) ? 1u : nextRev;
             existing = std::move(desc);
             revision_.fetch_add(1u, std::memory_order_release);
             return reuseBrushId;
@@ -479,7 +489,9 @@ std::uint32_t GradientBrushRegistry::RegisterOrUpdateMutableLinearGradient(
     if (!freeMutableBrushIds_.empty()) {
         const std::uint32_t id = freeMutableBrushIds_.back();
         freeMutableBrushIds_.pop_back();
+        const std::uint32_t nextRev = brushes_[id - 1u].contentRevision + 1u;
         desc.brushId = id;
+        desc.contentRevision = (nextRev == 0u) ? 1u : nextRev;
         brushes_[id - 1u] = std::move(desc);
         revision_.fetch_add(1u, std::memory_order_release);
         return id;
@@ -489,6 +501,7 @@ std::uint32_t GradientBrushRegistry::RegisterOrUpdateMutableLinearGradient(
     }
     const auto newId = static_cast<std::uint32_t>(brushes_.size() + 1u);
     desc.brushId = newId;
+    desc.contentRevision = 1u;
     brushes_.push_back(std::move(desc));
     revision_.fetch_add(1u, std::memory_order_release);
     return newId;
@@ -507,6 +520,9 @@ bool GradientBrushRegistry::UpdateBrushStopColor(
         return false;
     }
     brush.stops[stopIndex].color = color;
+    if (++brush.contentRevision == 0u) {
+        brush.contentRevision = 1u;
+    }
     BakeGradientBrushRamp(brush);
     revision_.fetch_add(1u, std::memory_order_release);
     return true;
@@ -525,6 +541,9 @@ bool GradientBrushRegistry::UpdateBrushStopOffset(
         return false;
     }
     brush.stops[stopIndex].offset = std::clamp(offset, 0.0f, 1.0f);
+    if (++brush.contentRevision == 0u) {
+        brush.contentRevision = 1u;
+    }
     BakeGradientBrushRamp(brush);
     revision_.fetch_add(1u, std::memory_order_release);
     return true;
@@ -585,6 +604,14 @@ bool GradientBrushRegistry::TryGetEvalPodWithRevision(
     detail_eval::FillGradientEvalPod(brushes_[brushId - 1u], outPod);
     outRevision = revision_.load(std::memory_order_acquire);
     return true;
+}
+
+std::uint32_t GradientBrushRegistry::BrushContentRevision(std::uint32_t brushId) const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (brushId == 0u || brushId > brushes_.size() || brushes_[brushId - 1u].brushId == 0u) {
+        return 0u;
+    }
+    return brushes_[brushId - 1u].contentRevision;
 }
 
 std::size_t GradientBrushRegistry::BrushCount() const noexcept {

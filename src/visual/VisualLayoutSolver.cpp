@@ -265,15 +265,18 @@ void ComputeViewboxScale(
             }
             const ImageAtlasEntry* entry = nullptr;
             if (imgData.plasma.active) {
-                PlasmaRenderParams p{};
-                p.sx = imgData.plasma.sx;
-                p.sy = imgData.plasma.sy;
-                p.timeSec = imgData.plasma.timeSec;
-                p.seed = imgData.plasma.seed;
-                p.vw = imgData.plasma.vw;
-                p.vh = imgData.plasma.vh;
-                p.colorRgba = imgData.plasma.colorRgba;
-                entry = store->Images().LoadOrGetPlasma(p);
+                const float pW = std::clamp(imgData.plasma.vw, 32.0f, 512.0f);
+                const float pH = std::clamp(imgData.plasma.vh, 16.0f, 512.0f);
+                Size out{};
+                (void)ResolveStretchedExtent(
+                    pW,
+                    pH,
+                    innerAvailW,
+                    innerAvailH,
+                    node.Image().stretch,
+                    node.Image().stretchDir,
+                    out);
+                return out;
             } else if (imgData.rive.active) {
                 RiveRenderRequest req{};
                 req.assetPath = imgData.rive.assetPath;
@@ -282,6 +285,7 @@ void ComputeViewboxScale(
                 req.tStateSec = imgData.rive.tStateSec;
                 req.reqW = imgData.rive.reqW;
                 req.reqH = imgData.rive.reqH;
+                req.stretch = imgData.stretch;
                 req.inputs = imgData.rive.inputs.data();
                 req.inputCount = imgData.rive.inputs.size();
                 entry = store->Images().LoadOrGetRive(req, imgData.rive.inputsRevision);
@@ -2102,8 +2106,8 @@ void ArrangeNode(
                 const bool nonNegMarginV =
                     (!std::isfinite(ch->layout.margin.top) || ch->layout.margin.top >= 0.0f) &&
                     (!std::isfinite(ch->layout.margin.bottom) || ch->layout.margin.bottom >= 0.0f);
-                if (((explicitW || (constrainedW && nonNegMarginH)) && cr.width > targetW + 0.5f) ||
-                    ((explicitH || (constrainedH && nonNegMarginV)) && cr.height > targetH + 0.5f)) {
+                if ((constrainedW && nonNegMarginH && cr.width > targetW + 0.5f) ||
+                    (constrainedH && nonNegMarginV && cr.height > targetH + 0.5f)) {
                     childOverflows = true;
                     break;
                 }
@@ -2242,9 +2246,9 @@ void UpdateWorldTransformsRecursive(
     if (nextHas3D) {
         Matrix4x4 model3D = parentHas3D
             ? parentModel3D
-            : Matrix4x4::FromMatrix2DWithScaleZ(parentWorld2D);
+            : Matrix4x4::FromMatrix2D(parentWorld2D);
         if (!viewboxM.IsIdentity()) {
-            model3D = Matrix4x4::Multiply(model3D, Matrix4x4::FromMatrix2DWithScaleZ(viewboxM));
+            model3D = Matrix4x4::Multiply(model3D, Matrix4x4::FromMatrix2D(viewboxM));
         }
         if (hasLocal3D) {
             CompositeTransform3DParams params{};
@@ -2269,11 +2273,11 @@ void UpdateWorldTransformsRecursive(
             model3D = Matrix4x4::Multiply(model3D, localModel3D);
         }
         if (!self2D.IsIdentity()) {
-            model3D = Matrix4x4::Multiply(model3D, Matrix4x4::FromMatrix2DWithScaleZ(self2D));
+            model3D = Matrix4x4::Multiply(model3D, Matrix4x4::FromMatrix2D(self2D));
         }
         nextModel3D = model3D;
         nextCamDist = (t3.camDist > 10.0f) ? t3.camDist : parentCamDist;
-        const float defaultCamDist = 1.20710678f * std::max(100.0f, std::max(viewportWidth, viewportHeight));
+        const float defaultCamDist = 1000.0f;
         const float resolvedCamDist = (nextCamDist > 10.0f) ? nextCamDist : defaultCamDist;
         const float camCx = viewportWidth * 0.5f;
         const float camCy = viewportHeight * 0.5f;

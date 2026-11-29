@@ -39,6 +39,12 @@ int __rs_native_Visual_SetInteractiveFlags(handle node, bool enabled, bool hitTe
 public void Visual_SetInteractiveFlags(handle node, bool enabled, bool hitTest, bool focusable) { __rs_native_Visual_SetInteractiveFlags(node, enabled, hitTest, focusable); return; }
 int __rs_native_Visual_SetHitTestBorderOnly(handle node, bool borderOnly) { return 0; }
 public void Visual_SetHitTestBorderOnly(handle node, bool borderOnly) { __rs_native_Visual_SetHitTestBorderOnly(node, borderOnly); return; }
+int __rs_native_Visual_SetCursor(handle node, int cursor) { return 0; }
+public void Visual_SetCursor(handle node, int cursor) { __rs_native_Visual_SetCursor(node, cursor); return; }
+int __rs_native_Visual_SetTextInputFlags(handle node, bool isTextInput) { return 0; }
+public void Visual_SetTextInputFlags(handle node, bool isTextInput) { __rs_native_Visual_SetTextInputFlags(node, isTextInput); return; }
+int __rs_native_Visual_SetXYFocus(handle node, int dir, handle target) { return 0; }
+public void Visual_SetXYFocus(handle node, int dir, handle target) { __rs_native_Visual_SetXYFocus(node, dir, target); return; }
 int __rs_native_Visual_SetLayoutMode(handle node, int mode, float p0, float p1, int i0, int i1) { return 0; }
 public void Visual_SetLayoutMode(handle node, int mode, float p0, float p1, int i0, int i1) { __rs_native_Visual_SetLayoutMode(node, mode, p0, p1, i0, i1); return; }
 int __rs_native_Visual_GridClearDefs(handle node) { return 0; }

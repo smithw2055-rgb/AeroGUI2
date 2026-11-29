@@ -16,10 +16,12 @@
 #include "aero/host/HostDrivers.hpp"
 #include "aero/host/NativeWindowHost.hpp"
 #include "aero/render/PagedRenderTree.hpp"
+#include "aero/render/RenderDevice.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/ZeroCopyGpuStream.hpp"
 #include "aero/runtime/AeroExecutionDomains.hpp"
 #include "aero/visual/DrawingCommandBuffer.hpp"
+#include "aero/visual/IView.hpp"
 #include "aero/visual/VisualAnimationEngine.hpp"
 #include "aero/visual/VisualInputRouter.hpp"
 #include "aero/visual/VisualRenderAdapter.hpp"
@@ -51,6 +53,8 @@ struct AeroAppHostConfig {
     std::string entryFunctionName;
     std::vector<std::string> assetSearchDirs;
     Color clearColor{0.059f, 0.090f, 0.165f, 1.0f};
+    RequestedBackend requestedBackend = RequestedBackend::Auto;
+    float fixedDtSeconds = 0.0f;
 };
 
 struct PlayedSoundRecord {
@@ -184,6 +188,10 @@ public:
     // Zero-copy external GPU viewport texture registration (e.g. "viewport://scene")
     bool RegisterExternalViewportTexture(
         std::string_view uriKey,
+        const NativeTextureHandle& externalHandle,
+        std::vector<std::uint8_t> fallbackRgbaPixels = {});
+    bool RegisterExternalViewportTexture(
+        std::string_view uriKey,
         std::uint32_t externalGpuHandle,
         std::uint32_t width,
         std::uint32_t height,
@@ -243,6 +251,10 @@ public:
     [[nodiscard]] ExecutionDomainContext& Domains() noexcept { return domains_; }
     [[nodiscard]] const ExecutionDomainContext& Domains() const noexcept { return domains_; }
     [[nodiscard]] std::shared_ptr<UIResourceStore> ResourceStore() const noexcept { return resourceStore_; }
+    [[nodiscard]] IView* View() noexcept { return view_.get(); }
+    [[nodiscard]] const IView* View() const noexcept { return view_.get(); }
+    [[nodiscard]] const NativeWindowHost& WindowHost() const noexcept { return windowHost_; }
+    [[nodiscard]] std::string_view ActiveBackendName() const noexcept { return windowHost_.ActiveBackendName(); }
     [[nodiscard]] std::shared_ptr<const ProgramImage> Program() const noexcept { return programImage_; }
     [[nodiscard]] Interpreter* ScriptInterpreter() noexcept { return interpreter_.get(); }
     [[nodiscard]] Interpreter* SimInterpreter();
@@ -344,6 +356,7 @@ private:
     ZeroCopyGpuStream gpuStream_;
     DesktopEventHost desktopHost_;
     NativeWindowHost windowHost_;
+    std::unique_ptr<IView> view_;
     std::shared_ptr<BindingRegistry> bindings_;
 
     std::shared_ptr<const ProgramImage> programImage_;

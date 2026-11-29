@@ -483,6 +483,10 @@ public class TextBlock : FrameworkElement {
         return t == "Italic" || t == "italic" || t == "Oblique" || t == "oblique";
     }
 
+    internal void SetAnimatedForegroundRgbaSilent(uint rgba) {
+        _foreground = new SolidColorBrush(rgba);
+    }
+
     protected void SyncTextToNative() {
         BumpPropEpoch();
         if (!ParseUtil.IsValidHandle(__nativeHandle)) { return; }

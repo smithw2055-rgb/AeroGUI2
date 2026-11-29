@@ -50,13 +50,32 @@ enum KeyModifierFlags : std::uint8_t {
     KeyMod_Alt = 1u << 2u,
 };
 
-enum class FocusDirection : std::uint8_t {
-    Next = 0,
-    Previous = 1,
-    Left = 2,
-    Right = 3,
-    Up = 4,
-    Down = 5,
+enum class GamepadButton : std::uint8_t {
+    Accept = 0,
+    Cancel = 1,
+    Menu = 2,
+    View = 3,
+    DPadUp = 4,
+    DPadDown = 5,
+    DPadLeft = 6,
+    DPadRight = 7,
+    LeftShoulder = 8,
+    RightShoulder = 9,
+    LeftTrigger = 10,
+    RightTrigger = 11,
+};
+
+struct InputDispatchResult {
+    bool consumed = false;
+    CursorKind cursor = CursorKind::Arrow;
+
+    constexpr explicit operator bool() const noexcept { return consumed; }
+    constexpr bool operator==(const InputDispatchResult& other) const noexcept {
+        return consumed == other.consumed && cursor == other.cursor;
+    }
+    constexpr bool operator!=(const InputDispatchResult& other) const noexcept {
+        return !(*this == other);
+    }
 };
 
 enum class NativeInputEventKind : std::uint8_t {
@@ -65,6 +84,8 @@ enum class NativeInputEventKind : std::uint8_t {
     MouseWheel = 2,
     Key = 3,
     TextInput = 4,
+    GamepadButton = 5,
+    GamepadAxes = 6,
 };
 
 struct NativeInputEvent {
@@ -74,6 +95,8 @@ struct NativeInputEvent {
     std::uint8_t modifiers = KeyMod_None;
     KeyCode key = KeyCode::None;
     std::uint8_t utf8Length = 0u;
+    GamepadButton gamepadButton = GamepadButton::Accept;
+    std::uint32_t pointerId = 0u;
     float x = 0.0f;
     float y = 0.0f;
     float deltaX = 0.0f;
@@ -138,6 +161,7 @@ private:
 class VisualInputRouter final {
 public:
     static constexpr std::size_t kEventQueueCapacity = 64u;
+    static constexpr std::size_t kMaxPointers = 10u;
 
     using ScriptEventDispatchFn = std::function<bool(
         VisualNodeId nodeId,
@@ -160,12 +184,16 @@ public:
 
     void SetScriptEventDispatcher(ScriptEventDispatchFn fn) { scriptDispatcher_ = std::move(fn); }
 
-    bool QueuePointerMove(Point position, std::uint8_t modifiers = KeyMod_None) noexcept;
+    bool QueuePointerMove(
+        Point position,
+        std::uint8_t modifiers = KeyMod_None,
+        std::uint32_t pointerId = 0u) noexcept;
     bool QueuePointerButton(
         Point position,
         PointerButton button,
         bool isDown,
-        std::uint8_t modifiers = KeyMod_None) noexcept;
+        std::uint8_t modifiers = KeyMod_None,
+        std::uint32_t pointerId = 0u) noexcept;
     bool QueueMouseWheel(
         Point position,
         float scrollDeltaX,
@@ -173,35 +201,66 @@ public:
         std::uint8_t modifiers = KeyMod_None) noexcept;
     bool QueueKey(KeyCode key, bool isDown, std::uint8_t modifiers = KeyMod_None) noexcept;
     bool QueueTextInput(std::string_view utf8Text) noexcept;
+    bool QueueGamepadButton(
+        GamepadButton button,
+        bool isDown,
+        std::uint32_t gamepadIndex = 0u) noexcept;
+    bool QueueGamepadAxes(
+        float leftX,
+        float leftY,
+        float rightX,
+        float rightY,
+        std::uint32_t gamepadIndex = 0u) noexcept;
 
     [[nodiscard]] bool HasPendingEvents() const noexcept { return queueCount_ > 0u; }
     [[nodiscard]] std::size_t PendingEventCount() const noexcept { return queueCount_; }
     std::size_t FlushQueuedEvents();
 
-    bool DispatchPointerMove(Point position, std::uint8_t modifiers = KeyMod_None);
-    bool DispatchPointerDown(
+    InputDispatchResult DispatchPointerMove(
+        Point position,
+        std::uint8_t modifiers = KeyMod_None,
+        std::uint32_t pointerId = 0u);
+    InputDispatchResult DispatchPointerDown(
         Point position,
         PointerButton button = PointerButton::Left,
-        std::uint8_t modifiers = KeyMod_None);
-    bool DispatchPointerUp(
+        std::uint8_t modifiers = KeyMod_None,
+        std::uint32_t pointerId = 0u);
+    InputDispatchResult DispatchPointerUp(
         Point position,
         PointerButton button = PointerButton::Left,
-        std::uint8_t modifiers = KeyMod_None);
-    bool DispatchMouseWheel(
+        std::uint8_t modifiers = KeyMod_None,
+        std::uint32_t pointerId = 0u);
+    InputDispatchResult DispatchMouseWheel(
         Point position,
         float scrollDeltaX,
         float scrollDeltaY,
         std::uint8_t modifiers = KeyMod_None);
-    bool DispatchKey(KeyCode key, bool isDown, std::uint8_t modifiers = KeyMod_None);
-    bool DispatchTextInput(std::string_view utf8Text);
+    InputDispatchResult DispatchKey(KeyCode key, bool isDown, std::uint8_t modifiers = KeyMod_None);
+    InputDispatchResult DispatchTextInput(std::string_view utf8Text);
+    InputDispatchResult DispatchGamepadButton(
+        GamepadButton button,
+        bool isDown,
+        std::uint32_t gamepadIndex = 0u);
+    InputDispatchResult DispatchGamepadAxes(
+        float leftX,
+        float leftY,
+        float rightX,
+        float rightY,
+        float dtSeconds = 1.0f / 60.0f,
+        std::uint32_t gamepadIndex = 0u);
 
     [[nodiscard]] VisualNodeId HitTest(Point viewportPoint) const noexcept;
 
     void SetPointerCapture(VisualNodeId node) noexcept;
     void ReleasePointerCapture(VisualNodeId node) noexcept;
+    void SetPointerCaptureFor(std::uint32_t pointerId, VisualNodeId node) noexcept;
+    void ReleasePointerCaptureFor(std::uint32_t pointerId, VisualNodeId node) noexcept;
     void CancelPointerInteraction() noexcept;
-    [[nodiscard]] VisualNodeId CapturedNode() const noexcept { return capturedNode_; }
-    [[nodiscard]] VisualNodeId HoveredNode() const noexcept { return hoveredNode_; }
+    [[nodiscard]] VisualNodeId CapturedNode(std::uint32_t pointerId = 0u) const noexcept;
+    [[nodiscard]] VisualNodeId HoveredNode(std::uint32_t pointerId = 0u) const noexcept;
+
+    [[nodiscard]] bool WantsMouseCapture() const noexcept;
+    [[nodiscard]] bool HasTextInputFocus() const noexcept;
 
     bool SetFocus(VisualNodeId node);
     bool MoveFocus(FocusDirection direction);
@@ -215,7 +274,21 @@ public:
     void SetClipboardText(std::string_view text);
 
 private:
+    struct PointerSlot {
+        bool active = false;
+        bool isDown = false;
+        std::uint32_t pointerId = 0u;
+        VisualNodeId hoveredNode{};
+        VisualNodeId capturedNode{};
+        Point lastPos{};
+    };
+
     bool EnqueueEvent(const NativeInputEvent& ev) noexcept;
+    PointerSlot* FindPointerSlot(std::uint32_t pointerId) noexcept;
+    const PointerSlot* FindPointerSlot(std::uint32_t pointerId) const noexcept;
+    PointerSlot* FindOrAllocPointerSlot(std::uint32_t pointerId) noexcept;
+    [[nodiscard]] CursorKind ResolveCursorForNode(VisualNodeId id) const noexcept;
+    void SanitizeSlot(PointerSlot& slot) noexcept;
 
     VisualWorld* world_ = nullptr;
     ITextInputMethodHost* imeHost_ = nullptr;
@@ -227,12 +300,13 @@ private:
     std::size_t queueTail_ = 0u;
     std::size_t queueCount_ = 0u;
 
-    VisualNodeId hoveredNode_{};
-    VisualNodeId capturedNode_{};
+    std::array<PointerSlot, kMaxPointers> pointers_{};
+    std::uint32_t activeDispatchPointerId_ = 0u;
     VisualNodeId focusedNode_{};
-    Point lastPointerPos_{};
     bool imeActive_ = false;
     Rect imeCaretRect_{};
+    FocusDirection lastStickDir_ = FocusDirection::Next;
+    float leftStickHoldTimer_ = 0.0f;
 };
 
 } // namespace aero

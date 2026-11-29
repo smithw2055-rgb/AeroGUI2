@@ -100,6 +100,15 @@ AeroAppHost::AeroAppHost(const AeroAppHostConfig& config)
     , desktopHost_(&world_, &drawBuffer_, &animEngine_, &inputRouter_, &renderTree_, resourceStore_)
     , windowHost_()
     , bindings_(std::make_shared<BindingRegistry>()) {
+    ViewConfig vc{};
+    vc.resourceStore = resourceStore_;
+    vc.viewportWidth = std::max<std::uint32_t>(1u, config_.viewportWidth);
+    vc.viewportHeight = std::max<std::uint32_t>(1u, config_.viewportHeight);
+    vc.dpiScale = (config_.dpiScale > 0.0f && std::isfinite(config_.dpiScale)) ? config_.dpiScale : 1.0f;
+    vc.clearColor = config_.clearColor;
+    vc.standaloneSelfBackdropCapture = true;
+    view_ = CreateView(vc);
+    view_->AttachVisualWorld(&world_, &drawBuffer_);
     for (const auto& dir : config_.assetSearchDirs) {
         RegisterAssetDirectoryInternal(dir);
     }
@@ -293,18 +302,24 @@ bool AeroAppHost::InitializeRuntime() {
     winCfg.width = std::max<std::uint32_t>(1u, config_.viewportWidth);
     winCfg.height = std::max<std::uint32_t>(1u, config_.viewportHeight);
     winCfg.clearColor = config_.clearColor;
-    winCfg.preferHardwareGpu = !config_.preferSoftwareRasterizer && !config_.headless;
+    winCfg.requestedBackend = config_.preferSoftwareRasterizer ? RequestedBackend::Software : config_.requestedBackend;
+    winCfg.preferHardwareGpu = !config_.preferSoftwareRasterizer &&
+        (!config_.headless ||
+         (winCfg.requestedBackend != RequestedBackend::Auto &&
+          winCfg.requestedBackend != RequestedBackend::Software));
     winCfg.enableHighDpi = config_.enableHighDpi;
     winCfg.dpiScale = config_.dpiScale;
-    winCfg.allowHeadlessFallback = true;
+    winCfg.allowHeadlessFallback = (winCfg.requestedBackend == RequestedBackend::Auto);
     winCfg.forceHeadless = config_.headless;
 
     if (!windowHost_.Initialize(winCfg)) {
-        lastError_ = "NativeWindowHost initialization failed";
+        lastError_ = windowHost_.LastDiagnostics().empty()
+            ? "NativeWindowHost initialization failed"
+            : std::string(windowHost_.LastDiagnostics());
         return false;
     }
 
-    if (!config_.headless && windowHost_.Mode() != NativeWindowMode::HeadlessSoftware) {
+    if (!config_.headless && !windowHost_.IsHeadless()) {
         const float dpi = std::max(0.25f, windowHost_.DpiScale());
         const float treeDpi = (windowHost_.Mode() == NativeWindowMode::Win32GdiSoftware) ? 1.0f : dpi;
         config_.viewportWidth = std::max<std::uint32_t>(1u, windowHost_.LogicalWidth());
@@ -314,12 +329,36 @@ bool AeroAppHost::InitializeRuntime() {
             static_cast<float>(windowHost_.Width()),
             static_cast<float>(windowHost_.Height())});
         renderTree_.SetRootDpiScale(treeDpi);
+        if (view_) {
+            const std::uint32_t rw = (windowHost_.Mode() == NativeWindowMode::Win32GdiSoftware)
+                ? config_.viewportWidth
+                : std::max<std::uint32_t>(1u, windowHost_.Width());
+            const std::uint32_t rh = (windowHost_.Mode() == NativeWindowMode::Win32GdiSoftware)
+                ? config_.viewportHeight
+                : std::max<std::uint32_t>(1u, windowHost_.Height());
+            view_->Resize(rw, rh, treeDpi);
+        }
     } else {
         desktopHost_.SetDpiScale(1.0f);
         desktopHost_.SetViewportSize(Size{
             static_cast<float>(std::max<std::uint32_t>(1u, config_.viewportWidth)),
             static_cast<float>(std::max<std::uint32_t>(1u, config_.viewportHeight))});
         renderTree_.SetRootDpiScale(1.0f);
+        if (view_) {
+            view_->Resize(
+                std::max<std::uint32_t>(1u, config_.viewportWidth),
+                std::max<std::uint32_t>(1u, config_.viewportHeight),
+                1.0f);
+        }
+    }
+
+    if (view_) {
+        if (IRenderContext* rc = windowHost_.RenderContext()) {
+            view_->SetRenderDevice(rc->SharedDevice());
+        }
+        view_->SetStandaloneSelfBackdropCapture(true);
+        view_->AttachVisualWorld(&world_, &drawBuffer_);
+        windowHost_.BindView(view_.get());
     }
 
     initialized_ = true;
@@ -1397,7 +1436,7 @@ bool AeroAppHost::MountScriptRootObject(ObjectRef candidate) {
 
     if (world_.Root().IsValid()) {
         const bool hasLiveWin = !config_.headless && windowHost_.IsInitialized() &&
-            windowHost_.Mode() != NativeWindowMode::HeadlessSoftware &&
+            !windowHost_.IsHeadless() &&
             windowHost_.Width() > 0u && windowHost_.Height() > 0u;
         float initW = static_cast<float>(std::max<std::uint32_t>(1u, config_.viewportWidth));
         float initH = static_cast<float>(std::max<std::uint32_t>(1u, config_.viewportHeight));
@@ -1928,7 +1967,7 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
 
     // 7. Depth-bucket layout pass (measure/arrange/3D world transforms)
     const bool hasLiveWindow = !config_.headless && windowHost_.IsInitialized() &&
-        windowHost_.Mode() != NativeWindowMode::HeadlessSoftware &&
+        !windowHost_.IsHeadless() &&
         windowHost_.Width() > 0u && windowHost_.Height() > 0u;
     float vpW = static_cast<float>(std::max<std::uint32_t>(1u, config_.viewportWidth));
     float vpH = static_cast<float>(std::max<std::uint32_t>(1u, config_.viewportHeight));
@@ -2003,6 +2042,19 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
             renderTree_.SetRootDpiScale(1.0f);
         }
         desktopHost_.NotifyDirtyLayout();
+        if (view_) {
+            const float vDpi = hasLiveWindow
+                ? ((windowHost_.Mode() == NativeWindowMode::Win32GdiSoftware) ? 1.0f : std::max(0.25f, windowHost_.DpiScale()))
+                : 1.0f;
+            const std::uint32_t vW = hasLiveWindow
+                ? ((windowHost_.Mode() == NativeWindowMode::Win32GdiSoftware) ? windowHost_.LogicalWidth() : windowHost_.Width())
+                : std::max<std::uint32_t>(1u, config_.viewportWidth);
+            const std::uint32_t vH = hasLiveWindow
+                ? ((windowHost_.Mode() == NativeWindowMode::Win32GdiSoftware) ? windowHost_.LogicalHeight() : windowHost_.Height())
+                : std::max<std::uint32_t>(1u, config_.viewportHeight);
+            view_->Resize(vW, vH, vDpi);
+            view_->ForceSync();
+        }
         if (!willTickWindowHost) {
             logTrace("TickUi RenderRecord");
             desktopHost_.TickUi(0.0f, UiPhase_RenderRecord);
@@ -2058,9 +2110,12 @@ bool AeroAppHost::RenderHeadlessRgba(
          (windowHost_.Width() != width || windowHost_.Height() != height));
     StepFrame(0.0f, mustForce);
     if (windowHost_.IsInitialized() &&
-        windowHost_.Mode() == NativeWindowMode::HeadlessSoftware &&
         windowHost_.Width() == width &&
         windowHost_.Height() == height) {
+        if (view_) {
+            view_->Resize(width, height, 1.0f);
+            view_->ForceSync();
+        }
         (void)windowHost_.TickAndPresentFrame(0.0f, true, UiPhase_RenderRecord);
     }
 
@@ -2125,7 +2180,7 @@ bool AeroAppHost::SaveScreenshotPpm(
     std::uint32_t width,
     std::uint32_t height) {
     const bool hasLiveWindow = !config_.headless && windowHost_.IsInitialized() &&
-        windowHost_.Mode() != NativeWindowMode::HeadlessSoftware &&
+        !windowHost_.IsHeadless() &&
         windowHost_.Width() > 0u && windowHost_.Height() > 0u;
     std::vector<std::uint8_t> rgba;
     if (width == 0u && height == 0u && hasLiveWindow) {
@@ -2168,18 +2223,12 @@ bool AeroAppHost::SaveScreenshotPpm(
 
 bool AeroAppHost::RegisterExternalViewportTexture(
     std::string_view uriKey,
-    std::uint32_t externalGpuHandle,
-    std::uint32_t width,
-    std::uint32_t height,
-    bool flipY,
+    const NativeTextureHandle& externalHandle,
     std::vector<std::uint8_t> fallbackRgbaPixels) {
     UIResourceStore& store = resourceStore_ ? *resourceStore_ : UIResourceStore::Default();
-    const ImageAtlasEntry* entry = store.Images().RegisterExternalGpuTexture(
+    const ImageAtlasEntry* entry = store.Images().RegisterExternalTexture(
         uriKey,
-        externalGpuHandle,
-        width,
-        height,
-        flipY,
+        externalHandle,
         std::move(fallbackRgbaPixels));
     if (entry != nullptr) {
         if (world_.Root().IsValid()) {
@@ -2188,6 +2237,27 @@ bool AeroAppHost::RegisterExternalViewportTexture(
         return true;
     }
     return false;
+}
+
+bool AeroAppHost::RegisterExternalViewportTexture(
+    std::string_view uriKey,
+    std::uint32_t externalGpuHandle,
+    std::uint32_t width,
+    std::uint32_t height,
+    bool flipY,
+    std::vector<std::uint8_t> fallbackRgbaPixels) {
+    NativeTextureHandle handle{};
+    handle.backend = BackendKind::OpenGL;
+    handle.primary = static_cast<std::uintptr_t>(externalGpuHandle);
+    handle.descriptor = 0u;
+    handle.format = TextureFormat::RGBA8_UNORM;
+    handle.width = width;
+    handle.height = height;
+    handle.mipLevels = 1u;
+    handle.isSrgb = false;
+    handle.isPremultiplied = true;
+    handle.flipY = flipY;
+    return RegisterExternalViewportTexture(uriKey, handle, std::move(fallbackRgbaPixels));
 }
 
 bool AeroAppHost::UnregisterExternalViewportTexture(std::string_view uriKey) noexcept {
@@ -2338,7 +2408,7 @@ std::uint64_t AeroAppHost::RunWindowedLoop(std::uint64_t maxFrames) {
         config_.viewportHeight = h;
 
         const bool hasLiveWin = !config_.headless && windowHost_.IsInitialized() &&
-            windowHost_.Mode() != NativeWindowMode::HeadlessSoftware &&
+            !windowHost_.IsHeadless() &&
             windowHost_.Width() > 0u && windowHost_.Height() > 0u;
         float liveVpW = static_cast<float>(w);
         float liveVpH = static_cast<float>(h);
@@ -2353,17 +2423,20 @@ std::uint64_t AeroAppHost::RunWindowedLoop(std::uint64_t maxFrames) {
         const bool osEventsArrived = (windowHost_.Telemetry().osEventsTranslated != prevOsEvents);
 
         bool followUpDirty = viewportChanged || osEventsArrived || windowHost_.NeedsPresent();
+        const float configuredFixedDt = (config_.fixedDtSeconds > 0.0f) ? config_.fixedDtSeconds : 0.016f;
         if (simTickCallback_) {
             domains_.setActiveDomain(DomainKind::SimDeterministic);
-            simTickCallback_(0.016f, *this);
+            simTickCallback_(configuredFixedDt, *this);
             domains_.setActiveDomain(DomainKind::UiPresentation);
             followUpDirty = true;
         }
-        float activeStepDt = 0.016f;
+        float activeStepDt = configuredFixedDt;
         if (!idleAllowed || scheduledWakeDue) {
             const auto now = std::chrono::steady_clock::now();
             if (!idleAllowed) {
-                if (hasLastActiveTick) {
+                if (config_.fixedDtSeconds > 0.0f) {
+                    activeStepDt = config_.fixedDtSeconds;
+                } else if (hasLastActiveTick) {
                     activeStepDt = std::clamp(
                         std::chrono::duration<float>(now - lastActiveTick).count(),
                         0.001f,
@@ -2385,8 +2458,8 @@ std::uint64_t AeroAppHost::RunWindowedLoop(std::uint64_t maxFrames) {
                     }
                 }
             }
-            float timerDt = 0.016f;
-            if (hasLastFrameTick) {
+            float timerDt = configuredFixedDt;
+            if (config_.fixedDtSeconds <= 0.0f && hasLastFrameTick) {
                 timerDt = std::clamp(
                     std::chrono::duration<float>(now - lastFrameTick).count(),
                     0.001f,
@@ -2516,6 +2589,9 @@ void AeroAppHost::RunUiHeapGcMaintenance(std::int32_t idleBudgetMs, bool sweepDe
 }
 
 void AeroAppHost::Shutdown() noexcept {
+    if (view_) {
+        view_->SetRenderDevice(nullptr);
+    }
     if (windowHost_.IsInitialized()) {
         windowHost_.Shutdown();
     }

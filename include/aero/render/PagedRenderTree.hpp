@@ -15,6 +15,7 @@
 #include "aero/asset/MtsdfPathBaker.hpp"
 #include "aero/drawing/Geometry.hpp"
 #include "aero/render/FontAtlas.hpp"
+#include "aero/render/RenderDevice.hpp"
 
 namespace aero {
 
@@ -74,6 +75,7 @@ enum CommandPageFlags : std::uint32_t {
     CommandPageFlag_None = 0u,
     CommandPageFlag_ScissorClipActive = 1u << 0u,
     CommandPageFlag_HasPerspective3D = 1u << 1u,
+    CommandPageFlag_CustomShader = 1u << 2u,
 };
 
 struct CommandPageHeader {
@@ -91,12 +93,23 @@ struct CommandPageHeader {
     std::uint32_t flags = 0;
     std::uint32_t textureId = 0u; // 0 = default font/UI Skyline atlas, >0 = standalone texture handle
     std::uint32_t blendMode = 0u;
-    std::uint32_t reserved = 0u;
+    std::uint32_t customBrushId = 0u; // 0 = UberUi, >0 = 1-based index into customBrushStates_
 
     [[nodiscard]] constexpr std::uint32_t TextureId() const noexcept { return textureId; }
     constexpr void SetTextureId(std::uint32_t texId) noexcept { textureId = texId; }
     [[nodiscard]] constexpr std::uint32_t BlendMode() const noexcept { return blendMode; }
     constexpr void SetBlendMode(std::uint32_t bm) noexcept { blendMode = bm; }
+    [[nodiscard]] constexpr std::uint32_t CustomBrushId() const noexcept { return customBrushId; }
+    constexpr void SetCustomBrushId(std::uint32_t id) noexcept { customBrushId = id; }
+};
+
+struct CustomBrushBatchState {
+    std::uint64_t shaderKey = 0u;
+    CustomShaderHandle externalShader{};
+    std::uint32_t textureId0 = 0u;
+    std::uint32_t textureId1 = 0u;
+    std::array<std::uint8_t, 128> userParams{};
+    std::uint8_t userParamBytes = 0u;
 };
 
 static_assert(sizeof(CommandPageHeader) == 64, "CommandPageHeader must be exactly 64 bytes.");
@@ -152,6 +165,7 @@ struct RenderNodeDescriptor {
     bool isHollowBorder = false;        // True when node renders an independent hollow BorderBrush/Stroke ring
     bool isEllipseShape = false;        // True when GradientRoundedRect clips to analytical SDF Ellipse
     std::uint32_t textureId = 0u;
+    std::uint32_t customBrushId = 0u;
     std::uint32_t gradientBrushId = 0u; // Non-zero GradientBrushRegistry ID for AeroPrimType::GradientRoundedRect
     std::uint64_t mtsdfPathHash = 0;
     const void* sourceElement = nullptr;
@@ -537,6 +551,36 @@ public:
         const void* owner,
         std::uint32_t textureId);
 
+    // Allocate a 4-vertex CustomShader quad (b1 UserParams <= 128B + up to 2 textures t0/t1)
+    std::uint32_t AllocateCustomBrushNode(
+        float x,
+        float y,
+        float width,
+        float height,
+        float u0,
+        float v0,
+        float u1,
+        float v1,
+        const Color& tintColor,
+        float opacity,
+        const void* owner,
+        std::uint64_t shaderKey,
+        const void* userParamsData,
+        std::uint8_t userParamBytes,
+        std::uint32_t textureId0,
+        std::uint32_t textureId1 = 0u,
+        CustomShaderHandle externalShader = {});
+
+    [[nodiscard]] const CustomBrushBatchState* GetCustomBrushState(std::uint32_t customBrushId) const noexcept {
+        if (customBrushId == 0u || customBrushId > customBrushStates_.size()) {
+            return nullptr;
+        }
+        return &customBrushStates_[customBrushId - 1u];
+    }
+
+    void SetUseGpuCustomShaders(bool enabled) noexcept { useGpuCustomShaders_ = enabled; }
+    [[nodiscard]] bool UseGpuCustomShaders() const noexcept { return useGpuCustomShaders_; }
+
     // Allocate a 4-vertex analytical SDF radial arc / ring / gauge quad (0 CPU tessellation)
     std::uint32_t AllocateRadialArcNode(
         float x,
@@ -699,7 +743,8 @@ private:
         std::uint32_t neededVertices,
         const Rect& clipRect,
         bool clipActive,
-        std::uint32_t textureId = 0u);
+        std::uint32_t textureId = 0u,
+        std::uint32_t customBrushId = 0u);
     float* EnsureWritablePageClipW(std::size_t pageIndex);
     void WriteQuadVertices(RenderNodeDescriptor& node) noexcept;
     void ZeroOutNodeVertices(RenderNodeDescriptor& node) noexcept;
@@ -756,6 +801,9 @@ private:
     UIResourceStore* resourceStore_ = nullptr;
     Rect activeClipRect_{0.0f, 0.0f, 16384.0f, 16384.0f};
     bool activeClipEnabled_ = false;
+    bool activeLocal3DClipEnabled_ = false;
+    Rect activeLocal3DClipRect_{};
+    Matrix2D activeLocal3DClipRefWorld2D_{};
     BlendingMode activeBlendMode_ = BlendingMode::Normal;
     std::vector<CommandPage> pages_;
     std::vector<Rect> pageScreenBounds_;
@@ -785,6 +833,8 @@ private:
     };
 
     std::vector<BlurLayerSpan> blurLayerSpans_;
+    std::vector<CustomBrushBatchState> customBrushStates_;
+    bool useGpuCustomShaders_ = true;
     std::unordered_map<std::uint32_t, StandaloneTextRunRecord> standaloneTextRuns_;
     mutable std::atomic<bool> preCachedGlyphsReady_{false};
     mutable std::mutex preCachedGlyphsMutex_;

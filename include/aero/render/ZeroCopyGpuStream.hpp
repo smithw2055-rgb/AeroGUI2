@@ -37,6 +37,7 @@ struct GpuClipDrawBatch {
     std::uint32_t pageCount = 0;
     std::uint32_t vertexCount = 0;
     std::uint32_t textureId = 0; // 0 = default font/UI Skyline atlas, >0 = standalone texture handle
+    std::uint32_t customBrushId = 0; // 0 = UberUi, >0 = PagedRenderTree CustomBrush state index
     BlendingMode blendMode = BlendingMode::Normal;
     bool scissorActive = false;
     Rect scissorRect{0.0f, 0.0f, 16384.0f, 16384.0f};

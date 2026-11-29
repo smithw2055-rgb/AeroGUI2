@@ -85,6 +85,10 @@ public class TextBoxBase : Control {
         MinHeight = 32.0f;
         _caretBrush = new SolidColorBrush("#FFF1F5F9");
         _selectionBrush = new SolidColorBrush("#663B82F6");
+        Cursor = CursorKind.IBeam;
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Visual_SetTextInputFlags(__nativeHandle, true);
+        }
     }
 
     public override string GetTypeName() { return "TextBoxBase"; }
@@ -99,7 +103,15 @@ public class TextBoxBase : Control {
 
     public bool IsReadOnly {
         get { return _isReadOnly; }
-        set { _isReadOnly = value; BumpPropEpoch(); RefreshTextVisual(); SyncImeState(); }
+        set {
+            _isReadOnly = value;
+            if (ParseUtil.IsValidHandle(__nativeHandle)) {
+                Visual_SetTextInputFlags(__nativeHandle, !value);
+            }
+            BumpPropEpoch();
+            RefreshTextVisual();
+            SyncImeState();
+        }
     }
     protected virtual bool IsMultilineLayout() { return _acceptsReturn; }
 
