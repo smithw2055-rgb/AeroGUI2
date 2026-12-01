@@ -75,8 +75,10 @@ const std::unordered_map<std::uint32_t, std::uint8_t>& CoreRivPropTypes() {
         {104,2},{105,2},{106,2},{107,2},{108,2},{109,2},{110,0},{111,0},{112,0},{113,0},{114,2},{115,2},
         {116,2},{117,0},{119,0},{120,0},{121,0},{122,0},{123,2},{124,2},{125,0},{126,2},{127,2},{128,0},
         {129,0},{138,1},{140,2},{141,0},{149,0},{151,0},{152,0},{153,0},{155,0},{156,0},{157,2},{158,0},
-        {160,0},{161,2},{162,2},{163,2},{164,0},{172,2},{173,0},{179,0},{180,0},{181,0},{188,0},{189,0},
-        {190,2},{192,0},{193,2},{196,0},{197,0},{198,0},{199,2},{200,2},{201,0},{202,2},{236,0},{237,0},{238,2},{239,0}
+        {160,0},{161,2},{162,2},{163,2},{164,0},{165,0},{166,2},{167,0},{168,0},{172,2},{173,0},{174,0},{175,0},
+        {177,2},{178,0},{179,0},{180,0},{181,0},{188,0},{189,0},{190,2},{192,0},{193,2},{196,0},{197,0},{198,0},
+        {199,2},{200,2},{201,0},{202,2},{206,0},{215,2},{216,2},{223,1},{224,0},{225,0},{227,0},{228,0},{229,2},
+        {236,0},{237,0},{238,2},{239,0},{240,0},{363,2},{364,0},{365,0},{372,2},{373,2},{380,2},{381,2},{389,0}
     };
     return kMap;
 }
@@ -89,8 +91,10 @@ const std::unordered_map<std::uint32_t, std::uint8_t>& CoreRivPropTypes() {
     case 40u: case 41u: case 42u: case 43u: case 44u: case 45u: case 46u: case 47u:
     case 48u: case 49u: case 50u: case 52u: case 53u: case 56u: case 57u: case 58u:
     case 59u: case 61u: case 62u: case 63u: case 64u: case 65u: case 67u: case 68u:
-    case 69u: case 70u: case 71u: case 73u: case 74u: case 78u: case 84u: case 87u:
-    case 88u: case 89u: case 92u: case 95u: case 96u: case 98u: case 123u: case 124u:
+    case 69u: case 70u: case 71u: case 73u: case 74u: case 75u: case 77u: case 78u:
+    case 81u: case 82u: case 83u: case 84u: case 87u: case 88u: case 89u: case 92u:
+    case 95u: case 96u: case 98u: case 100u: case 108u: case 109u: case 114u: case 115u:
+    case 117u: case 118u: case 123u: case 124u: case 126u: case 128u: case 165u:
     case 8064u:
         return true;
     default:
@@ -99,13 +103,15 @@ const std::unordered_map<std::uint32_t, std::uint8_t>& CoreRivPropTypes() {
 }
 
 [[nodiscard]] MotionMat2D MatMul(const MotionMat2D& a, const MotionMat2D& b) noexcept {
+    // Row-major 2D affine multiply matching UnifiedMotionRuntime & VisualRenderAdapter:
+    // p' = (m00*x + m01*y + tx, m10*x + m11*y + ty)
     MotionMat2D r{};
-    r.m00 = a.m00 * b.m00 + a.m10 * b.m01;
-    r.m01 = a.m01 * b.m00 + a.m11 * b.m01;
-    r.m10 = a.m00 * b.m10 + a.m10 * b.m11;
-    r.m11 = a.m01 * b.m10 + a.m11 * b.m11;
-    r.tx = a.m00 * b.tx + a.m10 * b.ty + a.tx;
-    r.ty = a.m01 * b.tx + a.m11 * b.ty + a.ty;
+    r.m00 = a.m00 * b.m00 + a.m01 * b.m10;
+    r.m01 = a.m00 * b.m01 + a.m01 * b.m11;
+    r.m10 = a.m10 * b.m00 + a.m11 * b.m10;
+    r.m11 = a.m10 * b.m01 + a.m11 * b.m11;
+    r.tx = a.m00 * b.tx + a.m01 * b.ty + a.tx;
+    r.ty = a.m10 * b.tx + a.m11 * b.ty + a.ty;
     return r;
 }
 
@@ -120,8 +126,8 @@ const std::unordered_map<std::uint32_t, std::uint8_t>& CoreRivPropTypes() {
     r.m01 = -m.m01 * id;
     r.m10 = -m.m10 * id;
     r.m11 = m.m00 * id;
-    r.tx = -(r.m00 * m.tx + r.m10 * m.ty);
-    r.ty = -(r.m01 * m.tx + r.m11 * m.ty);
+    r.tx = -(r.m00 * m.tx + r.m01 * m.ty);
+    r.ty = -(r.m10 * m.tx + r.m11 * m.ty);
     return r;
 }
 
@@ -404,11 +410,19 @@ bool CompileIntoBuilder(
             nd.parentNodeIdx = (i == 0u) ? kMotionInvalidIndex : (nodeBase + o.GetU(5u, 0u));
             if (tk == 40u || tk == 41u) nd.kind = MotionNodeKind::Bone;
             else if (tk == 3u) nd.kind = MotionNodeKind::Shape;
+            else if (tk == 100u) nd.kind = MotionNodeKind::ImageMesh;
             else if (tk == 92u) nd.kind = MotionNodeKind::NestedArtboard;
             else nd.kind = MotionNodeKind::Group;
 
             nd.x = (tk == 41u) ? o.GetF(90u, 0.0f) : o.GetF(13u, 0.0f);
             nd.y = (tk == 41u) ? o.GetF(91u, 0.0f) : o.GetF(14u, 0.0f);
+            if (tk == 40u && i > 0u) {
+                const std::uint32_t pid = o.GetU(5u, 0u);
+                if (pid < compEnd && (objs[pid].typeKey == 40u || objs[pid].typeKey == 41u)) {
+                    nd.x = objs[pid].GetF(89u, 0.0f);
+                    nd.y = 0.0f;
+                }
+            }
             nd.rotationRad = o.GetF(15u, 0.0f);
             nd.scaleX = o.GetF(16u, 1.0f);
             nd.scaleY = o.GetF(17u, 1.0f);
@@ -484,29 +498,33 @@ bool CompileIntoBuilder(
                             pv.inX = objs[vc].GetF(26u, 0.0f);
                         } else if (vtk == 6u) {
                             pv.vertexFlags |= 4u;
-                            pv.inX = objs[vc].GetF(84u, 0.0f);
-                            pv.inY = objs[vc].GetF(85u, 0.0f);
-                            pv.outX = objs[vc].GetF(86u, 0.0f);
-                            pv.outY = objs[vc].GetF(87u, 0.0f);
+                            const float inR = objs[vc].GetF(84u, 0.0f);
+                            const float inD = objs[vc].GetF(85u, 0.0f);
+                            const float outR = objs[vc].GetF(86u, 0.0f);
+                            const float outD = objs[vc].GetF(87u, 0.0f);
+                            pv.inX = std::cos(inR) * inD;
+                            pv.inY = std::sin(inR) * inD;
+                            pv.outX = std::cos(outR) * outD;
+                            pv.outY = std::sin(outR) * outD;
                         } else if (vtk == 34u) {
                             pv.vertexFlags |= 2u;
                             const float rot = objs[vc].GetF(79u, 0.0f);
                             const float inD = objs[vc].GetF(80u, 0.0f);
                             const float outD = objs[vc].GetF(81u, 0.0f);
                             const float c = std::cos(rot), s = std::sin(rot);
-                            pv.inX = pv.x - c * inD;
-                            pv.inY = pv.y - s * inD;
-                            pv.outX = pv.x + c * outD;
-                            pv.outY = pv.y + s * outD;
+                            pv.inX = -c * inD;
+                            pv.inY = -s * inD;
+                            pv.outX = c * outD;
+                            pv.outY = s * outD;
                         } else if (vtk == 35u) {
                             pv.vertexFlags |= 1u;
                             const float rot = objs[vc].GetF(82u, 0.0f);
                             const float dist = objs[vc].GetF(83u, 0.0f);
                             const float c = std::cos(rot), s = std::sin(rot);
-                            pv.inX = pv.x - c * dist;
-                            pv.inY = pv.y - s * dist;
-                            pv.outX = pv.x + c * dist;
-                            pv.outY = pv.y + s * dist;
+                            pv.inX = -c * dist;
+                            pv.inY = -s * dist;
+                            pv.outX = c * dist;
+                            pv.outY = s * dist;
                         }
                         for (std::size_t wc : childrenOf[vc]) {
                             const std::uint32_t wtk = objs[wc].typeKey;
@@ -556,26 +574,180 @@ bool CompileIntoBuilder(
                 nd.paintsRange = {pntStart, static_cast<std::uint32_t>(b.paints.size()) - pntStart};
             }
 
-            // Transform Constraints (Extension CNST)
-            if (tk == 87u || tk == 88u || tk == 89u) {
+            // ImageMesh (tk == 100u Image -> child tk == 109u Mesh -> tk == 108u MeshVertex + tk == 43u Skin/44u Tendon/45u Weight)
+            if (tk == 100u) {
+                for (std::size_t mc : childrenOf[i]) {
+                    if (objs[mc].typeKey != 109u) continue;
+                    MotionMeshDef md{};
+                    md.ownerNodeIdx = nodeBase + static_cast<std::uint32_t>(i);
+                    const std::string_view imgName = o.GetS(4u);
+                    if (!imgName.empty()) {
+                        md.imageAssetUri = b.InternString(imgName);
+                    }
+
+                    // Skin + Tendons attached to Mesh
+                    const std::uint32_t sbStart = static_cast<std::uint32_t>(b.skinBones.size());
+                    for (std::size_t sc : childrenOf[mc]) {
+                        if (objs[sc].typeKey != 43u) continue;
+                        MotionMat2D skinBind{
+                            objs[sc].GetF(104u, 1.0f), objs[sc].GetF(106u, 0.0f),
+                            objs[sc].GetF(105u, 0.0f), objs[sc].GetF(107u, 1.0f),
+                            objs[sc].GetF(108u, 0.0f), objs[sc].GetF(109u, 0.0f)};
+                        MotionSkinBoneDef zeroBone{};
+                        zeroBone.boneNodeIdx = kMotionInvalidIndex;
+                        b.skinBones.push_back(zeroBone);
+                        for (std::size_t tc : childrenOf[sc]) {
+                            if (objs[tc].typeKey != 44u) continue;
+                            MotionSkinBoneDef sb{};
+                            const std::uint32_t bid = objs[tc].GetU(95u, 0u);
+                            sb.boneNodeIdx = (bid < compEnd) ? (nodeBase + bid) : kMotionInvalidIndex;
+                            MotionMat2D tBind{
+                                objs[tc].GetF(96u, 1.0f), objs[tc].GetF(98u, 0.0f),
+                                objs[tc].GetF(97u, 0.0f), objs[tc].GetF(99u, 1.0f),
+                                objs[tc].GetF(100u, 0.0f), objs[tc].GetF(101u, 0.0f)};
+                            sb.invBindMulSkinBind = MatMul(MatInv(tBind), skinBind);
+                            b.skinBones.push_back(sb);
+                        }
+                        break;
+                    }
+                    md.skinBonesRange = {sbStart, static_cast<std::uint32_t>(b.skinBones.size()) - sbStart};
+
+                    // Mesh vertices + optional per-vertex Weight (tk == 45u)
+                    const std::uint32_t mvStart = static_cast<std::uint32_t>(b.meshVertices.size());
+                    for (std::size_t vc : childrenOf[mc]) {
+                        if (objs[vc].typeKey != 108u) continue;
+                        MotionMeshVertexDef mv{};
+                        mv.x = objs[vc].GetF(24u, 0.0f);
+                        mv.y = objs[vc].GetF(25u, 0.0f);
+                        mv.u = objs[vc].GetF(215u, 0.0f);
+                        mv.v = objs[vc].GetF(216u, 0.0f);
+                        for (std::size_t wc : childrenOf[vc]) {
+                            if (objs[wc].typeKey != 45u) continue;
+                            const std::uint32_t wp = objs[wc].GetU(102u, 255u);
+                            const std::uint32_t ip = objs[wc].GetU(103u, 1u);
+                            for (int bi = 0; bi < 4; ++bi) {
+                                mv.boneWeight[bi] = static_cast<std::uint8_t>((wp >> (bi * 8)) & 0xFFu);
+                                mv.boneIdx[bi] = static_cast<std::uint16_t>((ip >> (bi * 8)) & 0xFFu);
+                            }
+                            break;
+                        }
+                        b.meshVertices.push_back(mv);
+                    }
+                    md.verticesRange = {mvStart, static_cast<std::uint32_t>(b.meshVertices.size()) - mvStart};
+
+                    // Triangle indices encoded as VarUint stream in property 223
+                    const std::uint32_t miStart = static_cast<std::uint32_t>(b.meshIndices.size());
+                    const std::string_view triBytes = objs[mc].GetS(223u);
+                    if (!triBytes.empty()) {
+                        const auto* raw = reinterpret_cast<const std::uint8_t*>(triBytes.data());
+                        std::size_t tpos = 0u;
+                        std::uint64_t idxVal = 0u;
+                        while (tpos < triBytes.size() && ReadVarUint(raw, triBytes.size(), tpos, idxVal)) {
+                            b.meshIndices.push_back(static_cast<std::uint16_t>(idxVal));
+                        }
+                    }
+                    md.indicesRange = {miStart, static_cast<std::uint32_t>(b.meshIndices.size()) - miStart};
+                    if (md.verticesRange.count > 0u && md.indicesRange.count >= 3u) {
+                        b.meshes.push_back(md);
+                    }
+                }
+            }
+
+            // Constraints (Extension CNST):
+            //   81=IKConstraint, 82=DistanceConstraint, 83=TransformConstraint,
+            //   87=TranslationConstraint, 88=ScaleConstraint, 89=RotationConstraint, 165=FollowPathConstraint
+            if (tk == 81u || tk == 82u || tk == 83u || tk == 87u || tk == 88u || tk == 89u || tk == 165u) {
                 const std::uint32_t pid = o.GetU(5u, 0u);
                 if (pid > 0u && pid < compEnd) {
-                    MotionConstraintDef c{};
-                    c.kind = (tk == 87u) ? MotionConstraintKind::Translation
-                           : (tk == 88u) ? MotionConstraintKind::Scale
-                                         : MotionConstraintKind::Rotation;
-                    c.ownerNodeIdx = nodeBase + pid;
                     const std::uint32_t tid = o.GetU(173u, kMotionInvalidIndex);
-                    c.targetNodeIdx = (tid < compEnd) ? (nodeBase + tid) : kMotionInvalidIndex;
-                    c.strength = o.GetF(172u, 1.0f);
-                    c.copyFactorX = o.GetF(190u, 1.0f);
-                    c.copyFactorY = o.GetF(193u, 1.0f);
-                    c.srcSpace = static_cast<std::uint8_t>(o.GetU(179u, 0u));
-                    c.dstSpace = static_cast<std::uint8_t>(o.GetU(180u, 0u));
-                    if (o.GetU(188u, 0u) != 0u) c.flags |= 1u;
-                    if (o.GetU(189u, 1u) != 0u) c.flags |= 2u;
-                    if (o.GetU(192u, 1u) != 0u) c.flags |= 4u;
-                    b.constraints.push_back(c);
+                    const std::uint32_t targetGlobal = (tid < compEnd) ? (nodeBase + tid) : kMotionInvalidIndex;
+                    const float strength = o.GetF(172u, 1.0f);
+
+                    if (tk == 81u) {
+                        // Rive IKConstraint: attached to tip/lower bone; parentBoneCount>=1 links parent as upper bone
+                        MotionConstraintDef c{};
+                        c.kind = MotionConstraintKind::IkTwoBone;
+                        const std::uint32_t lowerGlobal = nodeBase + pid;
+                        const std::uint32_t upperLocal = objs[pid].GetU(5u, 0u);
+                        if (upperLocal > 0u && upperLocal < compEnd) {
+                            c.ownerNodeIdx = nodeBase + upperLocal;
+                            c.auxNodeIdx = lowerGlobal;
+                        } else {
+                            c.ownerNodeIdx = lowerGlobal;
+                            c.auxNodeIdx = kMotionInvalidIndex;
+                        }
+                        c.targetNodeIdx = targetGlobal;
+                        c.strength = strength;
+                        if (o.GetU(174u, 0u) != 0u) {
+                            c.flags |= 8u; // invertBend
+                        }
+                        b.constraints.push_back(c);
+                    } else if (tk == 82u) {
+                        // Rive DistanceConstraint: modeValue 0=Closer (max), 1=Further (min), 2=Exact (min==max)
+                        MotionConstraintDef c{};
+                        c.kind = MotionConstraintKind::Distance;
+                        c.ownerNodeIdx = nodeBase + pid;
+                        c.targetNodeIdx = targetGlobal;
+                        c.strength = strength;
+                        const float dist = std::max(0.0f, o.GetF(177u, 100.0f));
+                        const std::uint32_t mode = o.GetU(178u, 0u);
+                        if (mode == 0u) {
+                            c.minVal = 0.0f;
+                            c.maxVal = dist;
+                        } else if (mode == 1u) {
+                            c.minVal = dist;
+                            c.maxVal = 0.0f;
+                        } else {
+                            c.minVal = dist;
+                            c.maxVal = dist;
+                        }
+                        b.constraints.push_back(c);
+                    } else if (tk == 83u) {
+                        // Rive TransformConstraint -> Translation + Rotation + Scale constraints
+                        const std::uint8_t srcSp = static_cast<std::uint8_t>(o.GetU(179u, 0u));
+                        const std::uint8_t dstSp = static_cast<std::uint8_t>(o.GetU(180u, 0u));
+                        const MotionConstraintKind kinds[3]{
+                            MotionConstraintKind::Translation,
+                            MotionConstraintKind::Rotation,
+                            MotionConstraintKind::Scale};
+                        for (MotionConstraintKind mk : kinds) {
+                            MotionConstraintDef c{};
+                            c.kind = mk;
+                            c.ownerNodeIdx = nodeBase + pid;
+                            c.targetNodeIdx = targetGlobal;
+                            c.strength = strength;
+                            c.srcSpace = srcSp;
+                            c.dstSpace = dstSp;
+                            c.flags = 6u; // copyX | copyY
+                            b.constraints.push_back(c);
+                        }
+                    } else if (tk == 165u) {
+                        MotionConstraintDef c{};
+                        c.kind = MotionConstraintKind::FollowPath;
+                        c.ownerNodeIdx = nodeBase + pid;
+                        c.targetNodeIdx = targetGlobal;
+                        c.strength = strength;
+                        c.copyFactorX = o.GetF(363u, 0.0f);
+                        if (o.GetU(364u, 1u) != 0u) c.flags |= 2u;
+                        if (o.GetU(365u, 0u) != 0u) c.flags |= 1u;
+                        b.constraints.push_back(c);
+                    } else {
+                        MotionConstraintDef c{};
+                        c.kind = (tk == 87u) ? MotionConstraintKind::Translation
+                               : (tk == 88u) ? MotionConstraintKind::Scale
+                                             : MotionConstraintKind::Rotation;
+                        c.ownerNodeIdx = nodeBase + pid;
+                        c.targetNodeIdx = targetGlobal;
+                        c.strength = strength;
+                        c.copyFactorX = o.GetF(190u, 1.0f);
+                        c.copyFactorY = o.GetF(193u, 1.0f);
+                        c.srcSpace = static_cast<std::uint8_t>(o.GetU(179u, 0u));
+                        c.dstSpace = static_cast<std::uint8_t>(o.GetU(180u, 0u));
+                        if (o.GetU(188u, 0u) != 0u) c.flags |= 1u;
+                        if (o.GetU(189u, 1u) != 0u) c.flags |= 2u;
+                        if (o.GetU(192u, 1u) != 0u) c.flags |= 4u;
+                        b.constraints.push_back(c);
+                    }
                 }
             }
         }
@@ -593,7 +765,7 @@ bool CompileIntoBuilder(
         const std::uint32_t roStart = static_cast<std::uint32_t>(b.u32Indices.size());
         for (std::size_t i = compEnd; i-- > 1u;) {
             const std::uint32_t tk = objs[i].typeKey;
-            if (tk == 3u || tk == 92u) {
+            if (tk == 3u || tk == 92u || tk == 100u) {
                 b.u32Indices.push_back(nodeBase + static_cast<std::uint32_t>(i));
             }
         }
@@ -729,6 +901,7 @@ bool CompileIntoBuilder(
                 struct TempState {
                     MotionSmStateDef def{};
                     std::vector<TempTrans> transitions;
+                    std::vector<MotionSmBlendEntryDef> blendEntries;
                 };
                 std::vector<TempState> tmpStates;
                 std::uint32_t entryIdx = 0u;
@@ -737,7 +910,7 @@ bool CompileIntoBuilder(
                 std::size_t p = k + 1u;
                 for (; p < objs.size(); ++p) {
                     const std::uint32_t tk = objs[p].typeKey;
-                    if (tk == 57u || tk == 53u) break;
+                    if (tk == 57u || tk == 53u || tk == 114u) break;
                     if (tk == 61u || tk == 62u || tk == 63u || tk == 64u || tk == 73u || tk == 74u) {
                         TempState ts{};
                         if (tk == 63u) {
@@ -750,6 +923,7 @@ bool CompileIntoBuilder(
                             ts.def.kind = MotionSmStateKind::Exit;
                         } else if (tk == 73u) {
                             ts.def.kind = MotionSmStateKind::Blend1D;
+                            ts.def.blendInputIdx = objs[p].GetU(167u, 0u);
                         } else if (tk == 74u) {
                             ts.def.kind = MotionSmStateKind::BlendDirect;
                         } else {
@@ -760,6 +934,16 @@ bool CompileIntoBuilder(
                             }
                         }
                         tmpStates.push_back(std::move(ts));
+                    } else if ((tk == 75u || tk == 77u) && !tmpStates.empty()) {
+                        MotionSmBlendEntryDef be{};
+                        const std::uint32_t localAnimId = objs[p].GetU(165u, 0u);
+                        be.clipIdx = (localAnimId < clipsRange.count) ? (clipBase + localAnimId) : kMotionInvalidIndex;
+                        if (tk == 75u) {
+                            be.thresholdX = objs[p].GetF(166u, 0.0f);
+                        } else {
+                            be.inputIdx = objs[p].GetU(168u, kMotionInvalidIndex);
+                        }
+                        tmpStates.back().blendEntries.push_back(be);
                     } else if ((tk == 65u || tk == 78u) && !tmpStates.empty()) {
                         TempTrans tt{};
                         tt.def.toStateIdx = objs[p].GetU(151u, 0u);
@@ -782,6 +966,10 @@ bool CompileIntoBuilder(
 
                 const std::uint32_t stStart = static_cast<std::uint32_t>(b.smStates.size());
                 for (auto& ts : tmpStates) {
+                    const std::uint32_t beStart = static_cast<std::uint32_t>(b.smBlendEntries.size());
+                    b.smBlendEntries.insert(b.smBlendEntries.end(), ts.blendEntries.begin(), ts.blendEntries.end());
+                    ts.def.blendEntriesRange = {beStart, static_cast<std::uint32_t>(ts.blendEntries.size())};
+
                     const std::uint32_t trStart = static_cast<std::uint32_t>(b.smTransitions.size());
                     for (auto& tt : ts.transitions) {
                         const std::uint32_t cdStart = static_cast<std::uint32_t>(b.smConditions.size());
@@ -799,6 +987,58 @@ bool CompileIntoBuilder(
                 layer.anyStateIdx = anyIdx;
                 layer.statesRange = {stStart, static_cast<std::uint32_t>(tmpStates.size())};
                 b.smLayers.push_back(layer);
+                k = p - 1u;
+            }
+
+            // StateMachine Listeners (tk == 114u) & Actions (115=Trigger, 117=Bool, 118=Number, 126=AlignTarget)
+            const std::uint32_t curSmIdx = static_cast<std::uint32_t>(b.stateMachines.size());
+            for (std::size_t k = i + 1u; k < objs.size(); ++k) {
+                if (objs[k].typeKey == 53u) break;
+                if (objs[k].typeKey != 114u) continue;
+                const StrRef32 lstName = b.InternString(objs[k].GetS(4u));
+                const std::uint32_t targetLocal = objs[k].GetU(224u, kMotionInvalidIndex);
+                const std::uint32_t targetGlobal = (targetLocal < compEnd) ? (nodeBase + targetLocal) : kMotionInvalidIndex;
+                const std::uint8_t evType = static_cast<std::uint8_t>(objs[k].GetU(225u, 0u));
+
+                std::size_t p = k + 1u;
+                bool emittedAction = false;
+                for (; p < objs.size(); ++p) {
+                    const std::uint32_t atk = objs[p].typeKey;
+                    if (atk == 114u || atk == 57u || atk == 53u) break;
+                    if (atk == 115u || atk == 117u || atk == 118u || atk == 126u) {
+                        MotionListenerDef ld{};
+                        ld.name = lstName;
+                        ld.targetNodeIdx = targetGlobal;
+                        ld.stateMachineIdx = curSmIdx;
+                        ld.eventType = evType;
+                        if (atk == 115u) {
+                            ld.actionType = 2u; // FireTrigger
+                            ld.inputIdx = objs[p].GetU(227u, kMotionInvalidIndex);
+                        } else if (atk == 117u) {
+                            ld.actionType = 1u; // SetBool
+                            ld.inputIdx = objs[p].GetU(227u, kMotionInvalidIndex);
+                            ld.value = (objs[p].GetU(228u, 0u) != 0u) ? 1.0f : 0.0f;
+                        } else if (atk == 118u) {
+                            ld.actionType = 0u; // SetNumber
+                            ld.inputIdx = objs[p].GetU(227u, kMotionInvalidIndex);
+                            ld.value = objs[p].GetF(229u, 0.0f);
+                        } else {
+                            ld.actionType = 3u; // AlignTarget
+                            const std::uint32_t alignT = objs[p].GetU(240u, kMotionInvalidIndex);
+                            ld.inputIdx = (alignT < compEnd) ? (nodeBase + alignT) : kMotionInvalidIndex;
+                        }
+                        b.listeners.push_back(ld);
+                        emittedAction = true;
+                    }
+                }
+                if (!emittedAction) {
+                    MotionListenerDef ld{};
+                    ld.name = lstName;
+                    ld.targetNodeIdx = targetGlobal;
+                    ld.stateMachineIdx = curSmIdx;
+                    ld.eventType = evType;
+                    b.listeners.push_back(ld);
+                }
                 k = p - 1u;
             }
             sm.layersRange = {layerStart, static_cast<std::uint32_t>(b.smLayers.size()) - layerStart};
