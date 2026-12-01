@@ -380,6 +380,20 @@ target_link_libraries(aerogui_c_api
 aero_apply_no_rtti_options(aerogui_c_api)
 
 # ============================================================================
+# 3b-2. Optional Motion LiveEdit C ABI (AeroGUI::MotionLiveEdit) [NO RTTI]
+# Isolated from Release/WASM runtime apps; used only by AeroStudio & tests.
+# ============================================================================
+add_library(aerogui_motion_live_edit STATIC
+    src/motion_live_edit/MotionEditorCApi.cpp
+)
+add_library(AeroGUI::MotionLiveEdit ALIAS aerogui_motion_live_edit)
+target_link_libraries(aerogui_motion_live_edit
+    PUBLIC
+        aerogui_visual
+)
+aero_apply_no_rtti_options(aerogui_motion_live_edit)
+
+# ============================================================================
 # 3c. Optional Realscript-Gamepack Bridge (AeroGUI::GamePackBridge) [NO RTTI]
 # ============================================================================
 if(TARGET RealScript::GameRuntime)
@@ -978,6 +992,30 @@ if(AERO_BUILD_TESTS)
         add_test(NAME m6_c_api_c99_test COMMAND m6_c_api_c99_test)
     endif()
 
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_editor_c99_test.c")
+        add_executable(motion_editor_c99_test tests/motion_editor_c99_test.c)
+        target_link_libraries(motion_editor_c99_test PRIVATE aerogui_motion_live_edit)
+        target_compile_definitions(motion_editor_c99_test PRIVATE
+            AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
+        )
+        if(MSVC)
+            target_compile_options(motion_editor_c99_test PRIVATE /TC /std:c11 /W4 /WX /utf-8)
+        else()
+            set_target_properties(motion_editor_c99_test PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
+        endif()
+        add_test(NAME motion_editor_c99_test COMMAND motion_editor_c99_test)
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_editor_live_patch_tests.cpp")
+        add_executable(motion_editor_live_patch_tests tests/motion_editor_live_patch_tests.cpp)
+        target_link_libraries(motion_editor_live_patch_tests PRIVATE aerogui_motion_live_edit)
+        target_compile_definitions(motion_editor_live_patch_tests PRIVATE
+            AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
+        )
+        aero_apply_no_rtti_options(motion_editor_live_patch_tests)
+        add_test(NAME motion_editor_live_patch_tests COMMAND motion_editor_live_patch_tests)
+    endif()
+
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/m6_game_integration_tests.cpp")
         add_executable(m6_game_integration_tests tests/m6_game_integration_tests.cpp)
         target_link_libraries(m6_game_integration_tests PRIVATE aerogui_host aerogui_c_api)
@@ -1008,6 +1046,7 @@ set(_aero_export_targets
     aerogui_render
     aerogui_visual
     aerogui_c_api
+    aerogui_motion_live_edit
     aerogui_host
     aerogui_app_runtime
     aerogui_app
