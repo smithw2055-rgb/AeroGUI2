@@ -68,6 +68,14 @@ void GlRenderDevice::UnmapClipW() {
     impl_->UnmapClipW();
 }
 
+std::uint16_t* GlRenderDevice::MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+    return impl_->MapDynamicIndices(indexCount, outIndexOffset);
+}
+
+void GlRenderDevice::UnmapDynamicIndices() {
+    impl_->UnmapDynamicIndices();
+}
+
 void GlRenderDevice::EndFrame() {
     impl_->EndFrame();
 }

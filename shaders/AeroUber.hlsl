@@ -407,10 +407,15 @@ float4 PSMain(AeroPixelInput pin) : SV_Target {
         return AeroEncodeOutputPremul(float4(gradSample.xyz * pin.color.xyz * outA, outA), u_OutputEncoding, u_PaperWhiteNits, false);
     }
 
-    // 6: DynamicMesh fallback on u_GlyphAndUiAtlas
-    float4 texel = u_GlyphAndUiAtlas.Sample(u_AtlasSampler, pin.uvOrLocal);
+    // 6: DynamicMesh (samples u_ImageAtlas with sRGB/Linear/HDR parity matching TexturedQuad)
+    float4 texel = u_ImageAtlas.Sample(u_ImageSampler, pin.uvOrLocal);
     bool isPremul = (pin.flags & 4u) != 0u;
     float outA = texel.w * pin.color.w;
+    if (u_OutputEncoding != 0u) {
+        float3 linVert = AeroSrgbToLinear(pin.color.xyz);
+        float3 rgb = isPremul ? (texel.xyz * linVert) : (texel.xyz * linVert * outA);
+        return AeroEncodeOutputPremul(float4(rgb, outA), u_OutputEncoding, u_PaperWhiteNits, true);
+    }
     float3 rgb = isPremul ? (texel.xyz * pin.color.xyz) : (texel.xyz * pin.color.xyz * outA);
-    return AeroEncodeOutputPremul(float4(rgb, outA), u_OutputEncoding, u_PaperWhiteNits, false);
+    return float4(rgb, outA);
 }

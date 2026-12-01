@@ -1274,6 +1274,7 @@ void PagedRenderTree::Clear() noexcept {
     pageDirtyFlags_.clear();
     dirtyPageList_.clear();
     blurLayerSpans_.clear();
+    dynamicMeshDraws_.clear();
     customBrushStates_.clear();
     standaloneTextRuns_.clear();
     treeId_ = gNextRenderTreeId.fetch_add(1u, std::memory_order_relaxed);

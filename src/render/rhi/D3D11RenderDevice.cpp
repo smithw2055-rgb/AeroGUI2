@@ -562,6 +562,7 @@ public:
         caps_.supportsBc6To7 = (featureLevel_ >= D3D_FEATURE_LEVEL_11_0);
         caps_.supportsAstc = false;
         caps_.supportsCustomShaders = true;
+        caps_.supportsGpuVectorStencil = true;
         caps_.requiresGrayscaleSdfText = false;
         caps_.maxFramesInFlight = kFrameSlotCount;
         caps_.maxTextureSize = std::clamp(config.maxTextureSize, 1024u, hwMaxTex);
@@ -633,6 +634,10 @@ public:
             ctx_->Unmap(slot.mappedClipWBuffer, 0u);
             slot.mappedClipWBuffer = nullptr;
         }
+        if (slot.mappedDynIdxBuffer && ctx_) {
+            ctx_->Unmap(slot.mappedDynIdxBuffer, 0u);
+            slot.mappedDynIdxBuffer = nullptr;
+        }
         for (RetiredBufferSlice& rs : slot.retiredVertSlices) {
             SafeRelease(rs.buffer);
         }
@@ -643,10 +648,12 @@ public:
         slot.retiredClipWSlices.clear();
         slot.vertexCursorBytes = 0u;
         slot.clipWCursorFloats = 0u;
+        slot.dynIdxCursorCount = 0u;
         slot.vertexBaseVirtualOffset = 0u;
         slot.clipWBaseVirtualOffset = 0u;
         slot.needVertexDiscard = true;
         slot.needClipWDiscard = true;
+        slot.needDynIdxDiscard = true;
     }
 
     [[nodiscard]] std::uint64_t BeginFrameGeneration() const noexcept {
@@ -752,6 +759,58 @@ public:
         if (slot.mappedClipWBuffer) {
             ctx_->Unmap(slot.mappedClipWBuffer, 0u);
             slot.mappedClipWBuffer = nullptr;
+        }
+    }
+
+    std::uint16_t* MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
+        outIndexOffset = 0u;
+        if (!initialized_ || !ctx_ || indexCount == 0u) return nullptr;
+        RingSlotState& slot = ringSlots_[activeSlot_];
+        if (slot.mappedDynIdxBuffer) {
+            ctx_->Unmap(slot.mappedDynIdxBuffer, 0u);
+            slot.mappedDynIdxBuffer = nullptr;
+        }
+        const std::size_t needed = slot.dynIdxCursorCount + indexCount;
+        if (needed > slot.dynIdxBufferCount || slot.dynIdxBuffer == nullptr) {
+            std::size_t nextCap = std::max<std::size_t>(4096u, slot.dynIdxBufferCount * 2u);
+            while (nextCap < needed) {
+                nextCap *= 2u;
+            }
+            D3D11_BUFFER_DESC ibd{};
+            ibd.ByteWidth = static_cast<UINT>(nextCap * sizeof(std::uint16_t));
+            ibd.Usage = D3D11_USAGE_DYNAMIC;
+            ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+            ibd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            ID3D11Buffer* newBuf = nullptr;
+            if (FAILED(device_->CreateBuffer(&ibd, nullptr, &newBuf)) || !newBuf) {
+                return nullptr;
+            }
+            SafeRelease(slot.dynIdxBuffer);
+            slot.dynIdxBuffer = newBuf;
+            slot.dynIdxBufferCount = nextCap;
+            slot.dynIdxCursorCount = 0u;
+            slot.needDynIdxDiscard = true;
+        }
+        const D3D11_MAP mapMode = slot.needDynIdxDiscard ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx_->Map(slot.dynIdxBuffer, 0u, mapMode, 0u, &mapped)) || !mapped.pData) {
+            return nullptr;
+        }
+        slot.needDynIdxDiscard = false;
+        slot.mappedDynIdxBuffer = slot.dynIdxBuffer;
+        outIndexOffset = slot.dynIdxCursorCount;
+        slot.dynIdxCursorCount += indexCount;
+        return static_cast<std::uint16_t*>(mapped.pData) + outIndexOffset;
+    }
+
+    void UnmapDynamicIndices() {
+        ScopedDeviceLock lock(mutex_, singleThreaded_);
+        if (!initialized_ || !ctx_) return;
+        RingSlotState& slot = ringSlots_[activeSlot_];
+        if (slot.mappedDynIdxBuffer) {
+            ctx_->Unmap(slot.mappedDynIdxBuffer, 0u);
+            slot.mappedDynIdxBuffer = nullptr;
         }
     }
 
@@ -1007,6 +1066,21 @@ public:
         rt.tex2D = tex2D;
         rt.rtv = rtv;
         rt.colorTexture = TextureHandle{ts.handleId};
+        if (desc.needStencil) {
+            D3D11_TEXTURE2D_DESC dsd{};
+            dsd.Width = desc.width;
+            dsd.Height = desc.height;
+            dsd.MipLevels = 1u;
+            dsd.ArraySize = 1u;
+            dsd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+            dsd.SampleDesc.Count = 1u;
+            dsd.SampleDesc.Quality = 0u;
+            dsd.Usage = D3D11_USAGE_DEFAULT;
+            dsd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+            if (SUCCEEDED(device_->CreateTexture2D(&dsd, nullptr, &rt.dsTex2D)) && rt.dsTex2D) {
+                (void)device_->CreateDepthStencilView(rt.dsTex2D, nullptr, &rt.dsv);
+            }
+        }
         return RenderTargetHandle{rt.handleId};
     }
 
@@ -1026,6 +1100,8 @@ public:
             }
             slot->colorTexture = TextureHandle::Invalid();
         }
+        SafeRelease(slot->dsv);
+        SafeRelease(slot->dsTex2D);
         SafeRelease(slot->rtv);
         SafeRelease(slot->tex2D);
         slot->alive = false;
@@ -1187,7 +1263,7 @@ public:
         cachedPass_.srvs[0] = nullptr;
         cachedPass_.srvs[1] = nullptr;
 
-        d3dCtx->OMSetRenderTargets(1u, &slot->rtv, nullptr);
+        d3dCtx->OMSetRenderTargets(1u, &slot->rtv, slot->dsv);
         D3D11_VIEWPORT vp{};
         vp.TopLeftX = 0.0f;
         vp.TopLeftY = 0.0f;
@@ -1203,6 +1279,9 @@ public:
         if (clear.clearColor) {
             const float c[4] = {clear.color.r, clear.color.g, clear.color.b, clear.color.a};
             d3dCtx->ClearRenderTargetView(slot->rtv, c);
+        }
+        if (clear.clearStencil && slot->dsv != nullptr) {
+            d3dCtx->ClearDepthStencilView(slot->dsv, D3D11_CLEAR_STENCIL, 0.0f, 0u);
         }
     }
 
@@ -1361,14 +1440,16 @@ public:
     void DrawBatch(const NativeCommandContext& ctx, const RenderBatchCommand& cmd) {
         ScopedDeviceLock lock(mutex_, singleThreaded_);
         ID3D11DeviceContext* d3dCtx = ResolveContextLocked(ctx);
-        if (!initialized_ || !d3dCtx || cmd.indexCount == 0u || cmd.vertexCount == 0u) {
+        if (!initialized_ || !d3dCtx || cmd.vertexCount == 0u || (!cmd.isTriangleList && cmd.indexCount == 0u)) {
             return;
         }
-        const std::size_t requiredQuads = std::max<std::size_t>(
-            (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
-            (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
-        if (!EnsureQuadIndexCapacityLocked(requiredQuads)) {
-            return;
+        if (!cmd.isTriangleList && !cmd.isIndexedDynamicMesh) {
+            const std::size_t requiredQuads = std::max<std::size_t>(
+                (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
+                (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
+            if (!EnsureQuadIndexCapacityLocked(requiredQuads)) {
+                return;
+            }
         }
 
         RingSlotState& ring = ringSlots_[activeSlot_];
@@ -1467,17 +1548,27 @@ public:
             cachedPass_.rs = rsNoScissor_;
         }
 
+        const bool colorWriteDisabled =
+            cmd.stencilMode == StencilBatchMode::FillNonZero ||
+            cmd.stencilMode == StencilBatchMode::FillEvenOdd ||
+            cmd.stencilMode == StencilBatchMode::PromoteWindingToClip ||
+            cmd.stencilMode == StencilBatchMode::ClearClipBit;
         const std::size_t blendIdx = static_cast<std::size_t>(cmd.blendMode) < 4u
             ? static_cast<std::size_t>(cmd.blendMode)
             : 0u;
-        if (cachedPass_.blend != blendStates_[blendIdx]) {
+        ID3D11BlendState* desiredBlend = colorWriteDisabled ? blendNoColorWrite_ : blendStates_[blendIdx];
+        if (cachedPass_.blend != desiredBlend) {
             const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-            d3dCtx->OMSetBlendState(blendStates_[blendIdx], blendFactor, 0xFFFFFFFFu);
-            cachedPass_.blend = blendStates_[blendIdx];
+            d3dCtx->OMSetBlendState(desiredBlend, blendFactor, 0xFFFFFFFFu);
+            cachedPass_.blend = desiredBlend;
         }
-        if (cachedPass_.ds != dsDisabled_) {
-            d3dCtx->OMSetDepthStencilState(dsDisabled_, 0u);
-            cachedPass_.ds = dsDisabled_;
+
+        UINT stencilRef = 0u;
+        ID3D11DepthStencilState* desiredDs = ResolveDepthStencilStateLocked(cmd.stencilMode, cmd.stencilClipMask, stencilRef);
+        if (cachedPass_.ds != desiredDs || cachedPass_.stencilRef != stencilRef) {
+            d3dCtx->OMSetDepthStencilState(desiredDs, stencilRef);
+            cachedPass_.ds = desiredDs;
+            cachedPass_.stencilRef = stencilRef;
         }
 
         if (cachedPass_.inputLayout != inputLayout_) {
@@ -1505,9 +1596,21 @@ public:
             cachedPass_.vbOffsets[0] = offsets[0];
             cachedPass_.vbOffsets[1] = offsets[1];
         }
-        if (cachedPass_.ib != quadIB_) {
-            d3dCtx->IASetIndexBuffer(quadIB_, DXGI_FORMAT_R32_UINT, 0u);
-            cachedPass_.ib = quadIB_;
+        if (cmd.isIndexedDynamicMesh) {
+            if (!ring.dynIdxBuffer) {
+                return;
+            }
+            if (cachedPass_.ib != ring.dynIdxBuffer || cachedPass_.ibFmt != DXGI_FORMAT_R16_UINT) {
+                d3dCtx->IASetIndexBuffer(ring.dynIdxBuffer, DXGI_FORMAT_R16_UINT, 0u);
+                cachedPass_.ib = ring.dynIdxBuffer;
+                cachedPass_.ibFmt = DXGI_FORMAT_R16_UINT;
+            }
+        } else if (!cmd.isTriangleList) {
+            if (cachedPass_.ib != quadIB_ || cachedPass_.ibFmt != DXGI_FORMAT_R32_UINT) {
+                d3dCtx->IASetIndexBuffer(quadIB_, DXGI_FORMAT_R32_UINT, 0u);
+                cachedPass_.ib = quadIB_;
+                cachedPass_.ibFmt = DXGI_FORMAT_R32_UINT;
+            }
         }
 
         const float dpiScale = std::clamp(
@@ -1636,7 +1739,13 @@ public:
                 cachedPass_.samplers[0] = samplers[0];
                 cachedPass_.samplers[1] = samplers[1];
             }
-            d3dCtx->DrawIndexed(cmd.indexCount, 0u, 0);
+            if (cmd.isIndexedDynamicMesh) {
+                d3dCtx->DrawIndexed(cmd.indexCount, static_cast<UINT>(cmd.dynamicIndexOffset), 0);
+            } else if (cmd.isTriangleList) {
+                d3dCtx->Draw(cmd.vertexCount, 0u);
+            } else {
+                d3dCtx->DrawIndexed(cmd.indexCount, 0u, 0);
+            }
             drawBatchCount_ += 1u;
         }
 
@@ -1822,18 +1931,23 @@ private:
     struct RingSlotState {
         ID3D11Buffer* vertexBuffer = nullptr;
         ID3D11Buffer* clipWBuffer = nullptr;
+        ID3D11Buffer* dynIdxBuffer = nullptr;
         ID3D11Buffer* mappedVertBuffer = nullptr;
         ID3D11Buffer* mappedClipWBuffer = nullptr;
+        ID3D11Buffer* mappedDynIdxBuffer = nullptr;
         std::vector<RetiredBufferSlice> retiredVertSlices;
         std::vector<RetiredBufferSlice> retiredClipWSlices;
         std::size_t vertexBufferBytes = 0u;
         std::size_t clipWBufferFloats = 0u;
+        std::size_t dynIdxBufferCount = 0u;
         std::size_t vertexCursorBytes = 0u;
         std::size_t clipWCursorFloats = 0u;
+        std::size_t dynIdxCursorCount = 0u;
         std::size_t vertexBaseVirtualOffset = 0u;
         std::size_t clipWBaseVirtualOffset = 0u;
         bool needVertexDiscard = true;
         bool needClipWDiscard = true;
+        bool needDynIdxDiscard = true;
     };
 
     struct CachedD3D11PassState {
@@ -1846,12 +1960,14 @@ private:
         D3D11_RECT scissorRect{};
         ID3D11BlendState* blend = nullptr;
         ID3D11DepthStencilState* ds = nullptr;
+        UINT stencilRef = 0u;
         ID3D11InputLayout* inputLayout = nullptr;
         bool topologyTriangleList = false;
         ID3D11Buffer* vbs[2]{};
         UINT vbStrides[2]{};
         UINT vbOffsets[2]{};
         ID3D11Buffer* ib = nullptr;
+        DXGI_FORMAT ibFmt = DXGI_FORMAT_UNKNOWN;
         bool globalsValid = false;
         D3D11GlobalsCb globals{};
         ID3D11VertexShader* vs = nullptr;
@@ -1895,6 +2011,8 @@ private:
         bool isExternalBackbuffer = false;
         ID3D11Texture2D* tex2D = nullptr;
         ID3D11RenderTargetView* rtv = nullptr;
+        ID3D11Texture2D* dsTex2D = nullptr;
+        ID3D11DepthStencilView* dsv = nullptr;
         TextureHandle colorTexture{};
     };
 
@@ -2009,6 +2127,15 @@ private:
             !makeBlend(D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, blendStates_[3])) {
             diagnostics_ = "Failed to create D3D11 blend states.";
             return false;
+        }
+        {
+            D3D11_BLEND_DESC noCol{};
+            noCol.RenderTarget[0].BlendEnable = FALSE;
+            noCol.RenderTarget[0].RenderTargetWriteMask = 0u;
+            if (FAILED(device_->CreateBlendState(&noCol, &blendNoColorWrite_))) {
+                diagnostics_ = "Failed to create D3D11 no-color-write blend state.";
+                return false;
+            }
         }
 
         const float one = 1.0f;
@@ -2410,6 +2537,10 @@ private:
                 ctx_->Unmap(slot.mappedClipWBuffer, 0u);
                 slot.mappedClipWBuffer = nullptr;
             }
+            if (slot.mappedDynIdxBuffer && ctx_) {
+                ctx_->Unmap(slot.mappedDynIdxBuffer, 0u);
+                slot.mappedDynIdxBuffer = nullptr;
+            }
             for (RetiredBufferSlice& rs : slot.retiredVertSlices) {
                 SafeRelease(rs.buffer);
             }
@@ -2418,6 +2549,7 @@ private:
             }
             SafeRelease(slot.vertexBuffer);
             SafeRelease(slot.clipWBuffer);
+            SafeRelease(slot.dynIdxBuffer);
             slot = RingSlotState{};
         }
 
@@ -2437,6 +2569,11 @@ private:
         for (ID3D11BlendState*& bs : blendStates_) {
             SafeRelease(bs);
         }
+        SafeRelease(blendNoColorWrite_);
+        for (auto& kv : dsStencilCache_) {
+            SafeRelease(kv.second);
+        }
+        dsStencilCache_.clear();
         SafeRelease(dsDisabled_);
         SafeRelease(rsNoScissor_);
         SafeRelease(rsScissor_);
@@ -2490,10 +2627,109 @@ private:
     ID3D11VertexShader* plasmaVs_ = nullptr;
     ID3D11PixelShader* plasmaPs_ = nullptr;
 
+    ID3D11DepthStencilState* ResolveDepthStencilStateLocked(
+        StencilBatchMode mode,
+        std::uint8_t rawClipMask,
+        UINT& outStencilRef) {
+        outStencilRef = 0u;
+        if (mode == StencilBatchMode::None) {
+            return dsDisabled_;
+        }
+        constexpr UINT8 kWindMask = 0x1Fu;
+        const UINT8 clipMask = static_cast<UINT8>(rawClipMask & 0xE0u);
+        switch (mode) {
+            case StencilBatchMode::FillNonZero:
+            case StencilBatchMode::FillEvenOdd:
+            case StencilBatchMode::PromoteWindingToClip:
+            case StencilBatchMode::TestClipOnly:
+                outStencilRef = static_cast<UINT>(clipMask);
+                break;
+            default:
+                outStencilRef = 0u;
+                break;
+        }
+        const std::uint16_t key = static_cast<std::uint16_t>((static_cast<std::uint16_t>(mode) << 8u) | clipMask);
+        if (auto it = dsStencilCache_.find(key); it != dsStencilCache_.end() && it->second != nullptr) {
+            return it->second;
+        }
+        D3D11_DEPTH_STENCIL_DESC d{};
+        d.DepthEnable = FALSE;
+        d.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        d.StencilEnable = TRUE;
+        d.FrontFace.StencilFailOp = D3D11_STENCIL_OP_KEEP;
+        d.FrontFace.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
+        d.FrontFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
+        d.FrontFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
+        d.BackFace = d.FrontFace;
+
+        switch (mode) {
+            case StencilBatchMode::FillNonZero:
+                d.StencilReadMask = clipMask;
+                d.StencilWriteMask = kWindMask;
+                d.FrontFace.StencilFunc = (clipMask != 0u) ? D3D11_COMPARISON_EQUAL : D3D11_COMPARISON_ALWAYS;
+                d.BackFace.StencilFunc = d.FrontFace.StencilFunc;
+                d.FrontFace.StencilPassOp = D3D11_STENCIL_OP_INCR;
+                d.BackFace.StencilPassOp = D3D11_STENCIL_OP_DECR;
+                break;
+            case StencilBatchMode::FillEvenOdd:
+                d.StencilReadMask = clipMask;
+                d.StencilWriteMask = 0x01u;
+                d.FrontFace.StencilFunc = (clipMask != 0u) ? D3D11_COMPARISON_EQUAL : D3D11_COMPARISON_ALWAYS;
+                d.BackFace.StencilFunc = d.FrontFace.StencilFunc;
+                d.FrontFace.StencilPassOp = D3D11_STENCIL_OP_INVERT;
+                d.BackFace.StencilPassOp = D3D11_STENCIL_OP_INVERT;
+                break;
+            case StencilBatchMode::CoverAndZeroWinding:
+                d.StencilReadMask = kWindMask;
+                d.StencilWriteMask = kWindMask;
+                d.FrontFace.StencilFunc = D3D11_COMPARISON_NOT_EQUAL;
+                d.BackFace.StencilFunc = D3D11_COMPARISON_NOT_EQUAL;
+                d.FrontFace.StencilPassOp = D3D11_STENCIL_OP_ZERO;
+                d.BackFace.StencilPassOp = D3D11_STENCIL_OP_ZERO;
+                break;
+            case StencilBatchMode::PromoteWindingToClip:
+                d.StencilReadMask = kWindMask;
+                d.StencilWriteMask = static_cast<UINT8>(clipMask | kWindMask);
+                d.FrontFace.StencilFunc = D3D11_COMPARISON_NOT_EQUAL;
+                d.BackFace.StencilFunc = D3D11_COMPARISON_NOT_EQUAL;
+                d.FrontFace.StencilPassOp = D3D11_STENCIL_OP_REPLACE;
+                d.BackFace.StencilPassOp = D3D11_STENCIL_OP_REPLACE;
+                break;
+            case StencilBatchMode::ClearClipBit:
+                d.StencilReadMask = 0x00u;
+                d.StencilWriteMask = clipMask;
+                d.FrontFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
+                d.BackFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
+                d.FrontFace.StencilFailOp = D3D11_STENCIL_OP_ZERO;
+                d.FrontFace.StencilDepthFailOp = D3D11_STENCIL_OP_ZERO;
+                d.FrontFace.StencilPassOp = D3D11_STENCIL_OP_ZERO;
+                d.BackFace = d.FrontFace;
+                break;
+            case StencilBatchMode::TestClipOnly:
+                d.StencilReadMask = clipMask;
+                d.StencilWriteMask = 0x00u;
+                d.FrontFace.StencilFunc = D3D11_COMPARISON_EQUAL;
+                d.BackFace.StencilFunc = D3D11_COMPARISON_EQUAL;
+                break;
+            case StencilBatchMode::None:
+            default:
+                return dsDisabled_;
+        }
+
+        ID3D11DepthStencilState* created = nullptr;
+        if (SUCCEEDED(device_->CreateDepthStencilState(&d, &created)) && created != nullptr) {
+            dsStencilCache_[key] = created;
+            return created;
+        }
+        return dsDisabled_;
+    }
+
     ID3D11RasterizerState* rsNoScissor_ = nullptr;
     ID3D11RasterizerState* rsScissor_ = nullptr;
     ID3D11DepthStencilState* dsDisabled_ = nullptr;
+    std::unordered_map<std::uint16_t, ID3D11DepthStencilState*> dsStencilCache_;
     ID3D11BlendState* blendStates_[4]{};
+    ID3D11BlendState* blendNoColorWrite_ = nullptr;
 
     ID3D11Buffer* defaultClipWBuffer_ = nullptr;
     ID3D11Buffer* backdropQuadVb_ = nullptr;
@@ -2536,6 +2772,8 @@ public:
     void UnmapVertices() {}
     float* MapClipW(std::size_t, std::size_t& outOffset) { outOffset = 0u; return nullptr; }
     void UnmapClipW() {}
+    std::uint16_t* MapDynamicIndices(std::size_t, std::size_t& outOffset) { outOffset = 0u; return nullptr; }
+    void UnmapDynamicIndices() {}
     void EndFrame() {}
     TextureHandle CreateTexture(const TextureDesc&, const void*) { return TextureHandle::Invalid(); }
     void UpdateTextureRegion(TextureHandle, const RectU32&, const void*, std::uint32_t) {}
@@ -2601,6 +2839,10 @@ float* D3D11RenderDevice::MapClipW(std::size_t floatCount, std::size_t& outFloat
     return impl_->MapClipW(floatCount, outFloatOffset);
 }
 void D3D11RenderDevice::UnmapClipW() { impl_->UnmapClipW(); }
+std::uint16_t* D3D11RenderDevice::MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+    return impl_->MapDynamicIndices(indexCount, outIndexOffset);
+}
+void D3D11RenderDevice::UnmapDynamicIndices() { impl_->UnmapDynamicIndices(); }
 void D3D11RenderDevice::EndFrame() { impl_->EndFrame(); }
 
 TextureHandle D3D11RenderDevice::CreateTexture(const TextureDesc& desc, const void* initialData) {

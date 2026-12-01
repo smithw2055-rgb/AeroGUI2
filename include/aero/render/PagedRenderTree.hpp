@@ -195,6 +195,16 @@ struct RenderNodeDescriptor {
     std::uint32_t worldMatrix3DIndex = 0xFFFFFFFFu;
 };
 
+struct DynamicMeshIndexedDraw {
+    std::size_t insertAfterPageIndex = 0u;
+    std::uint32_t imageSlotId = 0u;
+    BlendingMode blendMode = BlendingMode::Normal;
+    bool scissorActive = false;
+    Rect scissorRect{};
+    std::vector<AeroVertex> vertices;
+    std::vector<std::uint16_t> indices;
+};
+
 struct BlurLayerSpan {
     std::uint32_t firstNodeId = 0u;
     std::uint32_t endNodeId = 0u;
@@ -752,6 +762,31 @@ public:
         return blurLayerSpans_;
     }
 
+    void AllocateIndexedDynamicMesh(
+        const AeroVertex* verts,
+        std::size_t vertCount,
+        const std::uint16_t* indices,
+        std::size_t indexCount,
+        std::uint32_t imageSlotId,
+        BlendingMode blendMode = BlendingMode::Normal) {
+        if (!verts || vertCount == 0u || !indices || indexCount < 3u) {
+            return;
+        }
+        DynamicMeshIndexedDraw draw{};
+        draw.insertAfterPageIndex = pages_.size();
+        draw.imageSlotId = imageSlotId;
+        draw.blendMode = blendMode;
+        draw.scissorActive = activeClipEnabled_;
+        draw.scissorRect = activeClipRect_;
+        draw.vertices.assign(verts, verts + vertCount);
+        draw.indices.assign(indices, indices + indexCount);
+        dynamicMeshDraws_.push_back(std::move(draw));
+    }
+
+    [[nodiscard]] const std::vector<DynamicMeshIndexedDraw>& DynamicMeshDraws() const noexcept {
+        return dynamicMeshDraws_;
+    }
+
     // Unified 1024x1024 UI atlas MTSDF lower-half region [y: 512..959] (1024 x 448 RGBA8)
     [[nodiscard]] std::uint32_t MtsdfAtlasOwnerId() const noexcept { return mtsdfOwnerId_; }
     [[nodiscard]] std::uint64_t MtsdfAtlasRevision() const noexcept { return mtsdfAtlasRevision_; }
@@ -889,6 +924,7 @@ private:
     };
 
     std::vector<BlurLayerSpan> blurLayerSpans_;
+    std::vector<DynamicMeshIndexedDraw> dynamicMeshDraws_;
     std::vector<CustomBrushBatchState> customBrushStates_;
     bool useGpuCustomShaders_ = true;
     bool useGpuVectorStencil_ = false;

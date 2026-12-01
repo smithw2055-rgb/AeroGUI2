@@ -1,0 +1,235 @@
+#pragma once
+
+#include "aero/motion/MotionDocumentView.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string_view>
+#include <vector>
+
+namespace aero::motion {
+
+// ============================================================================
+// Generational Instance Handle (Prevents Same-Frame Dangling Reuse)
+// ============================================================================
+
+struct MotionInstanceHandle {
+    std::uint32_t index = kMotionInvalidIndex;
+    std::uint32_t generation = 0u;
+
+    [[nodiscard]] constexpr bool IsValid() const noexcept {
+        return index != kMotionInvalidIndex && generation != 0u;
+    }
+    [[nodiscard]] constexpr bool operator==(const MotionInstanceHandle& o) const noexcept {
+        return index == o.index && generation == o.generation;
+    }
+    [[nodiscard]] constexpr bool operator!=(const MotionInstanceHandle& o) const noexcept {
+        return !(*this == o);
+    }
+};
+
+// Three-state idle model for strict 0% CPU Idle preservation
+enum class MotionIdleState : std::uint8_t {
+    Sleeping = 0u,  // Completely static, 0 CPU ticks required
+    EventIdle = 1u, // Static animation, armed for pointer Listener wakeup
+    Active = 2u,    // Actively advancing clips, transitions, springs, or physics
+};
+
+struct MotionFiredEvent {
+    MotionInstanceHandle source{};
+    std::int32_t eventId = 0;
+    std::int32_t intArg = 0;
+    float floatArg = 0.0f;
+    StrRef32 name{};
+    StrRef32 stringArg{};
+};
+
+struct MotionLayerRuntimeState {
+    std::uint32_t layerIdx = 0u;
+    std::uint32_t currentStateIdx = 0u;
+    std::uint32_t previousStateIdx = kMotionInvalidIndex;
+    std::uint32_t activeTransitionIdx = kMotionInvalidIndex;
+    float stateTimeSec = 0.0f;
+    float previousStateTimeSec = 0.0f;
+    float transitionElapsedSec = 0.0f;
+    float transitionDurationSec = 0.0f;
+    float blendAlpha = 1.0f; // 0->1 during cross-fade
+    float layerWeight = 1.0f;
+    bool stateFinished = false;
+};
+
+struct MotionPropertySample {
+    std::uint32_t targetNodeIdx = kMotionInvalidIndex;
+    MotionPropTarget prop = MotionPropTarget::None;
+    MotionTrackValueKind kind = MotionTrackValueKind::Float;
+    std::uint8_t subIndex = 0u;
+    float scalarValue = 0.0f;
+    std::uint32_t rgbaValue = 0u;
+    float blendWeight = 1.0f;
+    bool fillBehaviorStop = false;
+};
+
+// Property write-back sink decoupled from VisualWorld vs MotionScene
+class IMotionPropertySink {
+public:
+    virtual ~IMotionPropertySink() = default;
+    virtual void ApplySample(
+        MotionInstanceHandle instance,
+        const MotionPropertySample& sample) = 0;
+};
+
+// ============================================================================
+// UnifiedMotionRuntime — Multi-Layer SM + Cross-Fade + Blend1D + Spring + 0% Idle
+// ============================================================================
+
+class UnifiedMotionRuntime final {
+public:
+    UnifiedMotionRuntime() = default;
+    ~UnifiedMotionRuntime() = default;
+
+    void SetWakeHostCallback(std::function<void()> cb) { wakeHostCallback_ = std::move(cb); }
+
+    // Generational pool lifecycle (deferred recycle at EndFrame)
+    [[nodiscard]] MotionInstanceHandle CreateInstance(
+        std::shared_ptr<const MotionDocumentOwner> doc,
+        std::uint32_t artboardIdx = 0u,
+        std::uint32_t stateMachineIdx = kMotionInvalidIndex);
+
+    void DestroyInstanceDeferred(MotionInstanceHandle handle);
+    void FlushDeferredDestroys() noexcept;
+
+    [[nodiscard]] bool IsAlive(MotionInstanceHandle handle) const noexcept;
+    [[nodiscard]] const MotionDocumentView* GetDocumentView(MotionInstanceHandle handle) const noexcept;
+
+    // Atomic zero-copy document swap (used by optional LiveEdit library; preserves matching Layer/State/Inputs)
+    bool SwapDocument(
+        MotionInstanceHandle handle,
+        std::shared_ptr<const MotionDocumentOwner> newDoc);
+
+    // State Machine Inputs (zero-alloc indexed API + convenience name lookup)
+    bool SetInputFloat(MotionInstanceHandle handle, std::uint32_t inputIdx, float value);
+    bool SetInputBool(MotionInstanceHandle handle, std::uint32_t inputIdx, bool value);
+    bool FireTrigger(MotionInstanceHandle handle, std::uint32_t inputIdx);
+    bool SetInputByNameHash(MotionInstanceHandle handle, std::uint64_t nameHash64, float value);
+    bool FireTriggerByNameHash(MotionInstanceHandle handle, std::uint64_t nameHash64);
+    [[nodiscard]] float GetInputFloat(MotionInstanceHandle handle, std::uint32_t inputIdx, float fallback = 0.0f) const noexcept;
+
+    // Direct clip playback / deterministic scrub (does not corrupt live SM state)
+    bool PlayClip(MotionInstanceHandle handle, std::uint32_t clipIdx, float startTimeSec = 0.0f);
+    bool EvaluateClipAt(
+        MotionInstanceHandle handle,
+        std::uint32_t clipIdx,
+        float timeSec,
+        IMotionPropertySink& sink,
+        bool suppressEvents = true);
+
+    // Force debug transition on a layer (for VSM preview & state machine debugging)
+    bool TriggerLayerTransition(
+        MotionInstanceHandle handle,
+        std::uint32_t layerIdx,
+        std::uint32_t targetStateIdx,
+        float overrideBlendSec = -1.0f);
+
+    // Deterministic fixed-step evaluation (Sim layer: SM transitions + Events + Property samples)
+    bool StepDeterministic(float fixedDtSec, IMotionPropertySink* sink = nullptr);
+
+    // Event buffer consumption (zero-alloc ring read)
+    [[nodiscard]] std::size_t EventCount() const noexcept { return firedEvents_.size(); }
+    [[nodiscard]] const MotionFiredEvent* EventsData() const noexcept { return firedEvents_.data(); }
+    void ClearEvents() noexcept { firedEvents_.clear(); }
+
+    // Introspection for editor / debug overlay
+    [[nodiscard]] std::size_t QueryLayerStates(
+        MotionInstanceHandle handle,
+        MotionLayerRuntimeState* outBuf,
+        std::size_t maxCount) const noexcept;
+
+    // 0% CPU Idle query (true iff any live instance is in MotionIdleState::Active)
+    [[nodiscard]] bool HasActiveMotion() const noexcept;
+    [[nodiscard]] MotionIdleState GetInstanceIdleState(MotionInstanceHandle handle) const noexcept;
+    void NotifyPointerEventWake(MotionInstanceHandle handle) noexcept;
+
+    [[nodiscard]] std::size_t LiveInstanceCount() const noexcept { return liveCount_; }
+
+    // Standalone curve evaluation helper (shared with curve preview / tests)
+    [[nodiscard]] static float EvaluateCubicBezier01(float t, float x1, float y1, float x2, float y2) noexcept;
+    [[nodiscard]] static std::uint32_t LerpColorRgba(std::uint32_t a, std::uint32_t b, float t) noexcept;
+
+private:
+    struct SpringTrackState {
+        std::uint32_t trackGlobalIdx = 0u;
+        float position = 0.0f;
+        float velocity = 0.0f;
+        float settledElapsedSec = 0.0f;
+        std::uint8_t lowEnergyFrames = 0u;
+        bool initialized = false;
+        bool settled = false;
+    };
+
+    struct InstanceSlot {
+        std::uint32_t generation = 1u;
+        bool alive = false;
+        bool pendingDestroy = false;
+
+        std::shared_ptr<const MotionDocumentOwner> doc;
+        std::uint32_t artboardIdx = 0u;
+        std::uint32_t stateMachineIdx = kMotionInvalidIndex;
+        std::uint32_t activeClipIdx = kMotionInvalidIndex;
+        float standaloneClipTimeSec = 0.0f;
+        bool standaloneClipFinished = false;
+
+        MotionIdleState idleState = MotionIdleState::Sleeping;
+        bool inputsDirty = false;
+        bool hasListeners = false;
+
+        std::vector<float> inputValues;
+        std::vector<std::uint8_t> triggerPending;
+        std::vector<MotionLayerRuntimeState> layers;
+        std::vector<SpringTrackState> springStates;
+    };
+
+    [[nodiscard]] InstanceSlot* ResolveSlot(MotionInstanceHandle h) noexcept;
+    [[nodiscard]] const InstanceSlot* ResolveSlot(MotionInstanceHandle h) const noexcept;
+    void InitStateMachineRuntime(InstanceSlot& slot);
+    void WakeHost() noexcept;
+
+    void EvaluateClipSamples(
+        InstanceSlot& slot,
+        const MotionDocumentView& doc,
+        std::uint32_t clipIdx,
+        float timeSec,
+        float prevTimeSec,
+        float weight,
+        float dtSec,
+        bool emitEvents,
+        std::vector<MotionPropertySample>& outAccum);
+
+    void EvaluateStateSamples(
+        InstanceSlot& slot,
+        const MotionDocumentView& doc,
+        const MotionSmStateDef& st,
+        float timeSec,
+        float prevTimeSec,
+        float weight,
+        float dtSec,
+        bool emitEvents,
+        std::vector<MotionPropertySample>& outAccum);
+
+    [[nodiscard]] bool CheckTransitionConditions(
+        const InstanceSlot& slot,
+        const MotionDocumentView& doc,
+        const MotionSmTransitionDef& tr,
+        float stateNormTime,
+        bool stateFinished) const noexcept;
+
+    std::vector<InstanceSlot> slots_;
+    std::vector<std::uint32_t> freeList_;
+    std::vector<MotionInstanceHandle> pendingDestroys_;
+    std::vector<MotionFiredEvent> firedEvents_;
+    std::vector<MotionPropertySample> scratchSamples_;
+    std::size_t liveCount_ = 0u;
+    std::function<void()> wakeHostCallback_;
+};
+
+} // namespace aero::motion

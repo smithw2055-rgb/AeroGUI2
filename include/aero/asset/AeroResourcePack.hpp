@@ -31,6 +31,7 @@ enum class AeroResKind : std::uint8_t {
     Rive      = 5u, // Rive vector artboard (.riv)
     Audio     = 6u, // Audio clip (.wav)
     MtsdfPack = 7u, // Pre-baked AxbMtsdfPathEntry vector icon table
+    Motion    = 8u, // Unified AeroMotion zero-copy binary (.amob)
 };
 
 enum class AeroResCompression : std::uint8_t {

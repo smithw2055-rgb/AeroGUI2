@@ -115,6 +115,9 @@ struct RenderBatchRecord {
     std::uint32_t firstClipW = kNoClipW;
     bool hasPerspective3D = false;
     bool isTriangleList = false;
+    bool isIndexedDynamicMesh = false;
+    std::uint32_t firstIndex = 0u;
+    std::uint32_t indexCount = 0u;
     StencilBatchMode stencilMode = StencilBatchMode::None;
     std::uint8_t stencilClipMask = 0u;
     std::uint32_t imageSlotId = 0u;
@@ -151,6 +154,7 @@ struct RenderFramePacket {
     bool hasAnyStencilOps = false;
 
     std::vector<AeroVertex> vertices;
+    std::vector<std::uint16_t> dynamicMeshIndices;
     std::vector<float> clipW;
     std::vector<AtlasDeltaUpload> atlasUploads;
     std::vector<std::uint32_t> releasedImageSlots;
@@ -179,6 +183,7 @@ struct RenderFramePacket {
         hasAnyPerspective3D = false;
         hasAnyStencilOps = false;
         vertices.clear();
+        dynamicMeshIndices.clear();
         clipW.clear();
         atlasUploads.clear();
         releasedImageSlots.clear();

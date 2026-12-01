@@ -401,6 +401,8 @@ struct PsoKey {
     std::uint8_t blendMode = 0u;
     bool hasPerspective3D = false;
     std::uint32_t sampleCount = 1u;
+    std::uint8_t stencilMode = 0u;
+    std::uint8_t stencilClipMask = 0u;
 
     bool operator==(const PsoKey& other) const noexcept {
         return pipeline == other.pipeline &&
@@ -408,7 +410,9 @@ struct PsoKey {
                rtvFormat == other.rtvFormat &&
                blendMode == other.blendMode &&
                hasPerspective3D == other.hasPerspective3D &&
-               sampleCount == other.sampleCount;
+               sampleCount == other.sampleCount &&
+               stencilMode == other.stencilMode &&
+               stencilClipMask == other.stencilClipMask;
     }
 };
 
@@ -420,6 +424,8 @@ struct PsoKeyHash {
         h = h * 1315423911u ^ static_cast<std::size_t>(k.blendMode);
         h = h * 1315423911u ^ static_cast<std::size_t>(k.hasPerspective3D ? 1u : 0u);
         h = h * 1315423911u ^ static_cast<std::size_t>(k.sampleCount);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.stencilMode);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.stencilClipMask);
         return h;
     }
 };
@@ -1663,7 +1669,7 @@ public:
 
     void DrawBatch(const NativeCommandContext& ctx, const RenderBatchCommand& cmd) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!initialized_ || cmd.indexCount == 0u || cmd.vertexCount == 0u) {
+        if (!initialized_ || cmd.vertexCount == 0u || (!cmd.isTriangleList && cmd.indexCount == 0u)) {
             return;
         }
         ID3D12GraphicsCommandList* cl = ResolveCommandListLocked(ctx);
@@ -1676,11 +1682,13 @@ public:
         }
         FlushPendingUploadsLocked(cl);
 
-        const std::size_t requiredQuads = std::max<std::size_t>(
-            (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
-            (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
-        if (!EnsureQuadIndexCapacityLocked(requiredQuads, cl)) {
-            return;
+        if (!cmd.isTriangleList && !cmd.isIndexedDynamicMesh) {
+            const std::size_t requiredQuads = std::max<std::size_t>(
+                (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
+                (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
+            if (!EnsureQuadIndexCapacityLocked(requiredQuads, cl)) {
+                return;
+            }
         }
 
         FrameSlotData& slot = slots_[activeSlot_];
@@ -1718,6 +1726,8 @@ public:
         pk.blendMode = static_cast<std::uint8_t>(ToInternalBlendMode(cmd.blendMode));
         pk.hasPerspective3D = cmd.hasPerspective3D;
         pk.sampleCount = activeSamples;
+        pk.stencilMode = static_cast<std::uint8_t>(cmd.stencilMode);
+        pk.stencilClipMask = static_cast<std::uint8_t>(cmd.stencilClipMask & 0xE0u);
 
         ID3D12PipelineState* pso = GetOrCreatePsoLocked(pk);
         if (!pso) {
@@ -1865,7 +1875,18 @@ public:
             return;
         }
 
-        cl->DrawIndexedInstanced(cmd.indexCount, 1u, 0u, 0, 0u);
+        if (cmd.stencilMode != StencilBatchMode::None) {
+            const UINT refVal = (cmd.stencilMode == StencilBatchMode::CoverAndZeroWinding ||
+                                 cmd.stencilMode == StencilBatchMode::ClearClipBit)
+                ? 0u
+                : static_cast<UINT>(cmd.stencilClipMask & 0xE0u);
+            cl->OMSetStencilRef(refVal);
+        }
+        if (cmd.isTriangleList) {
+            cl->DrawInstanced(cmd.vertexCount, 1u, 0u, 0u);
+        } else {
+            cl->DrawIndexedInstanced(cmd.indexCount, 1u, 0u, 0, 0u);
+        }
         drawBatchCount_ += 1u;
 
         RestoreHostStateIfNeededLocked(cl, activeRtStack_.empty());
@@ -3448,8 +3469,77 @@ private:
         pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
         pd.DepthStencilState.StencilEnable = FALSE;
 
+        const auto stMode = static_cast<StencilBatchMode>(key.stencilMode);
+        const UINT8 clipMask = static_cast<UINT8>(key.stencilClipMask & 0xE0u);
+        bool disableColorWrite = false;
+        if (stMode != StencilBatchMode::None) {
+            constexpr UINT8 kWindMask = 0x1Fu;
+            pd.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
+            pd.DepthStencilState.StencilEnable = TRUE;
+            pd.DepthStencilState.FrontFace.StencilFailOp = D3D12_STENCIL_OP_KEEP;
+            pd.DepthStencilState.FrontFace.StencilDepthFailOp = D3D12_STENCIL_OP_KEEP;
+            pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_KEEP;
+            pd.DepthStencilState.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+            pd.DepthStencilState.BackFace = pd.DepthStencilState.FrontFace;
+            switch (stMode) {
+                case StencilBatchMode::FillNonZero:
+                    disableColorWrite = true;
+                    pd.DepthStencilState.StencilReadMask = clipMask;
+                    pd.DepthStencilState.StencilWriteMask = kWindMask;
+                    pd.DepthStencilState.FrontFace.StencilFunc = (clipMask != 0u) ? D3D12_COMPARISON_FUNC_EQUAL : D3D12_COMPARISON_FUNC_ALWAYS;
+                    pd.DepthStencilState.BackFace.StencilFunc = pd.DepthStencilState.FrontFace.StencilFunc;
+                    pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_INCR;
+                    pd.DepthStencilState.BackFace.StencilPassOp = D3D12_STENCIL_OP_DECR;
+                    break;
+                case StencilBatchMode::FillEvenOdd:
+                    disableColorWrite = true;
+                    pd.DepthStencilState.StencilReadMask = clipMask;
+                    pd.DepthStencilState.StencilWriteMask = 0x01u;
+                    pd.DepthStencilState.FrontFace.StencilFunc = (clipMask != 0u) ? D3D12_COMPARISON_FUNC_EQUAL : D3D12_COMPARISON_FUNC_ALWAYS;
+                    pd.DepthStencilState.BackFace.StencilFunc = pd.DepthStencilState.FrontFace.StencilFunc;
+                    pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_INVERT;
+                    pd.DepthStencilState.BackFace.StencilPassOp = D3D12_STENCIL_OP_INVERT;
+                    break;
+                case StencilBatchMode::CoverAndZeroWinding:
+                    pd.DepthStencilState.StencilReadMask = kWindMask;
+                    pd.DepthStencilState.StencilWriteMask = kWindMask;
+                    pd.DepthStencilState.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_NOT_EQUAL;
+                    pd.DepthStencilState.BackFace.StencilFunc = D3D12_COMPARISON_FUNC_NOT_EQUAL;
+                    pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_ZERO;
+                    pd.DepthStencilState.BackFace.StencilPassOp = D3D12_STENCIL_OP_ZERO;
+                    break;
+                case StencilBatchMode::PromoteWindingToClip:
+                    disableColorWrite = true;
+                    pd.DepthStencilState.StencilReadMask = kWindMask;
+                    pd.DepthStencilState.StencilWriteMask = static_cast<UINT8>(clipMask | kWindMask);
+                    pd.DepthStencilState.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_NOT_EQUAL;
+                    pd.DepthStencilState.BackFace.StencilFunc = D3D12_COMPARISON_FUNC_NOT_EQUAL;
+                    pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_REPLACE;
+                    pd.DepthStencilState.BackFace.StencilPassOp = D3D12_STENCIL_OP_REPLACE;
+                    break;
+                case StencilBatchMode::ClearClipBit:
+                    disableColorWrite = true;
+                    pd.DepthStencilState.StencilReadMask = 0x00u;
+                    pd.DepthStencilState.StencilWriteMask = clipMask;
+                    pd.DepthStencilState.FrontFace.StencilFailOp = D3D12_STENCIL_OP_ZERO;
+                    pd.DepthStencilState.FrontFace.StencilDepthFailOp = D3D12_STENCIL_OP_ZERO;
+                    pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_ZERO;
+                    pd.DepthStencilState.BackFace = pd.DepthStencilState.FrontFace;
+                    break;
+                case StencilBatchMode::TestClipOnly:
+                    pd.DepthStencilState.StencilReadMask = clipMask;
+                    pd.DepthStencilState.StencilWriteMask = 0x00u;
+                    pd.DepthStencilState.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_EQUAL;
+                    pd.DepthStencilState.BackFace.StencilFunc = D3D12_COMPARISON_FUNC_EQUAL;
+                    break;
+                case StencilBatchMode::None:
+                default:
+                    break;
+            }
+        }
+
         auto& rtBlend = pd.BlendState.RenderTarget[0];
-        rtBlend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        rtBlend.RenderTargetWriteMask = disableColorWrite ? 0u : D3D12_COLOR_WRITE_ENABLE_ALL;
         if (key.blendMode == static_cast<std::uint8_t>(InternalBlendMode::Opaque)) {
             rtBlend.BlendEnable = FALSE;
         } else {

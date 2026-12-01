@@ -1,4 +1,5 @@
 #include "aero/visual/VisualTree.hpp"
+#include "aero/visual/UnifiedMotionRuntime.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -233,6 +234,12 @@ void VisualWorld::DestroySubtreeDetached(VisualNodeId id) noexcept {
     if (node->nativeHandle.valid()) {
         (void)handleRegistry_->release(node->nativeHandle);
         node->nativeHandle = NativeHandle{};
+    }
+    if (motionRuntime_ && node->motionInstanceIndex != 0xFFFFFFFFu && node->motionInstanceGen != 0u) {
+        motionRuntime_->DestroyInstanceDeferred(
+            motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen});
+        node->motionInstanceIndex = 0xFFFFFFFFu;
+        node->motionInstanceGen = 0u;
     }
     node->parent = VisualNodeId{};
     node->extras.reset();
@@ -2492,6 +2499,13 @@ ObjectRef VisualWorld::GetConsumedDirtyBindingPropOwner(std::size_t idx) const n
     return node->scriptOwner;
 }
 
+motion::UnifiedMotionRuntime& VisualWorld::MotionRuntime() {
+    if (!motionRuntime_) {
+        motionRuntime_ = std::make_unique<motion::UnifiedMotionRuntime>();
+    }
+    return *motionRuntime_;
+}
+
 void VisualWorld::ClearDirtyFlags() noexcept {
     if (!structureDirty_ && !dirtyNodes_.empty() && dirtyNodes_.size() * 2u < nodes_.size()) {
         for (VisualNodeId id : dirtyNodes_) {
@@ -2547,6 +2561,9 @@ void VisualWorld::Clear() noexcept {
     liveObjectBoxCount_ = 0u;
     canvasDrawNodes_.clear();
     ecsBindings_.clear();
+    if (motionRuntime_) {
+        motionRuntime_.reset();
+    }
     for (auto& bucket : measureDepthBuckets_) {
         bucket.clear();
     }

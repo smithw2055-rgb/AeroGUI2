@@ -18,6 +18,10 @@
 
 namespace aero {
 
+namespace motion {
+class UnifiedMotionRuntime;
+}
+
 class UIResourceStore;
 struct TextLayoutResult;
 
@@ -27,6 +31,8 @@ enum class VisualKind : std::uint8_t {
     Image = 2,
     Vector = 3,
     CanvasDraw = 4,
+    MotionScene = 5,
+    MotionStage = 6,
 };
 
 enum class LayoutMode : std::uint8_t {
@@ -491,6 +497,8 @@ struct VisualNode {
     VisualKind kind = VisualKind::Box;
     std::uint8_t dirtyFlags = VisualDirty_All;
     CursorKind cursor = CursorKind::Arrow;
+    std::uint32_t motionInstanceIndex = 0xFFFFFFFFu;
+    std::uint32_t motionInstanceGen = 0u;
     bool alive : 1;
     bool hasScriptOwner : 1;
     bool drawDirty : 1;
@@ -979,6 +987,10 @@ public:
     [[nodiscard]] VisualNode* NodeAtSlot(std::size_t slot) noexcept;
     [[nodiscard]] const VisualNode* NodeAtSlot(std::size_t slot) const noexcept;
 
+    [[nodiscard]] motion::UnifiedMotionRuntime& MotionRuntime();
+    [[nodiscard]] motion::UnifiedMotionRuntime* MotionRuntimeIfCreated() noexcept { return motionRuntime_.get(); }
+    [[nodiscard]] const motion::UnifiedMotionRuntime* MotionRuntimeIfCreated() const noexcept { return motionRuntime_.get(); }
+
 private:
     struct ObjectBoxSlot {
         bool alive = false;
@@ -1041,6 +1053,7 @@ private:
     std::vector<std::vector<VisualNodeId>> transformDepthBuckets_;
     CustomMeasureCallback customMeasureCallback_{};
     CustomArrangeCallback customArrangeCallback_{};
+    std::unique_ptr<motion::UnifiedMotionRuntime> motionRuntime_;
 };
 
 } // namespace aero

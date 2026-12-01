@@ -133,7 +133,9 @@ add_library(aerogui_foundation STATIC
     src/asset/AeroResourcePack.cpp
     src/asset/AssetUriResolver.cpp
     src/asset/GradientBrush.cpp
+    src/asset/MotionBinaryCodec.cpp
     src/asset/MtsdfPathBaker.cpp
+    src/asset/RiveToMotionCompiler.cpp
     src/visual/XamlBinaryStream.cpp
 )
 add_dependencies(aerogui_foundation aero_native_ffi_hash)
@@ -348,6 +350,7 @@ add_library(aerogui_visual STATIC
     src/visual/VisualLayoutSolver.cpp
     src/visual/SyntaxHighlighter.cpp
     src/visual/DrawingCommandBuffer.cpp
+    src/visual/UnifiedMotionRuntime.cpp
     src/visual/VisualAnimationEngine.cpp
     src/visual/VisualInputRouter.cpp
     src/visual/VisualRenderAdapter.cpp
@@ -687,6 +690,23 @@ if(AERO_BUILD_TESTS)
         target_link_libraries(microkernel_tests PRIVATE aerogui_visual)
         aero_apply_no_rtti_options(microkernel_tests)
         add_test(NAME microkernel_tests COMMAND microkernel_tests)
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_document_and_amob_tests.cpp")
+        add_executable(motion_document_and_amob_tests tests/motion_document_and_amob_tests.cpp)
+        target_link_libraries(motion_document_and_amob_tests PRIVATE aerogui_foundation)
+        aero_apply_no_rtti_options(motion_document_and_amob_tests)
+        add_test(NAME motion_document_and_amob_tests COMMAND motion_document_and_amob_tests)
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unified_motion_runtime_tests.cpp")
+        add_executable(unified_motion_runtime_tests tests/unified_motion_runtime_tests.cpp)
+        target_link_libraries(unified_motion_runtime_tests PRIVATE aerogui_visual)
+        target_compile_definitions(unified_motion_runtime_tests PRIVATE
+            AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
+        )
+        aero_apply_no_rtti_options(unified_motion_runtime_tests)
+        add_test(NAME unified_motion_runtime_tests COMMAND unified_motion_runtime_tests)
     endif()
 
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/m1_rhi_foundation_tests.cpp")
