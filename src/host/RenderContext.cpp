@@ -519,6 +519,7 @@ private:
                 ext.paperWhiteNits = paperWhiteNits_;
                 ext.isExternalBackbuffer = true;
                 ext.nativeTargetView = nullptr;
+                ext.needStencil = device_->Caps().supportsGpuVectorStencil;
                 externalBackbufferRt_ = device_->CreateRenderTarget(ext);
             }
         } else {
@@ -530,6 +531,7 @@ private:
                 off.outputEncoding = outputEncoding_;
                 off.paperWhiteNits = paperWhiteNits_;
                 off.isExternalBackbuffer = false;
+                off.needStencil = device_->Caps().supportsGpuVectorStencil;
                 offscreenBackbufferRt_ = device_->CreateRenderTarget(off);
             }
         }
@@ -906,6 +908,7 @@ private:
                 ext.paperWhiteNits = paperWhiteNits_;
                 ext.isExternalBackbuffer = true;
                 ext.nativeTargetView = backbufferRtv_;
+                ext.needStencil = device_->Caps().supportsGpuVectorStencil;
                 externalBackbufferRt_ = device_->CreateRenderTarget(ext);
                 return externalBackbufferRt_.IsValid();
             }
@@ -919,6 +922,7 @@ private:
             off.outputEncoding = outputEncoding_;
             off.paperWhiteNits = paperWhiteNits_;
             off.isExternalBackbuffer = false;
+            off.needStencil = device_->Caps().supportsGpuVectorStencil;
             offscreenBackbufferRt_ = device_->CreateRenderTarget(off);
         }
         return offscreenBackbufferRt_.IsValid();
@@ -1246,6 +1250,7 @@ private:
                     ext.paperWhiteNits = paperWhiteNits_;
                     ext.isExternalBackbuffer = true;
                     ext.nativeTargetView = bbRes;
+                    ext.needStencil = device_->Caps().supportsGpuVectorStencil;
                     swapChainRts_[i] = device_->CreateRenderTarget(ext);
                     bbRes->Release();
                     if (!swapChainRts_[i].IsValid()) {
@@ -1266,6 +1271,7 @@ private:
             off.outputEncoding = outputEncoding_;
             off.paperWhiteNits = paperWhiteNits_;
             off.isExternalBackbuffer = false;
+            off.needStencil = device_->Caps().supportsGpuVectorStencil;
             offscreenBackbufferRt_ = device_->CreateRenderTarget(off);
         }
         return offscreenBackbufferRt_.IsValid();
@@ -1848,6 +1854,7 @@ private:
             off.outputEncoding = outputEncoding_;
             off.paperWhiteNits = paperWhiteNits_;
             off.isExternalBackbuffer = false;
+            off.needStencil = device_->Caps().supportsGpuVectorStencil;
             offscreenBackbufferRt_ = device_->CreateRenderTarget(off);
         }
         return offscreenBackbufferRt_.IsValid();
@@ -2071,6 +2078,7 @@ private:
             }
             off.outputEncoding = outputEncoding_;
             off.paperWhiteNits = paperWhiteNits_;
+            off.needStencil = device_->Caps().supportsGpuVectorStencil;
             offscreenBackbufferRt_ = device_->CreateRenderTarget(off);
         }
         return offscreenBackbufferRt_.IsValid();
@@ -2274,6 +2282,7 @@ private:
                 ext.paperWhiteNits = paperWhiteNits_;
                 ext.isExternalBackbuffer = true;
                 ext.nativeTargetView = nullptr;
+                ext.needStencil = device_->Caps().supportsGpuVectorStencil;
                 externalBackbufferRt_ = device_->CreateRenderTarget(ext);
             }
         } else {
@@ -2285,6 +2294,7 @@ private:
                 off.outputEncoding = outputEncoding_;
                 off.paperWhiteNits = paperWhiteNits_;
                 off.isExternalBackbuffer = false;
+                off.needStencil = device_->Caps().supportsGpuVectorStencil;
                 offscreenBackbufferRt_ = device_->CreateRenderTarget(off);
             }
         }
@@ -2429,6 +2439,7 @@ private:
             }
             off.outputEncoding = outputEncoding_;
             off.paperWhiteNits = paperWhiteNits_;
+            off.needStencil = device_->Caps().supportsGpuVectorStencil;
             offscreenBackbufferRt_ = device_->CreateRenderTarget(off);
         }
         return offscreenBackbufferRt_.IsValid();

@@ -3107,10 +3107,36 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
         if (p.kind == motion::MotionPathKind::Rectangle) {
             const float x0 = -p.originX * p.width;
             const float y0 = -p.originY * p.height;
-            outPts.push_back(Point{x0, y0});
-            outPts.push_back(Point{x0 + p.width, y0});
-            outPts.push_back(Point{x0 + p.width, y0 + p.height});
-            outPts.push_back(Point{x0, y0 + p.height});
+            const float x1 = x0 + p.width;
+            const float y1 = y0 + p.height;
+            const float maxR = std::min(p.width, p.height) * 0.5f;
+            const float rTL = std::clamp(p.radiusTL, 0.0f, maxR);
+            const float rTR = std::clamp(p.radiusTR, 0.0f, maxR);
+            const float rBR = std::clamp(p.radiusBR, 0.0f, maxR);
+            const float rBL = std::clamp(p.radiusBL, 0.0f, maxR);
+            if (std::max({rTL, rTR, rBR, rBL}) <= 0.5f) {
+                outPts.push_back(Point{x0, y0});
+                outPts.push_back(Point{x1, y0});
+                outPts.push_back(Point{x1, y1});
+                outPts.push_back(Point{x0, y1});
+            } else {
+                auto addArc = [&](float cx, float cy, float r, float a0, float a1) {
+                    if (r <= 0.5f) {
+                        outPts.push_back(Point{cx, cy});
+                        return;
+                    }
+                    constexpr int kArcSteps = 6;
+                    for (int s = 0; s <= kArcSteps; ++s) {
+                        const float t = static_cast<float>(s) / static_cast<float>(kArcSteps);
+                        const float a = a0 + (a1 - a0) * t;
+                        outPts.push_back(Point{cx + std::cos(a) * r, cy + std::sin(a) * r});
+                    }
+                };
+                addArc(x0 + rTL, y0 + rTL, rTL, kPi, 1.5f * kPi);
+                addArc(x1 - rTR, y0 + rTR, rTR, 1.5f * kPi, 2.0f * kPi);
+                addArc(x1 - rBR, y1 - rBR, rBR, 0.0f, 0.5f * kPi);
+                addArc(x0 + rBL, y1 - rBL, rBL, 0.5f * kPi, kPi);
+            }
             return;
         }
         if (p.kind == motion::MotionPathKind::Ellipse) {

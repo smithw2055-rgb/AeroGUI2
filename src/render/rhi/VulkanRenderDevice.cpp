@@ -928,6 +928,36 @@ public:
             rt.extLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             rt.committedExtLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             rt.colorTexture = TextureHandle::Invalid();
+            rt.dsImage = VK_NULL_HANDLE;
+            rt.dsMemory = VK_NULL_HANDLE;
+            rt.dsView = VK_NULL_HANDLE;
+            if (desc.needStencil && stencilVkFormat_ != VK_FORMAT_UNDEFINED) {
+                VkImage dsImage = VK_NULL_HANDLE;
+                VkDeviceMemory dsMemory = VK_NULL_HANDLE;
+                VkImageView dsView = VK_NULL_HANDLE;
+                if (CreateImageAndMemoryLocked(
+                        desc.width, desc.height, 1u, stencilVkFormat_, 0u,
+                        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, dsImage, dsMemory)) {
+                    VkImageViewCreateInfo ivci{};
+                    ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                    ivci.image = dsImage;
+                    ivci.viewType = 1u;
+                    ivci.format = stencilVkFormat_;
+                    ivci.subresourceRange.aspectMask = (stencilVkFormat_ == VK_FORMAT_S8_UINT)
+                        ? VK_IMAGE_ASPECT_STENCIL_BIT
+                        : (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+                    ivci.subresourceRange.levelCount = 1u;
+                    ivci.subresourceRange.layerCount = 1u;
+                    if (pfnCreateImageView_(device_, &ivci, nullptr, &dsView) == VK_SUCCESS && dsView != VK_NULL_HANDLE) {
+                        rt.dsImage = dsImage;
+                        rt.dsMemory = dsMemory;
+                        rt.dsView = dsView;
+                    } else {
+                        pfnDestroyImage_(device_, dsImage, nullptr);
+                        pfnFreeMemory_(device_, dsMemory, nullptr);
+                    }
+                }
+            }
             rt.framebuffers.clear();
             return RenderTargetHandle{MakeHandleId(rtIdx0 + 1u, rt.generation)};
         }

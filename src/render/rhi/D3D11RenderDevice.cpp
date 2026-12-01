@@ -1010,6 +1010,21 @@ public:
                 (void)res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&rt.tex2D));
                 res->Release();
             }
+            if (desc.needStencil) {
+                D3D11_TEXTURE2D_DESC dsd{};
+                dsd.Width = desc.width;
+                dsd.Height = desc.height;
+                dsd.MipLevels = 1u;
+                dsd.ArraySize = 1u;
+                dsd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                dsd.SampleDesc.Count = 1u;
+                dsd.SampleDesc.Quality = 0u;
+                dsd.Usage = D3D11_USAGE_DEFAULT;
+                dsd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+                if (SUCCEEDED(device_->CreateTexture2D(&dsd, nullptr, &rt.dsTex2D)) && rt.dsTex2D) {
+                    (void)device_->CreateDepthStencilView(rt.dsTex2D, nullptr, &rt.dsv);
+                }
+            }
             return RenderTargetHandle{rt.handleId};
         }
 

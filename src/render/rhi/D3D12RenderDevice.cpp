@@ -1143,6 +1143,44 @@ public:
             rt.extResource = extRes;
             rt.extState = D3D12_RESOURCE_STATE_PRESENT;
             rt.colorTexture = TextureHandle::Invalid();
+            rt.dsvSlot = kInvalidDescSlot;
+            rt.depthStencilResource = nullptr;
+            if (desc.needStencil && dsvHeap_) {
+                const std::uint32_t dsvSlot = AllocateDsvSlotLocked();
+                if (dsvSlot != kInvalidDescSlot) {
+                    D3D12_HEAP_PROPERTIES defHeap{};
+                    defHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+                    D3D12_RESOURCE_DESC dsd{};
+                    dsd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                    dsd.Width = desc.width;
+                    dsd.Height = desc.height;
+                    dsd.DepthOrArraySize = 1u;
+                    dsd.MipLevels = 1u;
+                    dsd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                    dsd.SampleDesc.Count = rt.sampleCount;
+                    dsd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+                    dsd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+                    D3D12_CLEAR_VALUE dsClear{};
+                    dsClear.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                    dsClear.DepthStencil.Depth = 1.0f;
+                    dsClear.DepthStencil.Stencil = 0u;
+                    ID3D12Resource* dsRes = nullptr;
+                    if (SUCCEEDED(device_->CreateCommittedResource(
+                            &defHeap, D3D12_HEAP_FLAG_NONE, &dsd, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                            &dsClear, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&dsRes))) && dsRes) {
+                        D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
+                        dsvDesc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                        dsvDesc.ViewDimension = (rt.sampleCount > 1u)
+                            ? D3D12_DSV_DIMENSION_TEXTURE2DMS
+                            : D3D12_DSV_DIMENSION_TEXTURE2D;
+                        device_->CreateDepthStencilView(dsRes, &dsvDesc, GetDsvCpuHandle(dsvSlot));
+                        rt.depthStencilResource = dsRes;
+                        rt.dsvSlot = dsvSlot;
+                    } else {
+                        FreeDsvSlotLocked(dsvSlot);
+                    }
+                }
+            }
             return RenderTargetHandle{MakeHandleId(rtIdx0 + 1u, rt.generation)};
         }
 

@@ -2273,6 +2273,83 @@ public partial class CatRuntimeMain : UserControl {
     }
 }
 
+void TestSampleMotionGameDemoEndToEnd() {
+    namespace fs = std::filesystem;
+    const fs::path dataDir = fs::path(AERO_SAMPLES_DIR) / "MotionGameDemo" / "Data";
+
+    aero::AeroV3CompileInput input;
+    input.stdlibRootDir = AERO_STDLIB_DIR;
+    input.includeStdlib = true;
+    input.treeShakeStdlib = false;
+    input.optimizeBytecode = false;
+    input.emitAotCpp = false;
+    input.xamlPath = (dataDir / "MainPage.xaml").string();
+    input.xamlContent = ReadFileText(dataDir / "MainPage.xaml");
+    input.scriptSources.push_back(aero::SourceFile{
+        (dataDir / "MainWindow.rs").string(),
+        ReadFileText(dataDir / "MainWindow.rs")});
+
+    aero::AeroAppHostConfig cfg;
+    cfg.viewportWidth = 1280u;
+    cfg.viewportHeight = 720u;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.assetSearchDirs.push_back(dataDir.string());
+
+    aero::AeroAppHost host(cfg);
+    std::string err;
+    const bool loaded = host.CompileAndLoad(input, &err);
+    Require(loaded, "MotionGameDemo CompileAndLoad failed: " + err);
+    if (!loaded || !host.RootVisualNode().IsValid()) {
+        return;
+    }
+
+    host.StepFrame(0.016f, true);
+    const aero::ObjectRef root = host.RootScriptObject();
+    Require(root.valid(), "MotionGameDemo RootScriptObject invalid");
+
+    auto callInt = [&](std::string_view fn) -> std::int64_t {
+        aero::UnifiedValue rv{};
+        if (host.InvokeScriptMethod(root, fn, {}, &rv, aero::DomainKind::UiPresentation)) {
+            std::int64_t iv = -999;
+            if (rv.tryGetInt64(iv)) return iv;
+        }
+        return -999;
+    };
+    auto callBool = [&](std::string_view fn) -> bool {
+        aero::UnifiedValue rv{};
+        if (host.InvokeScriptMethod(root, fn, {}, &rv, aero::DomainKind::UiPresentation)) {
+            if (const auto* bv = std::get_if<bool>(&rv)) return *bv;
+            std::int64_t iv = 0;
+            if (rv.tryGetInt64(iv)) return iv != 0;
+        }
+        return false;
+    };
+
+    Require(callBool("IsHeroLoaded"), "MotionGameDemo hero_knight.amob did not load");
+    Require(callBool("IsBossLoaded"), "MotionGameDemo slime_boss.amob did not load");
+    Require(callInt("GetBossHp") == 100, "MotionGameDemo initial BossHp != 100");
+
+    // Step close and execute a Slash -> triggers synchronous Evt_SlashImpact + OBB/Circle Hitbox overlap!
+    const std::vector<aero::UnifiedValue> nudgeArgs{aero::UnifiedValue{aero::rs_rt::FloatValue{45.0f}}};
+    (void)host.InvokeScriptMethod(root, "NudgeHero", nudgeArgs, nullptr, aero::DomainKind::UiPresentation);
+    (void)host.InvokeScriptMethod(root, "TriggerSlash", {}, nullptr, aero::DomainKind::UiPresentation);
+
+    for (int f = 0; f < 16; ++f) {
+        host.StepFrame(0.016f, false);
+    }
+
+    const std::int64_t evCount = callInt("GetTimelineEventCount");
+    const std::int64_t hitCount = callInt("GetOverlapHitCount");
+    const std::int64_t bossHp = callInt("GetBossHp");
+    const std::int64_t score = callInt("GetScore");
+
+    Require(evCount >= 1, "MotionGameDemo synchronous Timeline Event Evt_SlashImpact did not dispatch to RealScript");
+    Require(hitCount >= 1, "MotionGameDemo bone-synced SwordHitbox did not hit BossHurtbox via MotionStage.QueryOverlaps");
+    Require(bossHp < 100, "MotionGameDemo BossHp did not decrease after slash impact");
+    Require(score > 0, "MotionGameDemo Score did not increase after hit");
+}
+
 } // namespace
 
 int main() {
@@ -2290,6 +2367,7 @@ int main() {
     TestPhase0MemoryAndBindingShortCircuit(sharedSession);
     TestPhase1PushBindingPropIdMathAndPlasma(sharedSession);
     TestPhase4VirtualizationAndCompiledCatalog(sharedSession);
+    TestSampleMotionGameDemoEndToEnd();
 
     if (gFailureCount > 0) {
         std::cerr << gFailureCount << " v3_controls_and_samples_tests assertion(s) failed.\n";

@@ -731,6 +731,7 @@ std::size_t AeroResourcePackBuilder::PopulateScopedDirectory(
         if (assetKind == AeroResKind::Font ||
             assetKind == AeroResKind::Image ||
             assetKind == AeroResKind::Rive ||
+            assetKind == AeroResKind::Motion ||
             assetKind == AeroResKind::Audio ||
             isMediaRaw) {
             std::error_code szEc;
