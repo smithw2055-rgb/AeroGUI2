@@ -2343,9 +2343,18 @@ void UpdateWorldTransformsRecursive(
     }
     node->dirtyFlags = static_cast<std::uint8_t>(node->dirtyFlags & ~VisualDirty_Transform);
 
+    const bool isMotionStage = (node->kind == VisualKind::MotionStage);
     for (VisualNodeId cid : node->children) {
+        Matrix2D childParent2D = world2D;
+        if (isMotionStage) {
+            const auto [px, py] = world.GetStageLayerParallax(cid);
+            const Matrix2D camM = world.ComputeStageCameraMatrix(id, px, py);
+            if (!camM.IsIdentity()) {
+                childParent2D = Matrix2D::Multiply(world2D, camM);
+            }
+        }
         UpdateWorldTransformsRecursive(
-            world, cid, world2D, nextModel3D, nextCamDist, nextHas3D, viewportWidth, viewportHeight);
+            world, cid, childParent2D, nextModel3D, nextCamDist, nextHas3D, viewportWidth, viewportHeight);
     }
 }
 
@@ -2562,6 +2571,13 @@ void VisualWorld::UpdateLayout(float viewportWidth, float viewportHeight) {
             if (nid != rootId_ && node->parent.IsValid()) {
                 if (const VisualNode* p = GetNode(node->parent)) {
                     pWorld2D = p->layout.worldTransform;
+                    if (p->kind == VisualKind::MotionStage) {
+                        const auto [px, py] = GetStageLayerParallax(nid);
+                        const Matrix2D camM = ComputeStageCameraMatrix(p->id, px, py);
+                        if (!camM.IsIdentity()) {
+                            pWorld2D = Matrix2D::Multiply(pWorld2D, camM);
+                        }
+                    }
                     pModel3D = p->ModelMatrix3D();
                     pCamDist = p->EffectiveCamDist();
                     pHas3D = p->layout.hasPerspective3D;

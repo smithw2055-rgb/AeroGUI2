@@ -1186,4 +1186,398 @@ void UnifiedMotionRuntime::NotifyPointerEventWake(MotionInstanceHandle handle) n
     }
 }
 
+std::string_view UnifiedMotionRuntime::ResolveEventString(
+    MotionInstanceHandle source,
+    const StrRef32& ref) const noexcept {
+    const MotionDocumentView* doc = GetDocumentView(source);
+    return doc ? doc->ResolveString(ref) : std::string_view{};
+}
+
+void UnifiedMotionRuntime::CollectWorldColliders(
+    MotionInstanceHandle handle,
+    float m00, float m01, float m10, float m11, float tx, float ty,
+    std::vector<MotionWorldCollider>& outColliders) const {
+    const InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc || !slot->doc->Valid()) {
+        return;
+    }
+    const MotionDocumentView& doc = slot->doc->View();
+    if (doc.colliders.empty() || slot->artboardIdx >= doc.artboards.size()) {
+        return;
+    }
+    const MotionArtboardDef& ab = doc.artboards[slot->artboardIdx];
+    const auto abNodes = doc.nodes.subspan(ab.nodesRange.offset, ab.nodesRange.count);
+
+    for (std::uint32_t ci = 0u; ci < doc.colliders.size(); ++ci) {
+        const MotionColliderDef& cd = doc.colliders[ci];
+
+        // Resolve local node index (supports both artboard-local and global node index)
+        std::uint32_t localIdx = kMotionInvalidIndex;
+        if (cd.boneNodeIdx < abNodes.size()) {
+            localIdx = cd.boneNodeIdx;
+        } else if (cd.boneNodeIdx >= ab.nodesRange.offset &&
+                   (cd.boneNodeIdx - ab.nodesRange.offset) < abNodes.size()) {
+            localIdx = cd.boneNodeIdx - ab.nodesRange.offset;
+        }
+
+        // Compose bone world matrix inside artboard (skip if hidden)
+        float b00 = 1.0f, b01 = 0.0f, b10 = 0.0f, b11 = 1.0f, btx = 0.0f, bty = 0.0f;
+        if (localIdx < abNodes.size()) {
+            std::uint32_t chain[64]{};
+            std::uint32_t depth = 0u;
+            std::uint32_t cur = localIdx;
+            bool hidden = false;
+            while (cur < abNodes.size() && depth < 64u) {
+                const bool nodeHidden = (cur < slot->evaluatedNodes.size())
+                    ? slot->evaluatedNodes[cur].hidden
+                    : (abNodes[cur].hidden != 0u);
+                if (nodeHidden) {
+                    hidden = true;
+                    break;
+                }
+                chain[depth++] = cur;
+                const std::uint32_t parent = abNodes[cur].parentNodeIdx;
+                if (parent == kMotionInvalidIndex || parent == cur || parent >= abNodes.size()) {
+                    break;
+                }
+                cur = parent;
+            }
+            if (hidden) {
+                continue;
+            }
+            for (std::uint32_t k = depth; k > 0u; --k) {
+                const std::uint32_t ni = chain[k - 1u];
+                const MotionNodeDef& nd = abNodes[ni];
+                const float px = (ni < slot->evaluatedNodes.size()) ? slot->evaluatedNodes[ni].x : nd.x;
+                const float py = (ni < slot->evaluatedNodes.size()) ? slot->evaluatedNodes[ni].y : nd.y;
+                const float rot = (ni < slot->evaluatedNodes.size()) ? slot->evaluatedNodes[ni].rotationRad : nd.rotationRad;
+                const float sx = (ni < slot->evaluatedNodes.size()) ? slot->evaluatedNodes[ni].scaleX : nd.scaleX;
+                const float sy = (ni < slot->evaluatedNodes.size()) ? slot->evaluatedNodes[ni].scaleY : nd.scaleY;
+                const float c = std::cos(rot);
+                const float s = std::sin(rot);
+                const float l00 = c * sx, l01 = -s * sy, l10 = s * sx, l11 = c * sy;
+                const float n00 = b00 * l00 + b01 * l10;
+                const float n01 = b00 * l01 + b01 * l11;
+                const float n10 = b10 * l00 + b11 * l10;
+                const float n11 = b10 * l01 + b11 * l11;
+                const float ntx = b00 * px + b01 * py + btx;
+                const float nty = b10 * px + b11 * py + bty;
+                b00 = n00; b01 = n01; b10 = n10; b11 = n11; btx = ntx; bty = nty;
+            }
+        }
+
+        // Apply collider local offset & rotation in bone space
+        const float lc = std::cos(cd.rotationRad);
+        const float ls = std::sin(cd.rotationRad);
+        const float cb00 = b00 * lc + b01 * ls;
+        const float cb01 = -b00 * ls + b01 * lc;
+        const float cb10 = b10 * lc + b11 * ls;
+        const float cb11 = -b10 * ls + b11 * lc;
+        const float cbtx = b00 * cd.offsetX + b01 * cd.offsetY + btx;
+        const float cbty = b10 * cd.offsetX + b11 * cd.offsetY + bty;
+
+        // Compose sceneToWorld * colliderBoneMatrix
+        const float w00 = m00 * cb00 + m01 * cb10;
+        const float w01 = m00 * cb01 + m01 * cb11;
+        const float w10 = m10 * cb00 + m11 * cb10;
+        const float w11 = m10 * cb01 + m11 * cb11;
+        const float wtx = m00 * cbtx + m01 * cbty + tx;
+        const float wty = m10 * cbtx + m11 * cbty + ty;
+
+        const float sx = std::hypot(w00, w10);
+        const float sy = std::hypot(w01, w11);
+        if (sx <= 1e-5f || sy <= 1e-5f) {
+            continue;
+        }
+
+        MotionWorldCollider wc{};
+        wc.colliderIdx = ci;
+        wc.boneNodeIdx = localIdx;
+        wc.shape = cd.shape;
+        wc.role = cd.role;
+        wc.layerMask = cd.layerMask;
+        wc.name = doc.ResolveString(cd.name);
+        wc.centerX = wtx;
+        wc.centerY = wty;
+        wc.halfW = std::max(0.0f, cd.halfW * sx);
+        wc.halfH = std::max(0.0f, cd.halfH * sy);
+
+        if (cd.shape == MotionColliderShape::Aabb) {
+            const float ex = std::fabs(w00 * cd.halfW) + std::fabs(w01 * cd.halfH);
+            const float ey = std::fabs(w10 * cd.halfW) + std::fabs(w11 * cd.halfH);
+            wc.axisXX = 1.0f; wc.axisXY = 0.0f;
+            wc.axisYX = 0.0f; wc.axisYY = 1.0f;
+            wc.halfW = ex;
+            wc.halfH = ey;
+            wc.aabbMinX = wtx - ex; wc.aabbMaxX = wtx + ex;
+            wc.aabbMinY = wty - ey; wc.aabbMaxY = wty + ey;
+        } else if (cd.shape == MotionColliderShape::Circle) {
+            const float r = std::max(wc.halfW, wc.halfH);
+            wc.axisXX = 1.0f; wc.axisXY = 0.0f;
+            wc.axisYX = 0.0f; wc.axisYY = 1.0f;
+            wc.halfW = r;
+            wc.halfH = r;
+            wc.aabbMinX = wtx - r; wc.aabbMaxX = wtx + r;
+            wc.aabbMinY = wty - r; wc.aabbMaxY = wty + r;
+        } else {
+            wc.axisXX = w00 / sx; wc.axisXY = w10 / sx;
+            wc.axisYX = w01 / sy; wc.axisYY = w11 / sy;
+            const float ex = std::fabs(wc.axisXX) * wc.halfW + std::fabs(wc.axisYX) * wc.halfH;
+            const float ey = std::fabs(wc.axisXY) * wc.halfW + std::fabs(wc.axisYY) * wc.halfH;
+            wc.aabbMinX = wtx - ex; wc.aabbMaxX = wtx + ex;
+            wc.aabbMinY = wty - ey; wc.aabbMaxY = wty + ey;
+        }
+        outColliders.push_back(wc);
+    }
+}
+
+namespace {
+
+inline void GetCapsuleSegment(
+    const MotionWorldCollider& c,
+    float& ax, float& ay,
+    float& bx, float& by,
+    float& outRadius) noexcept {
+    if (c.halfW >= c.halfH) {
+        outRadius = c.halfH;
+        const float segHalf = std::max(0.0f, c.halfW - outRadius);
+        ax = c.centerX - c.axisXX * segHalf;
+        ay = c.centerY - c.axisXY * segHalf;
+        bx = c.centerX + c.axisXX * segHalf;
+        by = c.centerY + c.axisXY * segHalf;
+    } else {
+        outRadius = c.halfW;
+        const float segHalf = std::max(0.0f, c.halfH - outRadius);
+        ax = c.centerX - c.axisYX * segHalf;
+        ay = c.centerY - c.axisYY * segHalf;
+        bx = c.centerX + c.axisYX * segHalf;
+        by = c.centerY + c.axisYY * segHalf;
+    }
+}
+
+inline void ClosestPointOnSegment(
+    float ax, float ay, float bx, float by,
+    float px, float py,
+    float& outX, float& outY) noexcept {
+    const float abx = bx - ax;
+    const float aby = by - ay;
+    const float lenSq = abx * abx + aby * aby;
+    float t = 0.0f;
+    if (lenSq > 1e-8f) {
+        t = std::clamp(((px - ax) * abx + (py - ay) * aby) / lenSq, 0.0f, 1.0f);
+    }
+    outX = ax + abx * t;
+    outY = ay + aby * t;
+}
+
+inline bool TestCircleVsObb(
+    float cx, float cy, float r,
+    const MotionWorldCollider& box,
+    float& outContactX, float& outContactY, float& outPen) noexcept {
+    const float dx = cx - box.centerX;
+    const float dy = cy - box.centerY;
+    const float lx = dx * box.axisXX + dy * box.axisXY;
+    const float ly = dx * box.axisYX + dy * box.axisYY;
+    const float clx = std::clamp(lx, -box.halfW, box.halfW);
+    const float cly = std::clamp(ly, -box.halfH, box.halfH);
+    const float qx = box.centerX + box.axisXX * clx + box.axisYX * cly;
+    const float qy = box.centerY + box.axisXY * clx + box.axisYY * cly;
+    const float vx = cx - qx;
+    const float vy = cy - qy;
+    const float distSq = vx * vx + vy * vy;
+    if (distSq > r * r) {
+        return false;
+    }
+    const float dist = std::sqrt(distSq);
+    outContactX = qx;
+    outContactY = qy;
+    outPen = r - dist;
+    return true;
+}
+
+inline bool TestObbVsObb(
+    const MotionWorldCollider& a,
+    const MotionWorldCollider& b,
+    float& outContactX, float& outContactY, float& outPen) noexcept {
+    const float dx = b.centerX - a.centerX;
+    const float dy = b.centerY - a.centerY;
+    const float axes[4][2] = {
+        {a.axisXX, a.axisXY},
+        {a.axisYX, a.axisYY},
+        {b.axisXX, b.axisXY},
+        {b.axisYX, b.axisYY},
+    };
+    float minOverlap = 1e30f;
+    for (int i = 0; i < 4; ++i) {
+        const float ux = axes[i][0];
+        const float uy = axes[i][1];
+        const float ra = a.halfW * std::fabs(ux * a.axisXX + uy * a.axisXY) +
+                         a.halfH * std::fabs(ux * a.axisYX + uy * a.axisYY);
+        const float rb = b.halfW * std::fabs(ux * b.axisXX + uy * b.axisXY) +
+                         b.halfH * std::fabs(ux * b.axisYX + uy * b.axisYY);
+        const float dist = std::fabs(dx * ux + dy * uy);
+        const float overlap = (ra + rb) - dist;
+        if (overlap < 0.0f) {
+            return false;
+        }
+        if (overlap < minOverlap) {
+            minOverlap = overlap;
+        }
+    }
+    outContactX = 0.5f * (a.centerX + b.centerX);
+    outContactY = 0.5f * (a.centerY + b.centerY);
+    outPen = minOverlap;
+    return true;
+}
+
+} // namespace
+
+bool UnifiedMotionRuntime::TestColliderOverlap(
+    const MotionWorldCollider& a,
+    const MotionWorldCollider& b,
+    float& outContactX,
+    float& outContactY,
+    float& outPenetration) noexcept {
+    // Broad-phase AABB early out
+    if (a.aabbMaxX < b.aabbMinX || b.aabbMaxX < a.aabbMinX ||
+        a.aabbMaxY < b.aabbMinY || b.aabbMaxY < a.aabbMinY) {
+        return false;
+    }
+
+    const bool aCircle = (a.shape == MotionColliderShape::Circle);
+    const bool bCircle = (b.shape == MotionColliderShape::Circle);
+    const bool aCapsule = (a.shape == MotionColliderShape::Capsule);
+    const bool bCapsule = (b.shape == MotionColliderShape::Capsule);
+
+    if (aCircle && bCircle) {
+        const float dx = b.centerX - a.centerX;
+        const float dy = b.centerY - a.centerY;
+        const float sumR = a.halfW + b.halfW;
+        const float dSq = dx * dx + dy * dy;
+        if (dSq > sumR * sumR) return false;
+        const float d = std::sqrt(dSq);
+        outContactX = 0.5f * (a.centerX + b.centerX);
+        outContactY = 0.5f * (a.centerY + b.centerY);
+        outPenetration = sumR - d;
+        return true;
+    }
+
+    if (aCircle && !bCapsule) {
+        return TestCircleVsObb(a.centerX, a.centerY, a.halfW, b, outContactX, outContactY, outPenetration);
+    }
+    if (bCircle && !aCapsule) {
+        return TestCircleVsObb(b.centerX, b.centerY, b.halfW, a, outContactX, outContactY, outPenetration);
+    }
+
+    if (aCapsule && bCircle) {
+        float ax, ay, bx, by, ra;
+        GetCapsuleSegment(a, ax, ay, bx, by, ra);
+        float px, py;
+        ClosestPointOnSegment(ax, ay, bx, by, b.centerX, b.centerY, px, py);
+        const float dx = b.centerX - px;
+        const float dy = b.centerY - py;
+        const float sumR = ra + b.halfW;
+        const float dSq = dx * dx + dy * dy;
+        if (dSq > sumR * sumR) return false;
+        outContactX = 0.5f * (px + b.centerX);
+        outContactY = 0.5f * (py + b.centerY);
+        outPenetration = sumR - std::sqrt(dSq);
+        return true;
+    }
+    if (bCapsule && aCircle) {
+        return TestColliderOverlap(b, a, outContactX, outContactY, outPenetration);
+    }
+
+    if (aCapsule && bCapsule) {
+        float a0x, a0y, a1x, a1y, ra;
+        float b0x, b0y, b1x, b1y, rb;
+        GetCapsuleSegment(a, a0x, a0y, a1x, a1y, ra);
+        GetCapsuleSegment(b, b0x, b0y, b1x, b1y, rb);
+        // Closest pair across 4 endpoint-to-segment candidates (exact for non-crossing 2D segments; crossing checked via SAT)
+        float bestDistSq = 1e30f;
+        float bestCx = 0.5f * (a.centerX + b.centerX);
+        float bestCy = 0.5f * (a.centerY + b.centerY);
+        auto evalCand = [&](float px, float py, float s0x, float s0y, float s1x, float s1y) {
+            float qx, qy;
+            ClosestPointOnSegment(s0x, s0y, s1x, s1y, px, py, qx, qy);
+            const float dSq = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                bestCx = 0.5f * (px + qx);
+                bestCy = 0.5f * (py + qy);
+            }
+        };
+        evalCand(a0x, a0y, b0x, b0y, b1x, b1y);
+        evalCand(a1x, a1y, b0x, b0y, b1x, b1y);
+        evalCand(b0x, b0y, a0x, a0y, a1x, a1y);
+        evalCand(b1x, b1y, a0x, a0y, a1x, a1y);
+        const float sumR = ra + rb;
+        if (bestDistSq <= sumR * sumR) {
+            outContactX = bestCx;
+            outContactY = bestCy;
+            outPenetration = sumR - std::sqrt(bestDistSq);
+            return true;
+        }
+        // Check segment intersection (distance = 0)
+        const auto cross2 = [](float ux, float uy, float vx, float vy) { return ux * vy - uy * vx; };
+        const float dax = a1x - a0x, day = a1y - a0y;
+        const float dbx = b1x - b0x, dby = b1y - b0y;
+        const float denom = cross2(dax, day, dbx, dby);
+        if (std::fabs(denom) > 1e-6f) {
+            const float t = cross2(b0x - a0x, b0y - a0y, dbx, dby) / denom;
+            const float u = cross2(b0x - a0x, b0y - a0y, dax, day) / denom;
+            if (t >= 0.0f && t <= 1.0f && u >= 0.0f && u <= 1.0f) {
+                outContactX = a0x + dax * t;
+                outContactY = a0y + day * t;
+                outPenetration = sumR;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (aCapsule || bCapsule) {
+        const MotionWorldCollider& cap = aCapsule ? a : b;
+        const MotionWorldCollider& box = aCapsule ? b : a;
+        float s0x, s0y, s1x, s1y, r;
+        GetCapsuleSegment(cap, s0x, s0y, s1x, s1y, r);
+        float px, py;
+        ClosestPointOnSegment(s0x, s0y, s1x, s1y, box.centerX, box.centerY, px, py);
+        if (TestCircleVsObb(px, py, r, box, outContactX, outContactY, outPenetration)) return true;
+        if (TestCircleVsObb(s0x, s0y, r, box, outContactX, outContactY, outPenetration)) return true;
+        if (TestCircleVsObb(s1x, s1y, r, box, outContactX, outContactY, outPenetration)) return true;
+        return TestObbVsObb(a, b, outContactX, outContactY, outPenetration);
+    }
+
+    return TestObbVsObb(a, b, outContactX, outContactY, outPenetration);
+}
+
+bool UnifiedMotionRuntime::TestPointInCollider(
+    const MotionWorldCollider& c,
+    float px,
+    float py) noexcept {
+    if (px < c.aabbMinX || px > c.aabbMaxX || py < c.aabbMinY || py > c.aabbMaxY) {
+        return false;
+    }
+    if (c.shape == MotionColliderShape::Circle) {
+        const float dx = px - c.centerX;
+        const float dy = py - c.centerY;
+        return (dx * dx + dy * dy) <= (c.halfW * c.halfW);
+    }
+    if (c.shape == MotionColliderShape::Capsule) {
+        float ax, ay, bx, by, r;
+        GetCapsuleSegment(c, ax, ay, bx, by, r);
+        float qx, qy;
+        ClosestPointOnSegment(ax, ay, bx, by, px, py, qx, qy);
+        const float dx = px - qx;
+        const float dy = py - qy;
+        return (dx * dx + dy * dy) <= (r * r);
+    }
+    const float dx = px - c.centerX;
+    const float dy = py - c.centerY;
+    const float lx = dx * c.axisXX + dy * c.axisXY;
+    const float ly = dx * c.axisYX + dy * c.axisYY;
+    return std::fabs(lx) <= c.halfW && std::fabs(ly) <= c.halfH;
+}
+
 } // namespace aero::motion

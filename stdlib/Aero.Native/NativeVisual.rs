@@ -150,6 +150,26 @@ public void Visual_SetMotionPaused(handle node, bool paused) { __rs_native_Visua
 int __rs_native_Visual_SetMotionSpeed(handle node, float speed) { return 0; }
 public void Visual_SetMotionSpeed(handle node, float speed) { __rs_native_Visual_SetMotionSpeed(node, speed); return; }
 public float Visual_GetMotionNodeTransform(handle node, string nodeName, int component) { return 0.0f; }
+public int Visual_BeginConsumeMotionEvents() { return 0; }
+public object Visual_GetMotionEventOwner(int idx) { return null; }
+public int Visual_GetMotionEventId(int idx) { return 0; }
+public string Visual_GetMotionEventName(int idx) { return ""; }
+public int Visual_GetMotionEventInt(int idx) { return 0; }
+public float Visual_GetMotionEventFloat(int idx) { return 0.0f; }
+public string Visual_GetMotionEventString(int idx) { return ""; }
+public int Visual_QueryMotionOverlaps(handle stageNode, int layerMask, int roleA, int roleB) { return 0; }
+public object Visual_GetMotionOverlapOwnerA(int idx) { return null; }
+public object Visual_GetMotionOverlapOwnerB(int idx) { return null; }
+public string Visual_GetMotionOverlapNameA(int idx) { return ""; }
+public string Visual_GetMotionOverlapNameB(int idx) { return ""; }
+public float Visual_GetMotionOverlapContact(int idx, int axis) { return 0.0f; }
+public string Visual_QueryMotionPointHit(handle motionNode, float wx, float wy, int layerMask) { return ""; }
+int __rs_native_Visual_SetStageCamera(handle stageNode, float camX, float camY, float zoom, float rotDeg) { return 0; }
+public void Visual_SetStageCamera(handle stageNode, float camX, float camY, float zoom, float rotDeg) { __rs_native_Visual_SetStageCamera(stageNode, camX, camY, zoom, rotDeg); return; }
+int __rs_native_Visual_SetStageLayerParallax(handle childNode, float parallaxX, float parallaxY) { return 0; }
+public void Visual_SetStageLayerParallax(handle childNode, float parallaxX, float parallaxY) { __rs_native_Visual_SetStageLayerParallax(childNode, parallaxX, parallaxY); return; }
+public float Visual_StageScreenToWorld(handle stageNode, float sx, float sy, int axis) { return 0.0f; }
+public float Visual_StageWorldToScreen(handle stageNode, float wx, float wy, int axis) { return 0.0f; }
 int __rs_native_Visual_SetImageViewbox(handle node, float vx, float vy, float vw, float vh) { return 0; }
 public void Visual_SetImageViewbox(handle node, float vx, float vy, float vw, float vh) { __rs_native_Visual_SetImageViewbox(node, vx, vy, vw, vh); return; }
 int __rs_native_Visual_SetImageViewport(handle node, float vpx, float vpy, float vpw, float vph, bool hasExplicit, bool isAbsolute) { return 0; }

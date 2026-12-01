@@ -2476,6 +2476,9 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
     if (auto* motionRt = world_.MotionRuntimeIfCreated()) {
         if (motionRt->HasActiveMotion()) {
             (void)motionRt->StepDeterministic(dt, nullptr);
+            if (world_.PumpMotionEvents() > 0u) {
+                pendingScriptSync_ = true;
+            }
             desktopHost_.NotifyDirtyObjects();
         }
         motionRt->FlushDeferredDestroys();

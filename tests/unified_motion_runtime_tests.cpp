@@ -540,11 +540,273 @@ void TestMotionSceneRenderAndBoneSlotTracking() {
     }
 }
 
+void TestMilestone2EventsCollidersAndMotionStage() {
+    using namespace aero;
+    using namespace aero::motion;
+
+    // 1. Build Attacker .amob: animated SwordArm bone + OBB Hitbox (role=0) + Timeline Event at 0.15s
+    auto attackerDoc = std::make_shared<MotionDocumentOwner>();
+    {
+        MotionDocumentBuilder b;
+        MotionArtboardDef ab{};
+        ab.name = b.InternString("Attacker");
+        ab.width = 200.0f;
+        ab.height = 200.0f;
+        ab.nodesRange = {0u, 1u};
+        ab.clipsRange = {0u, 1u};
+        ab.defaultClipIdx = 0u;
+        b.artboards.push_back(ab);
+
+        MotionPathDef bladeRect{};
+        bladeRect.kind = MotionPathKind::Rectangle;
+        bladeRect.width = 40.0f;
+        bladeRect.height = 16.0f;
+        b.paths.push_back(bladeRect);
+
+        MotionPaintDef bladePaint{};
+        bladePaint.style = MotionPaintStyle::Solid;
+        bladePaint.solidArgb = 0xFFFF4444u;
+        b.paints.push_back(bladePaint);
+
+        MotionNodeDef swordArm{};
+        swordArm.name = b.InternString("SwordArm");
+        swordArm.kind = MotionNodeKind::Shape;
+        swordArm.x = 20.0f;
+        swordArm.y = 100.0f;
+        swordArm.pathsRange = {0u, 1u};
+        swordArm.paintsRange = {0u, 1u};
+        b.nodes.push_back(swordArm);
+
+        MotionColliderDef hitbox{};
+        hitbox.name = b.InternString("SwordHitbox");
+        hitbox.boneNodeIdx = 0u;
+        hitbox.shape = MotionColliderShape::Obb;
+        hitbox.role = 0u; // Hitbox
+        hitbox.layerMask = 0x0001u;
+        hitbox.offsetX = 0.0f;
+        hitbox.offsetY = 0.0f;
+        hitbox.halfW = 24.0f;
+        hitbox.halfH = 10.0f;
+        hitbox.rotationRad = 0.25f;
+        b.colliders.push_back(hitbox);
+
+        // Clip 0: Slash moves SwordArm.X from 20 -> 140 over 0.4s and fires Evt_SlashImpact at 0.15s
+        MotionKeyFrameDef k0{}; k0.timeSec = 0.0f; k0.scalarValue = 20.0f;
+        MotionKeyFrameDef k1{}; k1.timeSec = 0.4f; k1.scalarValue = 140.0f;
+        b.keyFrames.push_back(k0);
+        b.keyFrames.push_back(k1);
+        MotionTrackDef tr{};
+        tr.targetNodeIdx = 0u;
+        tr.propTarget = MotionPropTarget::X;
+        tr.keyFramesRange = {0u, 2u};
+        b.tracks.push_back(tr);
+
+        MotionEventKeyDef ev{};
+        ev.name = b.InternString("Evt_SlashImpact");
+        ev.timeSec = 0.15f;
+        ev.eventId = 77;
+        ev.intArg = 150;
+        ev.floatArg = 1.75f;
+        ev.stringArg = b.InternString("crit_slash");
+        b.eventKeys.push_back(ev);
+
+        MotionClipDef clip{};
+        clip.name = b.InternString("Slash");
+        clip.durationSec = 0.4f;
+        clip.loopMode = MotionLoopMode::OneShot;
+        clip.tracksRange = {0u, 1u};
+        clip.eventsRange = {0u, 1u};
+        b.clips.push_back(clip);
+
+        Check(b.BuildOwner(*attackerDoc), "BuildOwner for Milestone 2 Attacker doc");
+    }
+
+    // 2. Build Defender .amob: Body bone + Circle Hurtbox (role=1) + Capsule Trigger (role=2)
+    auto defenderDoc = std::make_shared<MotionDocumentOwner>();
+    {
+        MotionDocumentBuilder b;
+        MotionArtboardDef ab{};
+        ab.name = b.InternString("Defender");
+        ab.width = 200.0f;
+        ab.height = 200.0f;
+        ab.nodesRange = {0u, 1u};
+        b.artboards.push_back(ab);
+
+        MotionPathDef bodyCircle{};
+        bodyCircle.kind = MotionPathKind::Ellipse;
+        bodyCircle.width = 36.0f;
+        bodyCircle.height = 36.0f;
+        b.paths.push_back(bodyCircle);
+
+        MotionPaintDef bodyPaint{};
+        bodyPaint.style = MotionPaintStyle::Solid;
+        bodyPaint.solidArgb = 0xFF4488FFu;
+        b.paints.push_back(bodyPaint);
+
+        MotionNodeDef body{};
+        body.name = b.InternString("Body");
+        body.kind = MotionNodeKind::Shape;
+        body.x = 20.0f;
+        body.y = 100.0f;
+        body.pathsRange = {0u, 1u};
+        body.paintsRange = {0u, 1u};
+        b.nodes.push_back(body);
+
+        MotionColliderDef hurtbox{};
+        hurtbox.name = b.InternString("BodyHurtbox");
+        hurtbox.boneNodeIdx = 0u;
+        hurtbox.shape = MotionColliderShape::Circle;
+        hurtbox.role = 1u; // Hurtbox
+        hurtbox.layerMask = 0x0001u;
+        hurtbox.halfW = 18.0f;
+        hurtbox.halfH = 18.0f;
+        b.colliders.push_back(hurtbox);
+
+        MotionColliderDef aura{};
+        aura.name = b.InternString("AuraTrigger");
+        aura.boneNodeIdx = 0u;
+        aura.shape = MotionColliderShape::Capsule;
+        aura.role = 2u; // Trigger
+        aura.layerMask = 0x0002u;
+        aura.offsetY = 45.0f;
+        aura.halfW = 10.0f;
+        aura.halfH = 26.0f;
+        b.colliders.push_back(aura);
+
+        Check(b.BuildOwner(*defenderDoc), "BuildOwner for Milestone 2 Defender doc");
+    }
+
+    // 3. Assemble MotionStage with parallax background + Attacker + Defender
+    VisualWorld world;
+    const float kNan = std::numeric_limits<float>::quiet_NaN();
+    const VisualNodeId stageId = world.CreateNode(VisualKind::MotionStage);
+    world.SetRoot(stageId);
+    world.SetLayoutMode(stageId, LayoutMode::Canvas, 0.0f, 0.0f, 0, 0);
+
+    const VisualNodeId bgId = world.CreateNode(VisualKind::Box);
+    world.AddChild(stageId, bgId);
+    world.SetCanvasOffsets(bgId, 0.0f, 0.0f, kNan, kNan);
+    world.SetSize(bgId, 800.0f, 600.0f);
+    world.SetBoxColors(bgId, 0xFF1A2230u, 0u);
+    Check(world.SetStageLayerParallax(bgId, 0.5f, 0.5f), "SetStageLayerParallax succeeds");
+    const auto bgPar = world.GetStageLayerParallax(bgId);
+    Check(std::fabs(bgPar.first - 0.5f) < 1e-4f && std::fabs(bgPar.second - 0.5f) < 1e-4f,
+          "GetStageLayerParallax returns (0.5, 0.5)");
+
+    const VisualNodeId attackerId = world.CreateNode(VisualKind::MotionScene);
+    world.AddChild(stageId, attackerId);
+    world.SetCanvasOffsets(attackerId, 0.0f, 0.0f, kNan, kNan);
+    world.SetSize(attackerId, 200.0f, 200.0f);
+    Check(world.SetMotionDocument(attackerId, attackerDoc), "Attach Attacker MotionDocument");
+    world.SetMotionStretch(attackerId, Stretch::None, StretchDirection::Both, 0xFFFFFFFFu); // 1:1 world units
+    Check(world.PlayMotionClip(attackerId, 0u, 0.0f), "Start Attacker Slash clip");
+
+    const VisualNodeId defenderId = world.CreateNode(VisualKind::MotionScene);
+    world.AddChild(stageId, defenderId);
+    world.SetCanvasOffsets(defenderId, 130.0f, 0.0f, kNan, kNan);
+    world.SetSize(defenderId, 200.0f, 200.0f);
+    Check(world.SetMotionDocument(defenderId, defenderDoc), "Attach Defender MotionDocument");
+    world.SetMotionStretch(defenderId, Stretch::None, StretchDirection::Both, 0xFFFFFFFFu);
+
+    // Register C++ synchronous event listener too
+    std::vector<VisualMotionEvent> callbackEvents;
+    world.SetMotionEventCallback([&](const VisualMotionEvent& e) {
+        callbackEvents.push_back(e);
+    });
+
+    // Initial layout with default camera (identity at viewport 800x600, camera=(400,300) centered)
+    world.SetStageCamera(stageId, 400.0f, 300.0f, 1.0f, 0.0f);
+    world.UpdateLayout(800.0f, 600.0f);
+
+    // At t=0.0s, SwordArm is at x=20 while Defender Body is at world x=150 -> NO overlap
+    std::vector<VisualMotionOverlapHit> hits;
+    Check(world.QueryMotionOverlaps(stageId, 0x0001u, 0u, 1u, hits) == 0u,
+          "No Hitbox/Hurtbox overlap at t=0.0s before slash reaches defender");
+
+    // Step to t=0.20s -> Evt_SlashImpact (at 0.15s) fires synchronously on this exact step!
+    Check(world.MotionRuntime().StepDeterministic(0.20f), "StepDeterministic 0.20s");
+    const std::size_t pumped = world.PumpMotionEvents();
+    Check(pumped == 1u && callbackEvents.size() == 1u,
+          "PumpMotionEvents drained Evt_SlashImpact synchronously on firing frame");
+    const std::size_t consumed = world.BeginConsumeMotionEvents();
+    Check(consumed == 1u, "BeginConsumeMotionEvents exposes 1 pending event for script");
+    if (const VisualMotionEvent* ev = world.GetConsumedMotionEvent(0u)) {
+        Check(ev->nodeId == attackerId && ev->eventId == 77 && ev->name == "Evt_SlashImpact" &&
+                  ev->intArg == 150 && std::fabs(ev->floatArg - 1.75f) < 1e-4f &&
+                  ev->stringArg == "crit_slash",
+              "Consumed VisualMotionEvent carries exact owner, id, name, int/float/string args");
+    } else {
+        Check(false, "GetConsumedMotionEvent(0) returned non-null");
+    }
+    Check(world.BeginConsumeMotionEvents() == 0u, "Second BeginConsumeMotionEvents is empty (no double dispatch)");
+
+    // Step another 0.15s (t=0.35s) -> SwordArm.X = 20 + 120*(0.35/0.40) = 125; halfW=24 reaches 149 vs Body center 150 r=18 -> HIT!
+    Check(world.MotionRuntime().StepDeterministic(0.15f), "StepDeterministic to t=0.35s");
+    const std::size_t hitCount = world.QueryMotionOverlaps(stageId, 0x0001u, 0u, 1u, hits);
+    Check(hitCount == 1u, "Bone-synced OBB Hitbox overlaps Defender Circle Hurtbox at t=0.35s");
+    if (hitCount == 1u) {
+        Check(hits[0].nodeA == attackerId && hits[0].nodeB == defenderId &&
+                  hits[0].nameA == "SwordHitbox" && hits[0].nameB == "BodyHurtbox" &&
+                  hits[0].penetration > 0.0f,
+              "Overlap hit reports exact nodes, collider names, and positive penetration");
+    }
+    const std::size_t cachedCount = world.QueryMotionOverlapsCached(stageId, 0x0001u, 0u, 1u);
+    Check(cachedCount == 1u && world.GetCachedMotionOverlap(0u) != nullptr &&
+              world.GetCachedMotionOverlap(0u)->nameA == "SwordHitbox",
+          "QueryMotionOverlapsCached matches FFI query contract");
+
+    // Point-hit tests (Circle Hurtbox & Capsule Trigger)
+    std::string ptCollider;
+    Check(world.QueryMotionPointHit(defenderId, Point{150.0f, 100.0f}, 0x0001u, ptCollider) &&
+              ptCollider == "BodyHurtbox",
+          "QueryMotionPointHit hits Circle BodyHurtbox at defender world center");
+    Check(world.QueryMotionPointHit(defenderId, Point{150.0f, 148.0f}, 0x0002u, ptCollider) &&
+              ptCollider == "AuraTrigger",
+          "QueryMotionPointHit hits Capsule AuraTrigger on layer 0x0002");
+    Check(!world.QueryMotionPointHit(defenderId, Point{500.0f, 500.0f}, 0xFFFFu, ptCollider),
+          "QueryMotionPointHit returns false for point outside colliders");
+
+    // 4. Verify MotionStage Camera pan/zoom/rotation + ScreenToWorld / WorldToScreen + Parallax transform
+    Check(world.SetStageCamera(stageId, 100.0f, 50.0f, 2.0f, 30.0f),
+          "SetStageCamera(100, 50, zoom=2, rot=30deg) succeeds");
+    world.UpdateLayout(800.0f, 600.0f);
+
+    const Point camScreen = world.StageWorldToScreen(stageId, Point{100.0f, 50.0f});
+    Check(std::fabs(camScreen.x - 400.0f) < 1e-2f && std::fabs(camScreen.y - 300.0f) < 1e-2f,
+          "MotionStage camera target (100,50) maps exactly to stage viewport center (400,300)");
+
+    const Point testWorld{225.0f, 115.0f};
+    const Point testScreen = world.StageWorldToScreen(stageId, testWorld);
+    const Point roundTripWorld = world.StageScreenToWorld(stageId, testScreen);
+    Check(std::fabs(roundTripWorld.x - testWorld.x) < 1e-2f &&
+              std::fabs(roundTripWorld.y - testWorld.y) < 1e-2f,
+          "StageWorldToScreen -> StageScreenToWorld round-trip preserves coordinates under zoom+rotation");
+
+    const VisualNode* bgNode = world.GetNode(bgId);
+    const VisualNode* atkNode = world.GetNode(attackerId);
+    Check(bgNode != nullptr && atkNode != nullptr &&
+              std::fabs(bgNode->layout.worldTransform.tx - atkNode->layout.worldTransform.tx) > 10.0f,
+          "Parallax layer (0.5, 0.5) receives distinct camera translation from gameplay layer (1.0, 1.0)");
+
+    // Verify overlaps still work accurately under non-identity MotionStage camera (zoom=2, rot=30deg)!
+    hits.clear();
+    Check(world.QueryMotionOverlaps(stageId, 0x0001u, 0u, 1u, hits) == 1u,
+          "Bone-synced OBB/Circle narrow-phase remains invariant under MotionStage zoom + rotation");
+
+    // Verify VisualRenderAdapter renders the MotionStage + MotionScene actors cleanly
+    VisualRenderAdapter adapter;
+    PagedRenderTree stageTree;
+    stageTree.SetUseGpuVectorStencil(true);
+    const std::size_t renderedNodes = adapter.BuildPagedRenderTree(world, nullptr, stageTree);
+    Check(renderedNodes >= 3u, "VisualRenderAdapter emits MotionStage background and MotionScene actors");
+}
+
 int main() {
     TestStateMachineCrossFadeEventsAndIdle();
     TestRealSamplesRiveCompilation();
     TestVectorEmitterDynamicMeshAndVisualWorldIntegration();
     TestMotionSceneRenderAndBoneSlotTracking();
+    TestMilestone2EventsCollidersAndMotionStage();
     if (gFailures != 0) {
         std::cerr << "unified_motion_runtime_tests FAILED (" << gFailures << " failures)\n";
         return 1;

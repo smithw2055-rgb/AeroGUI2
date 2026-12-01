@@ -2,9 +2,65 @@ module Aero.UI;
 import Aero.Native;
 
 // ============================================================================
-// Unified AeroMotion Frontend Controls: MotionInput, MotionSlot, MotionView
+// Unified AeroMotion Frontend Controls:
+//   MotionEventArgs, MotionOverlapHit, MotionColliderRole,
+//   MotionInput, MotionSlot, MotionView, MotionStage
 // Supports both .amob (AeroMotion binary) and .riv (Rive v7) natively.
 // ============================================================================
+
+public class MotionEventArgs : EventArgs {
+    public int EventId { get; set; } = 0;
+    public string Name { get; set; } = "";
+    public int IntArg { get; set; } = 0;
+    public float FloatArg { get; set; } = 0.0f;
+    public string StringArg { get; set; } = "";
+
+    public MotionEventArgs() {}
+    public MotionEventArgs(int eventId, string name, int intArg, float floatArg, string stringArg) {
+        EventId = eventId;
+        Name = name == null ? "" : name;
+        IntArg = intArg;
+        FloatArg = floatArg;
+        StringArg = stringArg == null ? "" : stringArg;
+    }
+}
+
+public delegate void MotionEventHandler(object sender, MotionEventArgs e);
+
+public static class MotionColliderRole {
+    public static int Hitbox() { return 0; }
+    public static int Hurtbox() { return 1; }
+    public static int Trigger() { return 2; }
+    public static int Any() { return 255; }
+}
+
+public class MotionOverlapHit : DependencyObject {
+    public MotionView OwnerA { get; set; }
+    public MotionView OwnerB { get; set; }
+    public string ColliderNameA { get; set; } = "";
+    public string ColliderNameB { get; set; } = "";
+    public float ContactX { get; set; } = 0.0f;
+    public float ContactY { get; set; } = 0.0f;
+    public float Penetration { get; set; } = 0.0f;
+
+    public MotionOverlapHit() {}
+    public MotionOverlapHit(
+        MotionView ownerA,
+        MotionView ownerB,
+        string nameA,
+        string nameB,
+        float contactX,
+        float contactY,
+        float penetration) {
+        OwnerA = ownerA;
+        OwnerB = ownerB;
+        ColliderNameA = nameA == null ? "" : nameA;
+        ColliderNameB = nameB == null ? "" : nameB;
+        ContactX = contactX;
+        ContactY = contactY;
+        Penetration = penetration;
+    }
+}
 
 public class MotionInput : FrameworkElement {
     private string _inputName = "";
@@ -141,6 +197,12 @@ public class MotionSlot : Decorator {
 }
 
 public class MotionView : FrameworkElement {
+    private static MotionView[] _activeViews;
+    private static bool _motionHooksInstalled = false;
+    internal static bool _pendingCleanup = false;
+
+    public event MotionEventHandler MotionEvent;
+
     private string _source = "";
     private string _artboard = "";
     private string _stateMachine = "";
@@ -157,6 +219,67 @@ public class MotionView : FrameworkElement {
         _inputs = new MotionInput[0];
         _slots = new MotionSlot[0];
         SyncInteractiveFlags();
+        RegisterMotionView(this);
+    }
+
+    private static void EnsureMotionHooks() {
+        if (_motionHooksInstalled) { return; }
+        _motionHooksInstalled = true;
+        BindingEngine.AddPostFlushHook(() => { MotionView.FlushNativeMotionEvents(); });
+        BindingEngine.AddFrameTickHook((float dt) => { MotionView.TickActiveMotionViews(); });
+        UIElement.RegisterDisposeHook(() => { MotionView._pendingCleanup = true; });
+    }
+
+    private static void RegisterMotionView(MotionView view) {
+        if (view == null) { return; }
+        EnsureMotionHooks();
+        if (_activeViews == null) { _activeViews = new MotionView[0]; }
+        _activeViews.Push(view);
+    }
+
+    private static void CleanupDisposedViews() {
+        _pendingCleanup = false;
+        if (_activeViews == null || _activeViews.Length == 0) { return; }
+        for (int i = _activeViews.Length - 1; i >= 0; i -= 1) {
+            MotionView mv = _activeViews[i];
+            if (mv == null || mv._isDisposedTree || !ParseUtil.IsValidHandle(mv.__nativeHandle)) {
+                _activeViews.RemoveAt(i);
+            }
+        }
+    }
+
+    public static void FlushNativeMotionEvents() {
+        int count = Visual_BeginConsumeMotionEvents();
+        if (count <= 0) { return; }
+        for (int i = 0; i < count; i += 1) {
+            object ownerObj = Visual_GetMotionEventOwner(i);
+            MotionView mv = ownerObj as MotionView;
+            if (mv == null || mv._isDisposedTree) { continue; }
+            var args = new MotionEventArgs(
+                Visual_GetMotionEventId(i),
+                Visual_GetMotionEventName(i),
+                Visual_GetMotionEventInt(i),
+                Visual_GetMotionEventFloat(i),
+                Visual_GetMotionEventString(i));
+            mv.OnNativeMotionEvent(args);
+        }
+    }
+
+    public static void TickActiveMotionViews() {
+        if (_pendingCleanup) { CleanupDisposedViews(); }
+        if (_activeViews == null || _activeViews.Length == 0) { return; }
+        for (int i = 0; i < _activeViews.Length; i += 1) {
+            MotionView mv = _activeViews[i];
+            if (mv == null || mv._isDisposedTree || !mv._sourceLoaded || mv._isPaused) { continue; }
+            if (mv._slots != null && mv._slots.Length > 0) {
+                mv.SyncSlots();
+            }
+        }
+    }
+
+    internal void OnNativeMotionEvent(MotionEventArgs args) {
+        if (args == null) { return; }
+        MotionEvent(this, args);
     }
 
     public override string GetTypeName() { return "MotionView"; }
@@ -310,6 +433,11 @@ public class MotionView : FrameworkElement {
         }
     }
 
+    public string QueryPointHit(float worldX, float worldY, int layerMask = 65535) {
+        if (!ParseUtil.IsValidHandle(__nativeHandle)) { return ""; }
+        return Visual_QueryMotionPointHit(__nativeHandle, worldX, worldY, layerMask);
+    }
+
     internal void ApplySingleInput(MotionInput mi) {
         if (mi == null || mi.InputName.Length == 0 || mi.InputValueBox == null) { return; }
         if (!ParseUtil.IsValidHandle(__nativeHandle)) { return; }
@@ -381,6 +509,134 @@ public class MotionView : FrameworkElement {
         if (propName == "StateMachine") { return DependencyObject.BoxString(_stateMachine); }
         if (propName == "IsPaused") { return DependencyObject.BoxBool(_isPaused); }
         if (propName == "Speed") { return DependencyObject.BoxFloat(_speed); }
+        return base.GetPropertyValue(propName);
+    }
+}
+
+public class MotionStage : Panel {
+    private float _cameraX = 0.0f;
+    private float _cameraY = 0.0f;
+    private float _cameraZoom = 1.0f;
+    private float _cameraRotation = 0.0f;
+
+    public MotionStage() : base(VisualKind.MotionStage) {
+        SetNativeLayoutMode(LayoutMode.Canvas, 0.0f, 0.0f, 0, 0);
+        ClipToBounds = true;
+    }
+
+    public override string GetTypeName() { return "MotionStage"; }
+
+    public float CameraX {
+        get { return _cameraX; }
+        set {
+            if (_cameraX != value) {
+                _cameraX = value;
+                SyncStageCamera();
+            }
+        }
+    }
+
+    public float CameraY {
+        get { return _cameraY; }
+        set {
+            if (_cameraY != value) {
+                _cameraY = value;
+                SyncStageCamera();
+            }
+        }
+    }
+
+    public float CameraZoom {
+        get { return _cameraZoom; }
+        set {
+            float z = value < 0.01f ? 0.01f : value;
+            if (_cameraZoom != z) {
+                _cameraZoom = z;
+                SyncStageCamera();
+            }
+        }
+    }
+
+    public float CameraRotation {
+        get { return _cameraRotation; }
+        set {
+            if (_cameraRotation != value) {
+                _cameraRotation = value;
+                SyncStageCamera();
+            }
+        }
+    }
+
+    public void SetCamera(float x, float y, float zoom, float rotationDeg = 0.0f) {
+        _cameraX = x;
+        _cameraY = y;
+        _cameraZoom = zoom < 0.01f ? 0.01f : zoom;
+        _cameraRotation = rotationDeg;
+        SyncStageCamera();
+    }
+
+    public void SetLayerParallax(UIElement child, float parallaxX, float parallaxY) {
+        if (child == null || !ParseUtil.IsValidHandle(child.__nativeHandle)) { return; }
+        Visual_SetStageLayerParallax(child.__nativeHandle, parallaxX, parallaxY);
+    }
+
+    public float ScreenToWorldX(float screenX, float screenY) {
+        if (!ParseUtil.IsValidHandle(__nativeHandle)) { return screenX; }
+        return Visual_StageScreenToWorld(__nativeHandle, screenX, screenY, 0);
+    }
+
+    public float ScreenToWorldY(float screenX, float screenY) {
+        if (!ParseUtil.IsValidHandle(__nativeHandle)) { return screenY; }
+        return Visual_StageScreenToWorld(__nativeHandle, screenX, screenY, 1);
+    }
+
+    public float WorldToScreenX(float worldX, float worldY) {
+        if (!ParseUtil.IsValidHandle(__nativeHandle)) { return worldX; }
+        return Visual_StageWorldToScreen(__nativeHandle, worldX, worldY, 0);
+    }
+
+    public float WorldToScreenY(float worldX, float worldY) {
+        if (!ParseUtil.IsValidHandle(__nativeHandle)) { return worldY; }
+        return Visual_StageWorldToScreen(__nativeHandle, worldX, worldY, 1);
+    }
+
+    public MotionOverlapHit[] QueryOverlaps(int layerMask = 65535, int roleA = 255, int roleB = 255) {
+        if (!ParseUtil.IsValidHandle(__nativeHandle)) { return new MotionOverlapHit[0]; }
+        int count = Visual_QueryMotionOverlaps(__nativeHandle, layerMask, roleA, roleB);
+        if (count <= 0) { return new MotionOverlapHit[0]; }
+        MotionOverlapHit[] hits = new MotionOverlapHit[count];
+        for (int i = 0; i < count; i += 1) {
+            MotionView a = Visual_GetMotionOverlapOwnerA(i) as MotionView;
+            MotionView b = Visual_GetMotionOverlapOwnerB(i) as MotionView;
+            string nameA = Visual_GetMotionOverlapNameA(i);
+            string nameB = Visual_GetMotionOverlapNameB(i);
+            float cx = Visual_GetMotionOverlapContact(i, 0);
+            float cy = Visual_GetMotionOverlapContact(i, 1);
+            float pen = Visual_GetMotionOverlapContact(i, 2);
+            hits[i] = new MotionOverlapHit(a, b, nameA, nameB, cx, cy, pen);
+        }
+        return hits;
+    }
+
+    private void SyncStageCamera() {
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Visual_SetStageCamera(__nativeHandle, _cameraX, _cameraY, _cameraZoom, _cameraRotation);
+        }
+    }
+
+    public override bool SetPropertyValue(string propName, DependencyObject value) {
+        if (propName == "CameraX") { CameraX = DependencyObject.UnboxFloat(value, 0.0f); return true; }
+        if (propName == "CameraY") { CameraY = DependencyObject.UnboxFloat(value, 0.0f); return true; }
+        if (propName == "CameraZoom") { CameraZoom = DependencyObject.UnboxFloat(value, 1.0f); return true; }
+        if (propName == "CameraRotation") { CameraRotation = DependencyObject.UnboxFloat(value, 0.0f); return true; }
+        return base.SetPropertyValue(propName, value);
+    }
+
+    public override DependencyObject GetPropertyValue(string propName) {
+        if (propName == "CameraX") { return DependencyObject.BoxFloat(_cameraX); }
+        if (propName == "CameraY") { return DependencyObject.BoxFloat(_cameraY); }
+        if (propName == "CameraZoom") { return DependencyObject.BoxFloat(_cameraZoom); }
+        if (propName == "CameraRotation") { return DependencyObject.BoxFloat(_cameraRotation); }
         return base.GetPropertyValue(propName);
     }
 }

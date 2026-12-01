@@ -640,6 +640,36 @@ struct VisualMotionBinding {
     std::uint32_t tintRgba = 0xFFFFFFFFu;
 };
 
+struct VisualMotionStageCamera {
+    float cameraX = 0.0f;
+    float cameraY = 0.0f;
+    float zoom = 1.0f;
+    float rotationDeg = 0.0f;
+    float pivotNormX = 0.5f;
+    float pivotNormY = 0.5f;
+};
+
+struct VisualMotionEvent {
+    VisualNodeId nodeId{};
+    std::int32_t eventId = 0;
+    std::int32_t intArg = 0;
+    float floatArg = 0.0f;
+    std::string name;
+    std::string stringArg;
+};
+
+struct VisualMotionOverlapHit {
+    VisualNodeId nodeA{};
+    VisualNodeId nodeB{};
+    std::uint32_t colliderIdxA = 0u;
+    std::uint32_t colliderIdxB = 0u;
+    std::string nameA;
+    std::string nameB;
+    float contactX = 0.0f;
+    float contactY = 0.0f;
+    float penetration = 0.0f;
+};
+
 class VisualWorld final {
 public:
     static constexpr const char* kVisualNodeTypeName = "Aero.Visual.VisualNode";
@@ -1036,6 +1066,47 @@ public:
         float& outSy) const noexcept;
     [[nodiscard]] const VisualMotionBinding* GetMotionBinding(VisualNodeId id) const noexcept;
 
+    // Synchronous Motion Timeline Events
+    std::size_t PumpMotionEvents();
+    [[nodiscard]] std::size_t BeginConsumeMotionEvents();
+    [[nodiscard]] const VisualMotionEvent* GetConsumedMotionEvent(std::size_t idx) const noexcept;
+    [[nodiscard]] ObjectRef GetConsumedMotionEventOwner(std::size_t idx) const noexcept;
+    void SetMotionEventCallback(std::function<void(const VisualMotionEvent&)> cb) {
+        motionEventCallback_ = std::move(cb);
+    }
+
+    // MotionStage 2D Game Camera & Layer Parallax
+    bool SetStageCamera(VisualNodeId stageId, float camX, float camY, float zoom, float rotDeg);
+    bool SetStageLayerParallax(VisualNodeId childId, float parallaxX, float parallaxY);
+    [[nodiscard]] std::pair<float, float> GetStageLayerParallax(VisualNodeId childId) const noexcept;
+    [[nodiscard]] Matrix2D ComputeStageCameraMatrix(
+        VisualNodeId stageId,
+        float parallaxX = 1.0f,
+        float parallaxY = 1.0f) const noexcept;
+    [[nodiscard]] Point StageScreenToWorld(VisualNodeId stageId, Point screenPt) const noexcept;
+    [[nodiscard]] Point StageWorldToScreen(VisualNodeId stageId, Point worldPt) const noexcept;
+
+    // Bone-Synced 2D Hitbox / Hurtbox / Trigger Collision Queries
+    std::size_t QueryMotionOverlaps(
+        VisualNodeId stageOrRootId,
+        std::uint16_t layerMask,
+        std::uint8_t roleA,
+        std::uint8_t roleB,
+        std::vector<VisualMotionOverlapHit>& outHits) const;
+    std::size_t QueryMotionOverlapsCached(
+        VisualNodeId stageOrRootId,
+        std::uint16_t layerMask,
+        std::uint8_t roleA,
+        std::uint8_t roleB);
+    [[nodiscard]] const VisualMotionOverlapHit* GetCachedMotionOverlap(std::size_t idx) const noexcept;
+    [[nodiscard]] ObjectRef GetCachedMotionOverlapOwnerA(std::size_t idx) const noexcept;
+    [[nodiscard]] ObjectRef GetCachedMotionOverlapOwnerB(std::size_t idx) const noexcept;
+    [[nodiscard]] bool QueryMotionPointHit(
+        VisualNodeId motionNodeId,
+        Point worldPt,
+        std::uint16_t layerMask,
+        std::string& outColliderName) const;
+
 private:
     struct ObjectBoxSlot {
         bool alive = false;
@@ -1100,7 +1171,14 @@ private:
     CustomArrangeCallback customArrangeCallback_{};
     std::unique_ptr<motion::UnifiedMotionRuntime> motionRuntime_;
     std::unordered_map<std::uint32_t, VisualMotionBinding> motionBindings_;
+    std::unordered_map<std::uint32_t, VisualNodeId> motionInstanceToNode_;
     std::unordered_map<std::string, std::shared_ptr<const motion::MotionDocumentOwner>> motionDocCache_;
+    std::unordered_map<std::uint32_t, VisualMotionStageCamera> motionStageCameras_;
+    std::unordered_map<std::uint32_t, std::pair<float, float>> stageLayerParallax_;
+    std::vector<VisualMotionEvent> pendingMotionEvents_;
+    std::vector<VisualMotionEvent> consumedMotionEvents_;
+    std::vector<VisualMotionOverlapHit> lastMotionOverlapHits_;
+    std::function<void(const VisualMotionEvent&)> motionEventCallback_;
 };
 
 } // namespace aero

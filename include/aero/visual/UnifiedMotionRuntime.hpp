@@ -86,6 +86,27 @@ struct MotionEvaluatedNodePose {
     bool hidden = false;
 };
 
+struct MotionWorldCollider {
+    std::uint32_t colliderIdx = 0u;
+    std::uint32_t boneNodeIdx = kMotionInvalidIndex;
+    MotionColliderShape shape = MotionColliderShape::Obb;
+    std::uint8_t role = 0u; // 0=Hitbox, 1=Hurtbox, 2=Trigger
+    std::uint16_t layerMask = 1u;
+    std::string_view name;
+    float centerX = 0.0f;
+    float centerY = 0.0f;
+    float axisXX = 1.0f;
+    float axisXY = 0.0f;
+    float axisYX = 0.0f;
+    float axisYY = 1.0f;
+    float halfW = 0.0f;
+    float halfH = 0.0f;
+    float aabbMinX = 0.0f;
+    float aabbMinY = 0.0f;
+    float aabbMaxX = 0.0f;
+    float aabbMaxY = 0.0f;
+};
+
 // Property write-back sink decoupled from VisualWorld vs MotionScene
 class IMotionPropertySink {
 public:
@@ -173,7 +194,24 @@ public:
     // Event buffer consumption (zero-alloc ring read)
     [[nodiscard]] std::size_t EventCount() const noexcept { return firedEvents_.size(); }
     [[nodiscard]] const MotionFiredEvent* EventsData() const noexcept { return firedEvents_.data(); }
+    [[nodiscard]] std::string_view ResolveEventString(MotionInstanceHandle source, const StrRef32& ref) const noexcept;
     void ClearEvents() noexcept { firedEvents_.clear(); }
+
+    // Bone-synced 2D collider evaluation & exact narrow-phase overlap (OBB SAT / Circle / Capsule / AABB)
+    void CollectWorldColliders(
+        MotionInstanceHandle handle,
+        float m00, float m01, float m10, float m11, float tx, float ty,
+        std::vector<MotionWorldCollider>& outColliders) const;
+    [[nodiscard]] static bool TestColliderOverlap(
+        const MotionWorldCollider& a,
+        const MotionWorldCollider& b,
+        float& outContactX,
+        float& outContactY,
+        float& outPenetration) noexcept;
+    [[nodiscard]] static bool TestPointInCollider(
+        const MotionWorldCollider& c,
+        float px,
+        float py) noexcept;
 
     // Introspection for editor / debug overlay
     [[nodiscard]] std::size_t QueryLayerStates(
