@@ -1,7 +1,6 @@
 #include "aero/visual/VisualTree.hpp"
 #include "aero/visual/UnifiedMotionRuntime.hpp"
 #include "aero/motion/MotionBinaryCodec.hpp"
-#include "aero/motion/RiveToMotionCompiler.hpp"
 #include "aero/foundation/IStreamProvider.hpp"
 
 #include <algorithm>
@@ -17,7 +16,6 @@
 #include "aero/asset/GradientBrush.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/FontAtlas.hpp"
-#include "aero/render/RiveRenderer.hpp"
 #include "aero/visual/VisualAnimationEngine.hpp"
 
 namespace aero {
@@ -1883,7 +1881,7 @@ bool VisualWorld::SetImage(
     if (!node) return false;
     const bool hadImg = node->HasImageData();
     auto& img = node->EnsureImageData();
-    const bool hadSpecial = img.plasma.active || img.rive.active;
+    const bool hadSpecial = img.plasma.active;
     if (hadImg && !hadSpecial &&
         img.uri == uri &&
         img.stretch == stretch &&
@@ -1893,7 +1891,6 @@ bool VisualWorld::SetImage(
     }
     const bool layoutChanged = !hadImg || hadSpecial || (img.uri != uri) || (img.stretch != stretch) || (img.stretchDir != stretchDir);
     img.plasma.active = false;
-    img.rive.active = false;
     img.uri.assign(uri);
     img.stretch = stretch;
     img.stretchDir = stretchDir;
@@ -1945,7 +1942,6 @@ bool VisualWorld::SetPlasmaImage(
         img.stretch != stretch || img.stretchDir != stretchDir ||
         img.plasma.vw != clVw || img.plasma.vh != clVh;
     img.uri.clear();
-    img.rive.active = false;
     img.plasma.active = true;
     img.plasma.sx = clSx;
     img.plasma.sy = clSy;
@@ -1960,96 +1956,6 @@ bool VisualWorld::SetPlasmaImage(
     if (layoutChanged) {
         MarkAncestorsDirty(id, VisualDirty_All);
     } else {
-        MarkDirty(id, VisualDirty_Visual);
-    }
-    return true;
-}
-
-bool VisualWorld::SetRiveParams(
-    VisualNodeId id,
-    std::string_view assetPath,
-    std::uint32_t instanceId,
-    float tLoopSec,
-    float tStateSec,
-    float reqW,
-    float reqH,
-    Stretch stretch,
-    std::uint32_t tintRgba) {
-    VisualNode* node = GetNode(id);
-    if (!node) return false;
-    const bool hadImg = node->HasImageData();
-    auto& img = node->EnsureImageData();
-    const bool wasRive = img.rive.active;
-    if (hadImg && wasRive &&
-        img.rive.assetPath == assetPath &&
-        img.rive.instanceId == instanceId &&
-        img.rive.tLoopSec == tLoopSec &&
-        img.rive.tStateSec == tStateSec &&
-        img.rive.reqW == reqW &&
-        img.rive.reqH == reqH &&
-        img.stretch == stretch &&
-        img.tintRgba == tintRgba) {
-        return true;
-    }
-    const bool layoutChanged =
-        !hadImg || !wasRive ||
-        img.rive.assetPath != assetPath ||
-        img.stretch != stretch ||
-        img.rive.reqW != reqW ||
-        img.rive.reqH != reqH;
-    img.uri.clear();
-    img.plasma.active = false;
-    img.rive.active = true;
-    img.rive.assetPath.assign(assetPath);
-    img.rive.instanceId = instanceId;
-    img.rive.tLoopSec = tLoopSec;
-    img.rive.tStateSec = tStateSec;
-    img.rive.reqW = reqW;
-    img.rive.reqH = reqH;
-    img.stretch = stretch;
-    img.stretchDir = StretchDirection::Both;
-    img.tintRgba = tintRgba;
-    if (layoutChanged) {
-        MarkAncestorsDirty(id, VisualDirty_All);
-    } else {
-        MarkDirty(id, VisualDirty_Visual);
-    }
-    return true;
-}
-
-bool VisualWorld::ClearRiveInputs(VisualNodeId id) {
-    VisualNode* node = GetNode(id);
-    if (!node) return false;
-    auto& img = node->EnsureImageData();
-    if (!img.rive.inputs.empty()) {
-        img.rive.inputs.clear();
-        ++img.rive.inputsRevision;
-        if (img.rive.active) {
-            MarkDirty(id, VisualDirty_Visual);
-        }
-    }
-    return true;
-}
-
-bool VisualWorld::SetRiveInput(VisualNodeId id, std::string_view inputName, float value) {
-    VisualNode* node = GetNode(id);
-    if (!node || inputName.empty()) return false;
-    auto& img = node->EnsureImageData();
-    for (auto& kv : img.rive.inputs) {
-        if (kv.first == inputName) {
-            if (kv.second != value) {
-                kv.second = value;
-                ++img.rive.inputsRevision;
-                if (img.rive.active) {
-                    MarkDirty(id, VisualDirty_Visual);
-                }
-            }
-            return true;
-        }
-    }
-    img.rive.inputs.emplace_back(std::string(inputName), value);
-    ++img.rive.inputsRevision;
-    if (img.rive.active) {
         MarkDirty(id, VisualDirty_Visual);
     }
     return true;
@@ -2520,7 +2426,19 @@ std::shared_ptr<const motion::MotionDocumentOwner> VisualWorld::ResolveMotionDoc
     if (assetPath.empty()) {
         return nullptr;
     }
-    const std::string key(assetPath);
+    // Runtime exclusively consumes zero-copy .amob; map legacy .riv references to companion .amob.
+    std::string key(assetPath);
+    if (key.size() >= 4u) {
+        const std::size_t n = key.size();
+        const bool isRiv =
+            key[n - 4u] == '.' &&
+            (key[n - 3u] == 'r' || key[n - 3u] == 'R') &&
+            (key[n - 2u] == 'i' || key[n - 2u] == 'I') &&
+            (key[n - 1u] == 'v' || key[n - 1u] == 'V');
+        if (isRiv) {
+            key.replace(n - 4u, 4u, ".amob");
+        }
+    }
     if (const auto it = motionDocCache_.find(key); it != motionDocCache_.end()) {
         return it->second;
     }
@@ -2531,7 +2449,7 @@ std::shared_ptr<const motion::MotionDocumentOwner> VisualWorld::ResolveMotionDoc
 
     if (resourceStore_ != nullptr) {
         if (IStreamProvider* sp = resourceStore_->StreamProvider()) {
-            if (auto stream = sp->OpenRead(assetPath)) {
+            if (auto stream = sp->OpenRead(key)) {
                 const std::size_t sz = static_cast<std::size_t>(stream->Size());
                 if (sz > 4u && sz <= 64u * 1024u * 1024u) {
                     if (const std::uint8_t* zc = stream->TryDataView()) {
@@ -2599,9 +2517,6 @@ std::shared_ptr<const motion::MotionDocumentOwner> VisualWorld::ResolveMotionDoc
     bool ok = false;
     if (magic == motion::kAmobMagic) {
         ok = motion::DecodeAmobOwned(dataPtr, dataSize, *owner, nullptr);
-    } else if (dataPtr[0] == 'R' && dataPtr[1] == 'I' && dataPtr[2] == 'V' && dataPtr[3] == 'E') {
-        const motion::RiveCompileResult res = motion::CompileRiveBytesToMotion(dataPtr, dataSize, *owner);
-        ok = res.ok && owner->Valid();
     }
     if (!ok || !owner->Valid()) {
         return nullptr;
@@ -2890,6 +2805,22 @@ std::size_t VisualWorld::PumpMotionEvents() {
     }
     motionRuntime_->ClearEvents();
     return pumped;
+}
+
+std::size_t VisualWorld::MarkMotionNodesVisualDirty() {
+    if (!motionRuntime_ || motionInstanceToNode_.empty()) {
+        return 0u;
+    }
+    std::size_t marked = 0u;
+    for (const auto& kv : motionInstanceToNode_) {
+        const VisualNode* n = GetNode(kv.second);
+        if (!n || !n->alive || n->motionInstanceIndex == 0xFFFFFFFFu) {
+            continue;
+        }
+        MarkDirty(kv.second, VisualDirty_Visual);
+        ++marked;
+    }
+    return marked;
 }
 
 std::size_t VisualWorld::BeginConsumeMotionEvents() {

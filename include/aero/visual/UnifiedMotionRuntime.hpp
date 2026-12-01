@@ -77,12 +77,26 @@ struct MotionEvaluatedNodePose {
     float scaleX = 1.0f;
     float scaleY = 1.0f;
     float opacity = 1.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+    float trimStart = 0.0f;
+    float trimEnd = 1.0f;
+    float trimOffset = 0.0f;
+    float customScalar0 = 0.0f;
+    float customScalar1 = 1.0f;
     float strokeWidthOverride = 0.0f;
     std::uint32_t fillColorOverride = 0u;
     std::uint32_t strokeColorOverride = 0u;
     bool hasFillColorOverride = false;
     bool hasStrokeColorOverride = false;
     bool hasStrokeWidthOverride = false;
+    bool hasWidthOverride = false;
+    bool hasHeightOverride = false;
+    bool hasTrimStartOverride = false;
+    bool hasTrimEndOverride = false;
+    bool hasTrimOffsetOverride = false;
+    bool hasCustomScalar0Override = false;
+    bool hasCustomScalar1Override = false;
     bool hidden = false;
 };
 
@@ -169,6 +183,22 @@ public:
     void ComputeArtboardNodeWorldMatrices(
         MotionInstanceHandle handle,
         std::vector<MotionMat2D>& outWorldMats) const;
+    static void ComputeArtboardNodeWorldMatrices(
+        const MotionDocumentView& doc,
+        std::uint32_t artboardIdx,
+        ConstSpan<MotionEvaluatedNodePose> optionalPoses,
+        std::vector<MotionMat2D>& outWorldMats);
+    static void EvaluateNestedArtboardPose(
+        const MotionDocumentView& doc,
+        std::uint32_t artboardIdx,
+        std::uint8_t driverKind,
+        std::uint32_t driverAnimId,
+        float timeOrNormT,
+        float speed,
+        bool playing,
+        std::vector<MotionEvaluatedNodePose>& outPoses,
+        std::vector<MotionMat2D>& outWorldMats);
+    [[nodiscard]] float GetElapsedTimeSec(MotionInstanceHandle handle) const noexcept;
     bool EvaluateSkinnedMeshVertices(
         MotionInstanceHandle handle,
         std::uint32_t meshIdx,
@@ -227,6 +257,10 @@ public:
         const MotionWorldCollider& c,
         float px,
         float py) noexcept;
+    [[nodiscard]] bool HitTestArtboardPoint(
+        MotionInstanceHandle handle,
+        float artboardX,
+        float artboardY) const;
 
     // Introspection for editor / debug overlay
     [[nodiscard]] std::size_t QueryLayerStates(
@@ -266,6 +300,7 @@ private:
         std::uint32_t stateMachineIdx = kMotionInvalidIndex;
         std::uint32_t activeClipIdx = kMotionInvalidIndex;
         float standaloneClipTimeSec = 0.0f;
+        float elapsedTimeSec = 0.0f;
         bool standaloneClipFinished = false;
 
         MotionIdleState idleState = MotionIdleState::Sleeping;
@@ -278,7 +313,9 @@ private:
         std::vector<std::uint8_t> triggerPending;
         std::vector<MotionLayerRuntimeState> layers;
         std::vector<SpringTrackState> springStates;
+        std::vector<MotionEvaluatedNodePose> animatedNodes;
         std::vector<MotionEvaluatedNodePose> evaluatedNodes;
+        std::vector<MotionMat2D> evaluatedWorldMats;
         std::vector<float> evalWeightAccum;
         struct NodePosOverride {
             float x = 0.0f;
@@ -289,6 +326,10 @@ private:
     };
 
     void ResetEvaluatedNodesToRestPose(InstanceSlot& slot);
+    void ApplySamplesToAnimatedNodes(
+        InstanceSlot& slot,
+        const std::vector<MotionPropertySample>& samples,
+        bool resetToRestFirst);
     void ApplySamplesToEvaluatedNodes(InstanceSlot& slot, const std::vector<MotionPropertySample>& samples);
     void ApplyNodeOverridesAndSolveConstraints(InstanceSlot& slot);
 
@@ -323,6 +364,7 @@ private:
         const InstanceSlot& slot,
         const MotionDocumentView& doc,
         const MotionSmTransitionDef& tr,
+        float stateTimeSec,
         float stateNormTime,
         bool stateFinished) const noexcept;
 
@@ -331,6 +373,7 @@ private:
     std::vector<MotionInstanceHandle> pendingDestroys_;
     std::vector<MotionFiredEvent> firedEvents_;
     std::vector<MotionPropertySample> scratchSamples_;
+    std::vector<MotionPropertySample> layerScratchSamples_;
     std::size_t liveCount_ = 0u;
     std::function<void()> wakeHostCallback_;
 };

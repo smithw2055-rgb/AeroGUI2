@@ -888,7 +888,81 @@ void RenderFramePacketBuilder::BuildInto(
         }
     };
 
+    const auto& dynamicDraws = tree.DynamicMeshDraws();
+    std::size_t nextDynMeshCursor = 0u;
+    auto emitDynamicMeshesUpTo = [&](std::size_t pageIdxLimit) {
+        while (nextDynMeshCursor < dynamicDraws.size() &&
+               dynamicDraws[nextDynMeshCursor].insertAfterPageIndex <= pageIdxLimit) {
+            const DynamicMeshIndexedDraw& dm = dynamicDraws[nextDynMeshCursor++];
+            if (dm.vertices.empty() || dm.indices.size() < 3u) {
+                continue;
+            }
+            const std::uint32_t firstVert = static_cast<std::uint32_t>(packet->vertices.size());
+            const std::uint32_t firstIdx = static_cast<std::uint32_t>(packet->dynamicMeshIndices.size());
+            if (std::fabs(effDpiScale - 1.0f) > 1e-4f) {
+                packet->vertices.reserve(packet->vertices.size() + dm.vertices.size());
+                for (AeroVertex v : dm.vertices) {
+                    v.x *= effDpiScale;
+                    v.y *= effDpiScale;
+                    packet->vertices.push_back(v);
+                }
+            } else {
+                packet->vertices.insert(packet->vertices.end(), dm.vertices.begin(), dm.vertices.end());
+            }
+            packet->dynamicMeshIndices.insert(packet->dynamicMeshIndices.end(), dm.indices.begin(), dm.indices.end());
+
+            if (dm.imageSlotId != 0u) {
+                addReferencedSlot(dm.imageSlotId);
+            }
+            RenderBatchRecord rec{};
+            rec.pipeline = RenderPipelineKind::UberUi;
+            rec.firstVertex = firstVert;
+            rec.vertexCount = static_cast<std::uint32_t>(dm.vertices.size());
+            rec.isIndexedDynamicMesh = true;
+            rec.firstIndex = firstIdx;
+            rec.indexCount = static_cast<std::uint32_t>(dm.indices.size());
+            rec.imageSlotId = dm.imageSlotId;
+            rec.blendMode = dm.blendMode;
+            rec.stencilClipMask = dm.stencilClipMask;
+            if (dm.stencilClipMask != 0u) {
+                rec.stencilMode = StencilBatchMode::TestClipOnly;
+                packet->hasAnyStencilOps = true;
+            }
+            rec.scissorActive = dm.scissorActive;
+            if (dm.scissorActive) {
+                rec.scissorRectPx = QuantizeScissorRectToU32(
+                    scaleRectDpi(dm.scissorRect),
+                    clipMaxW,
+                    clipMaxH);
+                if (rec.scissorRectPx.width == 0u || rec.scissorRectPx.height == 0u) {
+                    continue;
+                }
+            }
+
+            const std::int32_t dmOffscreenPassIdx = findOwningOffscreenPass(dm.insertBeforeNodeId);
+            if (dmOffscreenPassIdx >= 0 && static_cast<std::size_t>(dmOffscreenPassIdx) < numPasses) {
+                const std::size_t pIdx = static_cast<std::size_t>(dmOffscreenPassIdx);
+                flushOffscreenGroupsToPacket(pIdx);
+                OffscreenPassNode& passNode = packet->offscreenPasses[pIdx];
+                const std::uint32_t batchIdx = static_cast<std::uint32_t>(packet->offscreenBatches.size());
+                packet->offscreenBatches.push_back(rec);
+                if (passNode.offscreenBatchCount == 0u) {
+                    passNode.firstOffscreenBatchIndex = batchIdx;
+                }
+                passNode.offscreenBatchCount += 1u;
+                passNode.passItems.push_back(MainPassDrawItem{MainPassOpKind::DrawBatch, batchIdx});
+            } else {
+                emitTopLevelPassesUpTo(dm.insertBeforeNodeId, true);
+                flushMainGroupsToPacket();
+                const std::uint32_t batchIdx = static_cast<std::uint32_t>(packet->mainBatches.size());
+                packet->mainBatches.push_back(rec);
+                packet->mainPassItems.push_back(MainPassDrawItem{MainPassOpKind::DrawBatch, batchIdx});
+            }
+        }
+    };
+
     for (std::size_t p = 0u; p < pageCount; ++p) {
+        emitDynamicMeshesUpTo(p);
         const CommandPageHeader& hdr = pages[p].header;
         const std::uint32_t activeVerts = std::min<std::uint32_t>(
             hdr.vertexCount,
@@ -984,42 +1058,8 @@ void RenderFramePacketBuilder::BuildInto(
             mainSegmentGroups);
     }
 
+    emitDynamicMeshesUpTo(pageCount);
     flushMainGroupsToPacket();
-    // Emit side-channel indexed DynamicMesh draws (bypasses 4KB 168-vert quad page limit)
-    for (const DynamicMeshIndexedDraw& dm : tree.DynamicMeshDraws()) {
-        if (dm.vertices.empty() || dm.indices.size() < 3u) {
-            continue;
-        }
-        const std::uint32_t firstVert = static_cast<std::uint32_t>(packet->vertices.size());
-        const std::uint32_t firstIdx = static_cast<std::uint32_t>(packet->dynamicMeshIndices.size());
-        packet->vertices.insert(packet->vertices.end(), dm.vertices.begin(), dm.vertices.end());
-        packet->dynamicMeshIndices.insert(packet->dynamicMeshIndices.end(), dm.indices.begin(), dm.indices.end());
-
-        RenderBatchRecord rec{};
-        rec.pipeline = RenderPipelineKind::UberUi;
-        rec.firstVertex = firstVert;
-        rec.vertexCount = static_cast<std::uint32_t>(dm.vertices.size());
-        rec.isIndexedDynamicMesh = true;
-        rec.firstIndex = firstIdx;
-        rec.indexCount = static_cast<std::uint32_t>(dm.indices.size());
-        rec.imageSlotId = dm.imageSlotId;
-        rec.blendMode = dm.blendMode;
-        rec.scissorActive = dm.scissorActive;
-        if (dm.scissorActive) {
-            const float sx0 = std::max(0.0f, dm.scissorRect.x * effDpiScale);
-            const float sy0 = std::max(0.0f, dm.scissorRect.y * effDpiScale);
-            const float sx1 = std::max(sx0, (dm.scissorRect.x + dm.scissorRect.width) * effDpiScale);
-            const float sy1 = std::max(sy0, (dm.scissorRect.y + dm.scissorRect.height) * effDpiScale);
-            rec.scissorRectPx = RectU32{
-                static_cast<std::uint32_t>(std::floor(sx0)),
-                static_cast<std::uint32_t>(std::floor(sy0)),
-                static_cast<std::uint32_t>(std::ceil(sx1 - sx0)),
-                static_cast<std::uint32_t>(std::ceil(sy1 - sy0))};
-        }
-        const std::uint32_t batchIdx = static_cast<std::uint32_t>(packet->mainBatches.size());
-        packet->mainBatches.push_back(rec);
-        packet->mainPassItems.push_back(MainPassDrawItem{MainPassOpKind::DrawBatch, batchIdx});
-    }
     emitTopLevelPassesUpTo(0xFFFFFFFFu, true);
 
     for (std::size_t passIdx = 0u; passIdx < numPasses; ++passIdx) {

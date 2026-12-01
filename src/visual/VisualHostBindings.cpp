@@ -574,14 +574,6 @@ bool RegisterVisualHostBindings(
     ok &= BindMemberVal(env, "Visual_HitTestTextCp", world, &VisualWorld::HitTestTextCodePoint);
     ok &= BindMemberVoid(env, "Visual_SetImage", world, &VisualWorld::SetImage);
     ok &= BindMemberVoid(env, "Visual_SetPlasmaImage", world, &VisualWorld::SetPlasmaImage);
-    ok &= BindTyped(env, "Visual_SetRiveParams",
-        [&world](VisualNodeId n, std::string_view path, std::int64_t instId, float tLoop, float tState, float reqW, float reqH, Stretch stretch, std::uint32_t tint) {
-            (void)world.SetRiveParams(
-                n, path, static_cast<std::uint32_t>(std::max<std::int64_t>(0, instId)),
-                tLoop, tState, reqW, reqH, stretch, tint);
-        });
-    ok &= BindMemberVoid(env, "Visual_ClearRiveInputs", world, &VisualWorld::ClearRiveInputs);
-    ok &= BindMemberVoid(env, "Visual_SetRiveInput", world, &VisualWorld::SetRiveInput);
     ok &= BindTyped(env, "Visual_SetMotionSource",
         [&world](VisualNodeId n, std::string_view path, std::string_view artboard, std::string_view sm) -> bool {
             return world.SetMotionSource(n, path, artboard, sm);

@@ -1,4 +1,5 @@
 #include "aero/visual/IView.hpp"
+#include "aero/visual/UnifiedMotionRuntime.hpp"
 
 #include <algorithm>
 #include <array>
@@ -482,6 +483,19 @@ public:
 
         // 3. Track B + BindingEngine + Animations
         const std::size_t trackBCount = w.FlushTrackB();
+        if (dt > 0.0f) {
+            if (auto* motionRt = w.MotionRuntimeIfCreated()) {
+                if (motionRt->HasActiveMotion()) {
+                    if (motionRt->StepDeterministic(dt, nullptr)) {
+                        (void)w.MarkMotionNodesVisualDirty();
+                    }
+                    if (w.PumpMotionEvents() > 0u) {
+                        pendingScriptSync_ = true;
+                    }
+                }
+                motionRt->FlushDeferredDestroys();
+            }
+        }
         if (hasScript) {
             const bool observableChanged =
                 !hasFlushedBindings_ || (domains_.globalObservableEpoch() != lastFlushedObservableEpoch_);
@@ -539,7 +553,7 @@ public:
         if (needTreeSync || !std::atomic_load(&publishedPacket_)) {
             renderTree_.SetRootDpiScale(dpiScale_);
             renderTree_.SetResourceStore(resourceStore_.get());
-            renderTree_.SetUseGpuVectorStencil(device_ != nullptr && device_->Caps().supportsGpuVectorStencil);
+            renderTree_.SetUseGpuVectorStencil(device_ == nullptr || device_->Caps().supportsGpuVectorStencil);
             VisualRenderAdapter adapter;
             if (forceRenderSync_) {
                 renderTree_.Clear();

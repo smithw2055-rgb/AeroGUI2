@@ -21,7 +21,6 @@ class IStreamProvider;
 class ITextureProvider;
 class UIResourceStore;
 struct RasterizedPathMaskEntry;
-struct RiveRenderRequest;
 
 struct PlasmaRenderParams {
     float sx = 64.0f;
@@ -230,16 +229,8 @@ public:
         std::string_view uri,
         std::string_view localBaseDir = {}) const noexcept;
 
-    // Zero-string-allocation numeric lookup/synthesis paths for animated PlasmaBrush & RiveControl
+    // Zero-string-allocation numeric lookup/synthesis path for animated PlasmaBrush
     const ImageAtlasEntry* LoadOrGetPlasma(const PlasmaRenderParams& params);
-    const ImageAtlasEntry* LoadOrGetRive(
-        const RiveRenderRequest& request,
-        std::uint64_t inputsRevision,
-        std::string_view localBaseDir = {});
-    [[nodiscard]] const ImageAtlasEntry* FindLoadedRive(
-        std::uint32_t instanceId,
-        std::string_view assetPath,
-        std::string_view localBaseDir = {}) const noexcept;
 
     [[nodiscard]] std::string ResolveUriToPath(
         std::string_view uri,
@@ -369,13 +360,6 @@ private:
         bool hasLastPoseHash = false;
         bool hasNumericPlasma = false;
         PlasmaRenderParams lastPlasma{};
-        bool hasNumericRive = false;
-        float lastRiveT = -1.0f;
-        float lastRiveTs = -1.0f;
-        float lastRiveW = -1.0f;
-        float lastRiveH = -1.0f;
-        Stretch lastRiveStretch = Stretch::Uniform;
-        std::uint64_t lastRiveInputsRev = 0u;
     };
 
     struct PackedMaskUvEntry {
@@ -393,7 +377,6 @@ private:
     std::unordered_map<std::uint64_t, PackedMaskUvEntry> packedMasks_;
     std::size_t packedMaskAreaTexels_ = 0u;
     std::unordered_map<std::string, DynamicSlotCacheEntry> plasmaSlots_;
-    std::unordered_map<std::string, DynamicSlotCacheEntry> riveSlots_;
     std::unordered_map<std::uint64_t, DynamicSlotCacheEntry> visualBrushSlots_;
     std::uint64_t dynamicSlotTick_ = 0u;
     std::unordered_map<std::uint32_t, TextureSlotBuffer> textureSlots_;

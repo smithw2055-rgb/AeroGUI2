@@ -2,7 +2,6 @@
 #include "aero/asset/AssetUriResolver.hpp"
 #include "aero/foundation/IStreamProvider.hpp"
 #include "aero/render/ITextureProvider.hpp"
-#include "aero/render/RiveRenderer.hpp"
 #include "aero/render/UIResourceStore.hpp"
 
 #include <algorithm>
@@ -1120,62 +1119,10 @@ std::string ImageAtlas::ResolveUriToPath(
     return ResolveExistingFileLocked(clean, localBaseDir);
 }
 
-namespace {
-
-void SplitRiveSlotKeyParts(
-    std::string_view uri,
-    std::string_view& outPathPart,
-    std::string& outInstKey) {
-    outPathPart = uri;
-    outInstKey.clear();
-    if (const std::size_t qPos = uri.find('?'); qPos != std::string_view::npos) {
-        outPathPart = uri.substr(0u, qPos);
-        std::string_view q = uri.substr(qPos + 1u);
-        while (!q.empty()) {
-            const std::size_t amp = q.find('&');
-            const std::string_view kv = (amp != std::string_view::npos) ? q.substr(0u, amp) : q;
-            if (kv.size() > 7u && kv.substr(0u, 7u) == "__inst=") {
-                outInstKey = std::string(kv.substr(7u));
-            }
-            if (amp == std::string_view::npos) break;
-            q.remove_prefix(amp + 1u);
-        }
-    }
-}
-
-} // namespace
-
 const ImageAtlasEntry* ImageAtlas::FindLoaded(
     std::string_view uri,
     std::string_view localBaseDir) const noexcept {
-    if (IsRiveAssetUri(uri)) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& [k, v] : riveSlots_) {
-            if (v.currentExactUri == uri && textureSlots_.find(v.entry.textureId) != textureSlots_.end()) {
-                return &v.entry;
-            }
-        }
-        std::string_view pathPart;
-        std::string instKey;
-        SplitRiveSlotKeyParts(uri, pathPart, instKey);
-        const std::string riveKey = "rive_slot://" + std::string(localBaseDir) + "|" +
-            std::string(pathPart) + "|" + instKey;
-        if (const auto it = riveSlots_.find(riveKey);
-            it != riveSlots_.end() && textureSlots_.find(it->second.entry.textureId) != textureSlots_.end()) {
-            return &it->second.entry;
-        }
-        if (localBaseDir.empty()) {
-            const std::string suffix = "|" + std::string(pathPart) + "|" + instKey;
-            for (const auto& [k, v] : riveSlots_) {
-                if (k.size() >= suffix.size() &&
-                    k.compare(k.size() - suffix.size(), suffix.size(), suffix) == 0 &&
-                    textureSlots_.find(v.entry.textureId) != textureSlots_.end()) {
-                    return &v.entry;
-                }
-            }
-        }
-        return nullptr;
-    }
+    (void)localBaseDir;
     const std::string clean = NormalizeImageUriPath(uri);
     if (clean.empty()) {
         return nullptr;
@@ -1420,41 +1367,6 @@ bool SynthesizePlasmaShaderImageFromParams(const PlasmaRenderParams& params, Dec
 
 } // namespace
 
-const ImageAtlasEntry* ImageAtlas::FindLoadedRive(
-    std::uint32_t instanceId,
-    std::string_view assetPath,
-    std::string_view localBaseDir) const noexcept {
-    if (assetPath.empty()) {
-        return nullptr;
-    }
-    std::string_view pathPart = assetPath;
-    if (pathPart.size() >= 7u && pathPart.substr(0u, 7u) == "rive://") {
-        pathPart.remove_prefix(7u);
-    }
-    if (const std::size_t q = pathPart.find('?'); q != std::string_view::npos) {
-        pathPart = pathPart.substr(0u, q);
-    }
-    const std::string instKey = std::to_string(instanceId);
-    const std::string riveKey = "rive_slot://" + std::string(localBaseDir) + "|" +
-        std::string(pathPart) + "|" + instKey;
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (const auto it = riveSlots_.find(riveKey);
-        it != riveSlots_.end() && textureSlots_.find(it->second.entry.textureId) != textureSlots_.end()) {
-        return &it->second.entry;
-    }
-    if (localBaseDir.empty()) {
-        const std::string suffix = "|" + std::string(pathPart) + "|" + instKey;
-        for (const auto& [k, v] : riveSlots_) {
-            if (k.size() >= suffix.size() &&
-                k.compare(k.size() - suffix.size(), suffix.size(), suffix) == 0 &&
-                textureSlots_.find(v.entry.textureId) != textureSlots_.end()) {
-                return &v.entry;
-            }
-        }
-    }
-    return nullptr;
-}
-
 const ImageAtlasEntry* ImageAtlas::LoadOrGetPlasma(const PlasmaRenderParams& rawParams) {
     constexpr std::size_t kMaxPlasmaSlotCache = 64u;
     PlasmaRenderParams params = rawParams;
@@ -1534,140 +1446,6 @@ const ImageAtlasEntry* ImageAtlas::LoadOrGetPlasma(const PlasmaRenderParams& raw
     cached.entry.atlasY = 0u;
     cached.entry.atlasWidth = plasmaImg.width;
     cached.entry.atlasHeight = plasmaImg.height;
-    cached.entry.u0 = 0.0f;
-    cached.entry.v0 = 0.0f;
-    cached.entry.u1 = 1.0f;
-    cached.entry.v1 = 1.0f;
-    cached.entry.isStandalone = true;
-    return &cached.entry;
-}
-
-const ImageAtlasEntry* ImageAtlas::LoadOrGetRive(
-    const RiveRenderRequest& request,
-    std::uint64_t inputsRevision,
-    std::string_view localBaseDir) {
-    constexpr std::size_t kMaxRiveSlotCache = 32u;
-    if (request.assetPath.empty()) {
-        return nullptr;
-    }
-    std::string_view pathPart = request.assetPath;
-    if (pathPart.size() >= 7u && pathPart.substr(0u, 7u) == "rive://") {
-        pathPart.remove_prefix(7u);
-    }
-    if (const std::size_t q = pathPart.find('?'); q != std::string_view::npos) {
-        pathPart = pathPart.substr(0u, q);
-    }
-    if (pathPart.empty()) {
-        return nullptr;
-    }
-
-    const std::string riveKey = "rive_slot://" + std::string(localBaseDir) + "|" +
-        std::string(pathPart) + "|" + std::to_string(request.instanceId);
-    std::uint32_t reuseSlotId = 0u;
-    std::uint64_t prevPoseHash = 0u;
-    bool hasPrevPose = false;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (const auto it = riveSlots_.find(riveKey); it != riveSlots_.end()) {
-            it->second.lastUsedTick = ++dynamicSlotTick_;
-            const bool hasSlot =
-                textureSlots_.find(it->second.entry.textureId) != textureSlots_.end();
-            if (hasSlot &&
-                it->second.hasNumericRive &&
-                it->second.lastRiveT == request.tLoopSec &&
-                it->second.lastRiveTs == request.tStateSec &&
-                it->second.lastRiveW == request.reqW &&
-                it->second.lastRiveH == request.reqH &&
-                it->second.lastRiveStretch == request.stretch &&
-                it->second.lastRiveInputsRev == inputsRevision) {
-                return &it->second.entry;
-            }
-            reuseSlotId = it->second.entry.textureId;
-            if (hasSlot && it->second.hasLastPoseHash) {
-                prevPoseHash = it->second.lastPoseHash;
-                hasPrevPose = true;
-            }
-        }
-    }
-
-    DecodedImage riveImg{};
-    std::uint64_t newPoseHash = 0u;
-    bool poseChanged = true;
-    if (!RenderRiveParamsToImageIfChanged(
-            request,
-            *this,
-            localBaseDir,
-            hasPrevPose ? &prevPoseHash : nullptr,
-            newPoseHash,
-            poseChanged,
-            riveImg)) {
-        return nullptr;
-    }
-    if (!poseChanged && hasPrevPose) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (const auto it = riveSlots_.find(riveKey);
-            it != riveSlots_.end() &&
-            textureSlots_.find(it->second.entry.textureId) != textureSlots_.end()) {
-            it->second.lastUsedTick = ++dynamicSlotTick_;
-            it->second.hasNumericRive = true;
-            it->second.lastRiveT = request.tLoopSec;
-            it->second.lastRiveTs = request.tStateSec;
-            it->second.lastRiveW = request.reqW;
-            it->second.lastRiveH = request.reqH;
-            it->second.lastRiveStretch = request.stretch;
-            it->second.lastRiveInputsRev = inputsRevision;
-            return &it->second.entry;
-        }
-        if (!RenderRiveParamsToImageIfChanged(
-                request, *this, localBaseDir, nullptr, newPoseHash, poseChanged, riveImg)) {
-            return nullptr;
-        }
-    }
-    if (!riveImg.Valid()) {
-        return nullptr;
-    }
-    if (reuseSlotId == 0u) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (const auto it = riveSlots_.find(riveKey); it != riveSlots_.end()) {
-            reuseSlotId = it->second.entry.textureId;
-        } else if (riveSlots_.size() >= kMaxRiveSlotCache) {
-            auto lruIt = riveSlots_.begin();
-            for (auto it = riveSlots_.begin(); it != riveSlots_.end(); ++it) {
-                if (it->second.lastUsedTick < lruIt->second.lastUsedTick) {
-                    lruIt = it;
-                }
-            }
-            reuseSlotId = lruIt->second.entry.textureId;
-            riveSlots_.erase(lruIt);
-        }
-    }
-    const std::uint32_t finalTexId = RegisterOrUpdateRgbaTextureSlot(
-        reuseSlotId, riveImg.width, riveImg.height, std::move(riveImg.rgbaPixels));
-    if (finalTexId == 0u) {
-        return nullptr;
-    }
-    std::lock_guard<std::mutex> lock(mutex_);
-    DynamicSlotCacheEntry& cached = riveSlots_[riveKey];
-    cached.slotKey = riveKey;
-    cached.currentExactUri = riveKey;
-    cached.lastUsedTick = ++dynamicSlotTick_;
-    cached.lastPoseHash = newPoseHash;
-    cached.hasLastPoseHash = true;
-    cached.hasNumericRive = true;
-    cached.lastRiveT = request.tLoopSec;
-    cached.lastRiveTs = request.tStateSec;
-    cached.lastRiveW = request.reqW;
-    cached.lastRiveH = request.reqH;
-    cached.lastRiveStretch = request.stretch;
-    cached.lastRiveInputsRev = inputsRevision;
-    cached.entry.uriKey = riveKey;
-    cached.entry.textureId = finalTexId;
-    cached.entry.width = riveImg.width;
-    cached.entry.height = riveImg.height;
-    cached.entry.atlasX = 0u;
-    cached.entry.atlasY = 0u;
-    cached.entry.atlasWidth = riveImg.width;
-    cached.entry.atlasHeight = riveImg.height;
     cached.entry.u0 = 0.0f;
     cached.entry.v0 = 0.0f;
     cached.entry.u1 = 1.0f;
@@ -1823,106 +1601,6 @@ const ImageAtlasEntry* ImageAtlas::LoadOrGet(
         cached.entry.atlasY = 0u;
         cached.entry.atlasWidth = plasmaImg.width;
         cached.entry.atlasHeight = plasmaImg.height;
-        cached.entry.u0 = 0.0f;
-        cached.entry.v0 = 0.0f;
-        cached.entry.u1 = 1.0f;
-        cached.entry.v1 = 1.0f;
-        cached.entry.isStandalone = true;
-        return &cached.entry;
-    }
-    if (IsRiveAssetUri(uri)) {
-        constexpr std::size_t kMaxRiveSlotCache = 32u;
-        std::string_view pathPart;
-        std::string instKey;
-        SplitRiveSlotKeyParts(uri, pathPart, instKey);
-        const std::string riveKey = "rive_slot://" + std::string(localBaseDir) + "|" +
-            std::string(pathPart) + "|" + instKey;
-        std::uint32_t reuseSlotId = 0u;
-        std::uint64_t prevPoseHash = 0u;
-        bool hasPrevPose = false;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (const auto it = riveSlots_.find(riveKey); it != riveSlots_.end()) {
-                it->second.lastUsedTick = ++dynamicSlotTick_;
-                const bool hasSlot =
-                    textureSlots_.find(it->second.entry.textureId) != textureSlots_.end();
-                if (it->second.currentExactUri == uri && hasSlot) {
-                    return &it->second.entry;
-                }
-                reuseSlotId = it->second.entry.textureId;
-                if (hasSlot && it->second.hasLastPoseHash) {
-                    prevPoseHash = it->second.lastPoseHash;
-                    hasPrevPose = true;
-                }
-            }
-        }
-        DecodedImage riveImg{};
-        std::uint64_t newPoseHash = 0u;
-        bool poseChanged = true;
-        if (!RenderRiveUriToImageIfChanged(
-                uri,
-                *this,
-                localBaseDir,
-                hasPrevPose ? &prevPoseHash : nullptr,
-                newPoseHash,
-                poseChanged,
-                riveImg)) {
-            return nullptr;
-        }
-        if (!poseChanged && hasPrevPose) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (const auto it = riveSlots_.find(riveKey);
-                it != riveSlots_.end() &&
-                textureSlots_.find(it->second.entry.textureId) != textureSlots_.end()) {
-                it->second.currentExactUri = std::string(uri);
-                it->second.lastUsedTick = ++dynamicSlotTick_;
-                it->second.entry.uriKey = it->second.currentExactUri;
-                return &it->second.entry;
-            }
-            // Slot was evicted concurrently; re-render without prevPoseHash
-            if (!RenderRiveUriToImageIfChanged(
-                    uri, *this, localBaseDir, nullptr, newPoseHash, poseChanged, riveImg)) {
-                return nullptr;
-            }
-        }
-        if (!riveImg.Valid()) {
-            return nullptr;
-        }
-        if (reuseSlotId == 0u) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (const auto it = riveSlots_.find(riveKey); it != riveSlots_.end()) {
-                reuseSlotId = it->second.entry.textureId;
-            } else if (riveSlots_.size() >= kMaxRiveSlotCache) {
-                auto lruIt = riveSlots_.begin();
-                for (auto it = riveSlots_.begin(); it != riveSlots_.end(); ++it) {
-                    if (it->second.lastUsedTick < lruIt->second.lastUsedTick) {
-                        lruIt = it;
-                    }
-                }
-                reuseSlotId = lruIt->second.entry.textureId;
-                riveSlots_.erase(lruIt);
-            }
-        }
-        const std::uint32_t finalTexId = RegisterOrUpdateRgbaTextureSlot(
-            reuseSlotId, riveImg.width, riveImg.height, std::move(riveImg.rgbaPixels));
-        if (finalTexId == 0u) {
-            return nullptr;
-        }
-        std::lock_guard<std::mutex> lock(mutex_);
-        DynamicSlotCacheEntry& cached = riveSlots_[riveKey];
-        cached.slotKey = riveKey;
-        cached.currentExactUri = std::string(uri);
-        cached.lastUsedTick = ++dynamicSlotTick_;
-        cached.lastPoseHash = newPoseHash;
-        cached.hasLastPoseHash = true;
-        cached.entry.uriKey = cached.currentExactUri;
-        cached.entry.textureId = finalTexId;
-        cached.entry.width = riveImg.width;
-        cached.entry.height = riveImg.height;
-        cached.entry.atlasX = 0u;
-        cached.entry.atlasY = 0u;
-        cached.entry.atlasWidth = riveImg.width;
-        cached.entry.atlasHeight = riveImg.height;
         cached.entry.u0 = 0.0f;
         cached.entry.v0 = 0.0f;
         cached.entry.u1 = 1.0f;
@@ -2742,7 +2420,6 @@ void ImageAtlas::Clear() noexcept {
     packedMasks_.clear();
     packedMaskAreaTexels_ = 0u;
     plasmaSlots_.clear();
-    riveSlots_.clear();
     visualBrushSlots_.clear();
     dynamicSlotTick_ = 0u;
     textureSlots_.clear();

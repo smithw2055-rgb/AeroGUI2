@@ -334,7 +334,7 @@
         <tk:ChangePropertyAction TargetName="bgInput" PropertyName="InputValue" Value="3"/>
       </tk:DataTrigger>
     </tk:Interaction.Triggers>
-    <tk:RiveControl x:Name="background" Source="background.riv" Stretch="UniformToFill" Margin="-1,-3,-1,-1">
+    <tk:RiveControl x:Name="background" Source="background.amob" Stretch="UniformToFill" Margin="-1,-3,-1,-1">
       <tk:RiveInput x:Name="bgInput" InputName="States" InputValue="0"/>
     </tk:RiveControl>
     <Grid>
@@ -362,7 +362,7 @@
         </Grid.RowDefinitions>
         <Decorator x:Name="centerRef" Grid.Row="2"/>
       </Grid>
-      <tk:RiveControl x:Name="logo" Source="logo.riv" Grid.Column="1" Grid.Row="1" Stretch="Uniform" RenderTransformOrigin="0.5,0.5">
+      <tk:RiveControl x:Name="logo" Source="logo.amob" Grid.Column="1" Grid.Row="1" Stretch="Uniform" RenderTransformOrigin="0.5,0.5">
         <tk:RiveControl.RenderTransform>
           <TransformGroup>
             <ScaleTransform/>
@@ -372,26 +372,26 @@
           </TransformGroup>
         </tk:RiveControl.RenderTransform>
       </tk:RiveControl>
-      <Button x:Name="start" Content="START" tk:RiveControl.Source="start.riv" Grid.Column="1" Grid.Row="3"/>
-      <Button x:Name="rewards" Content="REWARDS" tk:RiveControl.Source="rewards.riv" Grid.Column="1" Grid.Row="4"/>
-      <Button x:Name="settings" Content="SETTINGS" tk:RiveControl.Source="settings.riv" Grid.Column="1" Grid.Row="5"/>
+      <Button x:Name="start" Content="START" tk:RiveControl.Source="start.amob" Grid.Column="1" Grid.Row="3"/>
+      <Button x:Name="rewards" Content="REWARDS" tk:RiveControl.Source="rewards.amob" Grid.Column="1" Grid.Row="4"/>
+      <Button x:Name="settings" Content="SETTINGS" tk:RiveControl.Source="settings.amob" Grid.Column="1" Grid.Row="5"/>
     </Grid>
-    <tk:RiveControl x:Name="leavestl" Source="leaves-tl.riv" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
+    <tk:RiveControl x:Name="leavestl" Source="leaves-tl.amob" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
       <tk:RiveControl.RenderTransform>
         <TranslateTransform/>
       </tk:RiveControl.RenderTransform>
     </tk:RiveControl>
-    <tk:RiveControl x:Name="leavestr" Source="leaves-tr.riv" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
+    <tk:RiveControl x:Name="leavestr" Source="leaves-tr.amob" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
       <tk:RiveControl.RenderTransform>
         <TranslateTransform/>
       </tk:RiveControl.RenderTransform>
     </tk:RiveControl>
-    <tk:RiveControl x:Name="leavesbr" Source="leaves-br.riv" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
+    <tk:RiveControl x:Name="leavesbr" Source="leaves-br.amob" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
       <tk:RiveControl.RenderTransform>
         <TranslateTransform/>
       </tk:RiveControl.RenderTransform>
     </tk:RiveControl>
-    <tk:RiveControl x:Name="leavesbl" Source="leaves-bl.riv" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
+    <tk:RiveControl x:Name="leavesbl" Source="leaves-bl.amob" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
       <tk:RiveControl.RenderTransform>
         <TranslateTransform/>
       </tk:RiveControl.RenderTransform>

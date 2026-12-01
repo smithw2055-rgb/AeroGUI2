@@ -2473,9 +2473,13 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
     // 6. VisualAnimationEngine + UnifiedMotionRuntime tick + async UI tasks
     const std::size_t uiTasksStepped = domains_.stepAllUiTasks(interpreter_.get(), aotContext_.get());
     bool motionStillActive = false;
+    bool motionStepped = false;
     if (auto* motionRt = world_.MotionRuntimeIfCreated()) {
         if (motionRt->HasActiveMotion()) {
-            (void)motionRt->StepDeterministic(dt, nullptr);
+            motionStepped = motionRt->StepDeterministic(dt, nullptr);
+            if (motionStepped) {
+                (void)world_.MarkMotionNodesVisualDirty();
+            }
             if (world_.PumpMotionEvents() > 0u) {
                 pendingScriptSync_ = true;
             }
@@ -2574,7 +2578,7 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
     const bool drawUpdated = DispatchPendingCanvasDraws();
 
     // 9. PagedRenderTree sync + GPU/Software frame presentation
-    const bool needSync = forceRenderSync || drawUpdated || viewportChanged || hadDirtyBeforeLayout ||
+    const bool needSync = forceRenderSync || motionStepped || drawUpdated || viewportChanged || hadDirtyBeforeLayout ||
                           world_.HasAnyDirty() ||
                           (renderTree_.NodeCount() == 0u && world_.Root().IsValid());
     const bool willTickWindowHost = hasLiveWindow &&
@@ -2614,7 +2618,7 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
             desktopHost_.TickUi(0.0f, UiPhase_RenderRecord);
         }
     } else {
-        desktopHost_.SetStateFlags(animEngine_.HasActiveAnimations(), false, false, false);
+        desktopHost_.SetStateFlags(animEngine_.HasActiveAnimations() || motionStillActive, false, false, false);
     }
 
     if (willTickWindowHost) {

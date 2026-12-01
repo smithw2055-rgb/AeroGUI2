@@ -931,6 +931,7 @@ public:
             rt.dsImage = VK_NULL_HANDLE;
             rt.dsMemory = VK_NULL_HANDLE;
             rt.dsView = VK_NULL_HANDLE;
+            rt.dsLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             if (desc.needStencil && stencilVkFormat_ != VK_FORMAT_UNDEFINED) {
                 VkImage dsImage = VK_NULL_HANDLE;
                 VkDeviceMemory dsMemory = VK_NULL_HANDLE;
@@ -1051,6 +1052,7 @@ public:
         rt.dsImage = dsImage;
         rt.dsMemory = dsMemory;
         rt.dsView = dsView;
+        rt.dsLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         rt.colorTexture = texHandle;
         rt.framebuffers.clear();
         return RenderTargetHandle{MakeHandleId(rtIdx0 + 1u, rt.generation)};
@@ -1095,6 +1097,7 @@ public:
                 slot.dsImage = VK_NULL_HANDLE;
                 slot.dsMemory = VK_NULL_HANDLE;
                 slot.dsView = VK_NULL_HANDLE;
+                slot.dsLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             }
             slot.extImage = VK_NULL_HANDLE;
             texToDestroy = slot.colorTexture;
@@ -1271,6 +1274,32 @@ public:
         if (rtLayout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
             TransitionImageLayoutLocked(cb, rtImg, rtLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 1u);
             SetRenderTargetLayoutInternalLocked(*rtSlot, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        }
+        if (rtSlot->dsImage != VK_NULL_HANDLE &&
+            rtSlot->dsLayout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+            stencilVkFormat_ != VK_FORMAT_UNDEFINED) {
+            VkImageMemoryBarrier dsBarrier{};
+            dsBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            dsBarrier.srcAccessMask = 0u;
+            dsBarrier.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            dsBarrier.oldLayout = rtSlot->dsLayout;
+            dsBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            dsBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            dsBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            dsBarrier.image = rtSlot->dsImage;
+            dsBarrier.subresourceRange.aspectMask = (stencilVkFormat_ == VK_FORMAT_S8_UINT)
+                ? VK_IMAGE_ASPECT_STENCIL_BIT
+                : (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+            dsBarrier.subresourceRange.baseMipLevel = 0u;
+            dsBarrier.subresourceRange.levelCount = 1u;
+            dsBarrier.subresourceRange.baseArrayLayer = 0u;
+            dsBarrier.subresourceRange.layerCount = 1u;
+            pfnCmdPipelineBarrier_(
+                cb,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                0u, 0u, nullptr, 0u, nullptr, 1u, &dsBarrier);
+            rtSlot->dsLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         }
 
         ActivePassEntry entry{};
@@ -1631,8 +1660,7 @@ public:
         pk.externalRenderPass = usingExternalRp ? config_.externalRenderPass : 0u;
         pk.stencilMode = static_cast<std::uint8_t>(cmd.stencilMode);
         pk.stencilClipMask = static_cast<std::uint8_t>(cmd.stencilClipMask & 0xE0u);
-        pk.hasStencilAttachment = (!activePassStack_.empty() && activePassStack_.back().dsView != VK_NULL_HANDLE) ||
-                                  (cmd.stencilMode != StencilBatchMode::None);
+        pk.hasStencilAttachment = (!activePassStack_.empty() && activePassStack_.back().dsView != VK_NULL_HANDLE);
 
         VkPipeline pso = GetOrCreatePsoLocked(pk);
         if (pso == VK_NULL_HANDLE) {
@@ -2199,6 +2227,7 @@ private:
         VkImage dsImage = VK_NULL_HANDLE;
         VkDeviceMemory dsMemory = VK_NULL_HANDLE;
         VkImageView dsView = VK_NULL_HANDLE;
+        VkImageLayout dsLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         TextureHandle colorTexture{};
         std::unordered_map<VkRenderPass, VkFramebuffer> framebuffers;
     };

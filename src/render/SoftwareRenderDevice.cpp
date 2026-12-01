@@ -342,6 +342,7 @@ SoftwareRenderDevice::SoftwareRenderDevice() noexcept {
     caps_.supportsBc6To7 = false;
     caps_.supportsAstc = false;
     caps_.supportsCustomShaders = false;
+    caps_.supportsGpuVectorStencil = true;
     caps_.requiresGrayscaleSdfText = false;
     caps_.maxFramesInFlight = kFrameSlotCount;
     caps_.maxTextureSize = 8192u;
@@ -743,6 +744,15 @@ void SoftwareRenderDevice::BeginOffscreenPass(
             WriteClearColorToTexture(*tex, clear.color);
         }
     }
+    if (clear.clearStencil) {
+        if (const TextureSlot* tex = FindTextureLocked(slot->colorTexture)) {
+            slot->stencilPixels.assign(
+                static_cast<std::size_t>(tex->desc.width) * static_cast<std::size_t>(tex->desc.height),
+                0u);
+        } else {
+            slot->stencilPixels.clear();
+        }
+    }
 }
 
 void SoftwareRenderDevice::EndOffscreenPass(
@@ -799,7 +809,7 @@ void SoftwareRenderDevice::DrawBatch(const NativeCommandContext& ctx, const Rend
         return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    if (cmd.vertexCount < 4u || cmd.customUserParamBytes > kMaxCustomShaderUserParamBytes) {
+    if (cmd.vertexCount < (cmd.isTriangleList ? 3u : 4u) || cmd.customUserParamBytes > kMaxCustomShaderUserParamBytes) {
         return;
     }
     const CustomShaderSlot* customShaderSlot = nullptr;
@@ -812,7 +822,7 @@ void SoftwareRenderDevice::DrawBatch(const NativeCommandContext& ctx, const Rend
         }
     }
     const RenderTargetHandle targetHandle = activeRt_.IsValid() ? activeRt_ : defaultRt_;
-    const RenderTargetSlot* rt = FindRenderTargetLocked(targetHandle);
+    RenderTargetSlot* rt = FindRenderTargetLocked(targetHandle);
     if (!rt) {
         return;
     }
@@ -878,6 +888,146 @@ void SoftwareRenderDevice::DrawBatch(const NativeCommandContext& ctx, const Rend
         8.0f);
     const float vertPosScale = (cmd.pipeline == RenderPipelineKind::EffectPostProcess) ? 1.0f : effDpiScale;
 
+    const bool needsStencilBuf = (cmd.stencilMode != StencilBatchMode::None) || cmd.isTriangleList;
+    if (needsStencilBuf) {
+        const std::size_t neededStencil = static_cast<std::size_t>(rtWu32) * static_cast<std::size_t>(rtHu32);
+        if (rt->stencilPixels.size() != neededStencil) {
+            rt->stencilPixels.assign(neededStencil, 0u);
+        }
+    }
+
+    if (cmd.isTriangleList) {
+        const std::uint32_t triCount = cmd.vertexCount / 3u;
+        const bool evenOdd = (cmd.stencilMode == StencilBatchMode::FillEvenOdd);
+        const std::uint8_t clipMask = cmd.stencilClipMask;
+        std::uint8_t* stBuf = rt->stencilPixels.data();
+        for (std::uint32_t ti = 0u; ti < triCount; ++ti) {
+            AeroVertex tri[3]{};
+            std::memcpy(
+                tri,
+                vRing.data() + cmd.vertexByteOffset + static_cast<std::size_t>(ti) * 3u * sizeof(AeroVertex),
+                sizeof(tri));
+            if (vertPosScale != 1.0f) {
+                for (AeroVertex& vv : tri) {
+                    vv.x *= vertPosScale;
+                    vv.y *= vertPosScale;
+                }
+            }
+            if (!std::isfinite(tri[0].x) || !std::isfinite(tri[0].y) ||
+                !std::isfinite(tri[1].x) || !std::isfinite(tri[1].y) ||
+                !std::isfinite(tri[2].x) || !std::isfinite(tri[2].y)) {
+                continue;
+            }
+            const float signedArea =
+                (tri[1].x - tri[0].x) * (tri[2].y - tri[0].y) -
+                (tri[1].y - tri[0].y) * (tri[2].x - tri[0].x);
+            if (std::fabs(signedArea) <= 1e-6f) {
+                continue;
+            }
+            const int delta = (signedArea > 0.0f) ? 1 : -1;
+            const Point p0{tri[0].x, tri[0].y};
+            const Point p1 = (signedArea > 0.0f) ? Point{tri[1].x, tri[1].y} : Point{tri[2].x, tri[2].y};
+            const Point p2 = (signedArea > 0.0f) ? Point{tri[2].x, tri[2].y} : Point{tri[1].x, tri[1].y};
+
+            const int tMinX = std::clamp(static_cast<int>(std::floor(std::min({p0.x, p1.x, p2.x}))), clipX0, clipX1);
+            const int tMaxX = std::clamp(static_cast<int>(std::ceil(std::max({p0.x, p1.x, p2.x}))), clipX0, clipX1);
+            const int tMinY = std::clamp(static_cast<int>(std::floor(std::min({p0.y, p1.y, p2.y}))), clipY0, clipY1);
+            const int tMaxY = std::clamp(static_cast<int>(std::ceil(std::max({p0.y, p1.y, p2.y}))), clipY0, clipY1);
+            if (tMaxX <= tMinX || tMaxY <= tMinY) {
+                continue;
+            }
+
+            const float e0dx = p1.x - p0.x, e0dy = p1.y - p0.y;
+            const float e1dx = p2.x - p1.x, e1dy = p2.y - p1.y;
+            const float e2dx = p0.x - p2.x, e2dy = p0.y - p2.y;
+            const bool tl0 = (e0dy < 0.0f) || (e0dy == 0.0f && e0dx > 0.0f);
+            const bool tl1 = (e1dy < 0.0f) || (e1dy == 0.0f && e1dx > 0.0f);
+            const bool tl2 = (e2dy < 0.0f) || (e2dy == 0.0f && e2dx > 0.0f);
+
+            const float startFx = static_cast<float>(tMinX) + 0.5f;
+            const int span = tMaxX - tMinX;
+            for (int py = tMinY; py < tMaxY; ++py) {
+                const float fy = static_cast<float>(py) + 0.5f;
+                float w0 = e0dx * (fy - p0.y) - e0dy * (startFx - p0.x);
+                float w1 = e1dx * (fy - p1.y) - e1dy * (startFx - p1.x);
+                float w2 = e2dx * (fy - p2.y) - e2dy * (startFx - p2.x);
+                std::uint8_t* stRow = stBuf +
+                    static_cast<std::size_t>(py) * static_cast<std::size_t>(rtWu32) +
+                    static_cast<std::size_t>(tMinX);
+                for (int i = 0; i < span; ++i) {
+                    if ((w0 > 0.0f || (w0 == 0.0f && tl0)) &&
+                        (w1 > 0.0f || (w1 == 0.0f && tl1)) &&
+                        (w2 > 0.0f || (w2 == 0.0f && tl2))) {
+                        const std::uint8_t s = stRow[i];
+                        if (clipMask == 0u || (s & clipMask) == clipMask) {
+                            if (evenOdd) {
+                                stRow[i] = static_cast<std::uint8_t>((s & 0xE0u) | ((s ^ 1u) & 0x1Fu));
+                            } else {
+                                stRow[i] = static_cast<std::uint8_t>((s & 0xE0u) | ((static_cast<int>(s & 0x1Fu) + delta) & 0x1F));
+                            }
+                        }
+                    }
+                    w0 -= e0dy;
+                    w1 -= e1dy;
+                    w2 -= e2dy;
+                }
+            }
+        }
+        return;
+    }
+
+    if (cmd.stencilMode == StencilBatchMode::PromoteWindingToClip ||
+        cmd.stencilMode == StencilBatchMode::ClearClipBit) {
+        const std::uint32_t qCount = cmd.vertexCount / 4u;
+        const std::uint8_t bit = cmd.stencilClipMask;
+        const std::uint8_t keepMask = static_cast<std::uint8_t>(~bit);
+        std::uint8_t* stBuf = rt->stencilPixels.data();
+        for (std::uint32_t q = 0u; q < qCount; ++q) {
+            AeroVertex verts[4]{};
+            std::memcpy(
+                verts,
+                vRing.data() + cmd.vertexByteOffset + static_cast<std::size_t>(q) * 4u * sizeof(AeroVertex),
+                sizeof(verts));
+            if (vertPosScale != 1.0f) {
+                for (AeroVertex& vv : verts) {
+                    vv.x *= vertPosScale;
+                    vv.y *= vertPosScale;
+                }
+            }
+            const int qx0 = std::clamp(static_cast<int>(std::floor(std::min({verts[0].x, verts[1].x, verts[2].x, verts[3].x}))), clipX0, clipX1);
+            const int qx1 = std::clamp(static_cast<int>(std::ceil(std::max({verts[0].x, verts[1].x, verts[2].x, verts[3].x}))), clipX0, clipX1);
+            const int qy0 = std::clamp(static_cast<int>(std::floor(std::min({verts[0].y, verts[1].y, verts[2].y, verts[3].y}))), clipY0, clipY1);
+            const int qy1 = std::clamp(static_cast<int>(std::ceil(std::max({verts[0].y, verts[1].y, verts[2].y, verts[3].y}))), clipY0, clipY1);
+            if (qx1 <= qx0 || qy1 <= qy0) {
+                continue;
+            }
+            const int span = qx1 - qx0;
+            if (cmd.stencilMode == StencilBatchMode::PromoteWindingToClip) {
+                for (int py = qy0; py < qy1; ++py) {
+                    std::uint8_t* stRow = stBuf +
+                        static_cast<std::size_t>(py) * static_cast<std::size_t>(rtWu32) +
+                        static_cast<std::size_t>(qx0);
+                    for (int i = 0; i < span; ++i) {
+                        const std::uint8_t s = stRow[i];
+                        stRow[i] = ((s & 0x1Fu) != 0u)
+                            ? static_cast<std::uint8_t>((s & 0xE0u) | bit)
+                            : static_cast<std::uint8_t>(s & 0xE0u);
+                    }
+                }
+            } else {
+                for (int py = qy0; py < qy1; ++py) {
+                    std::uint8_t* stRow = stBuf +
+                        static_cast<std::size_t>(py) * static_cast<std::size_t>(rtWu32) +
+                        static_cast<std::size_t>(qx0);
+                    for (int i = 0; i < span; ++i) {
+                        stRow[i] &= keepMask;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     const std::uint32_t quadCount = cmd.vertexCount / 4u;
     for (std::uint32_t q = 0u; q < quadCount; ++q) {
         AeroVertex verts[4]{};
@@ -925,7 +1075,7 @@ void SoftwareRenderDevice::DrawBatch(const NativeCommandContext& ctx, const Rend
 
         const AeroPrimType prim = DecodeVertexPrimType(v0.primType);
         const Color rawVertColor = Color::FromRgba8(v0.rgba, 1.0f);
-        if (rawVertColor.a <= 1e-4f) {
+        if (cmd.stencilMode != StencilBatchMode::CoverAndZeroWinding && rawVertColor.a <= 1e-4f) {
             continue;
         }
         const Color effVertColor = isLinearPipeline ? SrgbColorToLinear(rawVertColor) : rawVertColor;
@@ -985,8 +1135,7 @@ void SoftwareRenderDevice::DrawBatch(const NativeCommandContext& ctx, const Rend
             }
         } else if (prim == AeroPrimType::TexturedQuad ||
                    prim == AeroPrimType::MsdfVectorPath ||
-                   prim == AeroPrimType::SdfEllipse ||
-                   prim == AeroPrimType::SdfRoundedRect) {
+                   prim == AeroPrimType::SdfEllipse) {
             gradBrushId = static_cast<std::uint32_t>((v0.primType >> 4u) & 0x0FFFu);
             if (gradBrushId != 0u) {
                 hasGradPod = activeGradReg.TryGetEvalPod(gradBrushId, gradPod);
@@ -1012,6 +1161,23 @@ void SoftwareRenderDevice::DrawBatch(const NativeCommandContext& ctx, const Rend
                 float sv = (e1x * dy - e1y * dx) * invDet;
                 if (su < 0.0f || su >= 1.0f || sv < 0.0f || sv >= 1.0f) {
                     continue;
+                }
+                if (cmd.stencilMode == StencilBatchMode::CoverAndZeroWinding) {
+                    std::uint8_t& stCell = rt->stencilPixels[
+                        static_cast<std::size_t>(py) * static_cast<std::size_t>(rtWu32) +
+                        static_cast<std::size_t>(px)];
+                    const bool hit = ((stCell & 0x1Fu) != 0u);
+                    stCell &= 0xE0u;
+                    if (!hit) {
+                        continue;
+                    }
+                } else if (cmd.stencilMode == StencilBatchMode::TestClipOnly && cmd.stencilClipMask != 0u) {
+                    const std::uint8_t stCell = rt->stencilPixels[
+                        static_cast<std::size_t>(py) * static_cast<std::size_t>(rtWu32) +
+                        static_cast<std::size_t>(px)];
+                    if ((stCell & cmd.stencilClipMask) != cmd.stencilClipMask) {
+                        continue;
+                    }
                 }
                 if (useClipW) {
                     if (su >= sv) {

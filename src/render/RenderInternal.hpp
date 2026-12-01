@@ -149,6 +149,30 @@ namespace aero::render::detail {
             continue;
         }
 
+        if (page.header.IsTriangleList()) {
+            const std::size_t vCount = std::min<std::size_t>(
+                nd->vertexCount,
+                (nd->vertexOffsetInPage < kVerticesPerCommandPage)
+                    ? (kVerticesPerCommandPage - nd->vertexOffsetInPage)
+                    : 0u);
+            for (std::size_t k = 0u; k < vCount; ++k) {
+                const AeroVertex& v = page.vertices[nd->vertexOffsetInPage + k];
+                if (!std::isfinite(v.x) || !std::isfinite(v.y)) continue;
+                float vx = v.x;
+                float vy = v.y;
+                if (pageClip) {
+                    vx = std::clamp(vx, pClipX0, pClipX1);
+                    vy = std::clamp(vy, pClipY0, pClipY1);
+                }
+                minX = std::min(minX, vx);
+                maxX = std::max(maxX, vx);
+                minY = std::min(minY, vy);
+                maxY = std::max(maxY, vy);
+                any = true;
+            }
+            continue;
+        }
+
         const std::size_t quadCount = nd->vertexCount / 4u;
         for (std::size_t q = 0; q < quadCount; ++q) {
             const std::size_t vIdx = nd->vertexOffsetInPage + q * 4u;

@@ -197,8 +197,10 @@ struct RenderNodeDescriptor {
 
 struct DynamicMeshIndexedDraw {
     std::size_t insertAfterPageIndex = 0u;
+    std::uint32_t insertBeforeNodeId = 0u;
     std::uint32_t imageSlotId = 0u;
     BlendingMode blendMode = BlendingMode::Normal;
+    std::uint8_t stencilClipMask = 0u;
     bool scissorActive = false;
     Rect scissorRect{};
     std::vector<AeroVertex> vertices;
@@ -774,13 +776,16 @@ public:
         }
         DynamicMeshIndexedDraw draw{};
         draw.insertAfterPageIndex = pages_.size();
+        draw.insertBeforeNodeId = static_cast<std::uint32_t>(nodes_.size());
         draw.imageSlotId = imageSlotId;
         draw.blendMode = blendMode;
+        draw.stencilClipMask = activeStencilClipMask_;
         draw.scissorActive = activeClipEnabled_;
         draw.scissorRect = activeClipRect_;
         draw.vertices.assign(verts, verts + vertCount);
         draw.indices.assign(indices, indices + indexCount);
         dynamicMeshDraws_.push_back(std::move(draw));
+        coalesceBarrierPage_ = pages_.size();
     }
 
     [[nodiscard]] const std::vector<DynamicMeshIndexedDraw>& DynamicMeshDraws() const noexcept {
@@ -927,7 +932,7 @@ private:
     std::vector<DynamicMeshIndexedDraw> dynamicMeshDraws_;
     std::vector<CustomBrushBatchState> customBrushStates_;
     bool useGpuCustomShaders_ = true;
-    bool useGpuVectorStencil_ = false;
+    bool useGpuVectorStencil_ = true;
     std::unordered_map<std::uint32_t, StandaloneTextRunRecord> standaloneTextRuns_;
     mutable std::atomic<bool> preCachedGlyphsReady_{false};
     mutable std::mutex preCachedGlyphsMutex_;

@@ -1,5 +1,4 @@
 #include "aero/motion/MotionBinaryCodec.hpp"
-#include "aero/motion/RiveToMotionCompiler.hpp"
 #include "aero/render/RenderFramePacket.hpp"
 #include "aero/render/VectorEmitter.hpp"
 #include "aero/visual/UnifiedMotionRuntime.hpp"
@@ -300,23 +299,24 @@ void TestStateMachineCrossFadeEventsAndIdle() {
     Check(!rt.IsAlive(inst) && rt.IsAlive(reused), "Old handle cannot alias recycled instance");
 }
 
-void TestRealSamplesRiveCompilation() {
+void TestRealSamplesAmobExecution() {
     using namespace aero::motion;
     const std::filesystem::path samplesDir(AERO_SAMPLES_DIR);
-    const std::vector<std::string> rivNames = {
-        "background.riv", "logo.riv", "start.riv", "rewards.riv", "settings.riv",
-        "leaves-tl.riv", "leaves-tr.riv", "leaves-bl.riv", "leaves-br.riv"
+    const std::vector<std::string> amobNames = {
+        "background.amob", "logo.amob", "start.amob", "rewards.amob", "settings.amob",
+        "leaves-tl.amob", "leaves-tr.amob", "leaves-bl.amob", "leaves-br.amob"
     };
 
-    for (const std::string& name : rivNames) {
+    for (const std::string& name : amobNames) {
         const auto path = samplesDir / "Rive" / "Data" / name;
         MotionDocumentOwner owner;
-        const RiveCompileResult res = CompileRiveFileToMotion(path, owner);
-        Check(res.ok && owner.Valid(), ("Compiled real sample " + name + " -> zero-copy AMOB").c_str());
-        Check(res.artboardCount >= 1u && owner.View().nodes.size() >= 1u,
-              ("Compiled " + name + " contains valid artboard and nodes").c_str());
+        std::string err;
+        const bool ok = DecodeAmobFromFile(path, owner, &err);
+        Check(ok && owner.Valid(), ("Decoded precompiled sample " + name + " -> zero-copy AMOB").c_str());
+        Check(!owner.View().artboards.empty() && !owner.View().nodes.empty(),
+              ("Precompiled " + name + " contains valid artboard and nodes").c_str());
 
-        // Verify compiled .riv runs cleanly inside UnifiedMotionRuntime
+        // Verify precompiled .amob runs cleanly inside UnifiedMotionRuntime
         UnifiedMotionRuntime rt;
         const MotionInstanceHandle h = rt.CreateInstance(
             std::make_shared<MotionDocumentOwner>(std::move(owner)), 0u, kMotionInvalidIndex);
@@ -524,19 +524,19 @@ void TestMotionSceneRenderAndBoneSlotTracking() {
     Check(swNodes >= 2u && !swTree.DynamicMeshDraws().empty(),
           "MotionScene emits render nodes and indexed DynamicMesh in SW mode");
 
-    // Verify SetMotionSource loads a real .riv file onto a VisualKind::MotionScene node
-    const std::filesystem::path rivFile =
-        std::filesystem::path(AERO_SAMPLES_DIR) / "Rive" / "Data" / "logo.riv";
-    if (std::filesystem::exists(rivFile)) {
-        const VisualNodeId rivNode = world.CreateNode(VisualKind::MotionScene);
-        world.AddChild(rootId, rivNode);
-        Check(world.SetMotionSource(rivNode, rivFile.string()),
-              "VisualWorld::SetMotionSource compiles & attaches real .riv file");
+    // Verify SetMotionSource loads a real precompiled .amob file onto a VisualKind::MotionScene node
+    const std::filesystem::path amobFile =
+        std::filesystem::path(AERO_SAMPLES_DIR) / "Rive" / "Data" / "logo.amob";
+    if (std::filesystem::exists(amobFile)) {
+        const VisualNodeId amobNode = world.CreateNode(VisualKind::MotionScene);
+        world.AddChild(rootId, amobNode);
+        Check(world.SetMotionSource(amobNode, amobFile.string()),
+              "VisualWorld::SetMotionSource decodes & attaches precompiled .amob file");
         world.UpdateLayout(400.0f, 300.0f);
-        PagedRenderTree rivTree;
-        rivTree.SetUseGpuVectorStencil(true);
-        const std::size_t rivNodes = adapter.BuildPagedRenderTree(world, nullptr, rivTree);
-        Check(rivNodes > 0u, "VisualKind::MotionScene renders real .riv file into PagedRenderTree");
+        PagedRenderTree amobTree;
+        amobTree.SetUseGpuVectorStencil(true);
+        const std::size_t amobNodes = adapter.BuildPagedRenderTree(world, nullptr, amobTree);
+        Check(amobNodes > 0u, "VisualKind::MotionScene renders precompiled .amob file into PagedRenderTree");
     }
 }
 
@@ -1084,154 +1084,13 @@ void TestMilestone4IkAimConstraintsAndSkinnedMesh() {
           "invertBend flips Forearm elbow cleanly to opposite side (0, 100)");
 }
 
-void TestMilestone4RiveCompilerIkSkinAndListeners() {
-    using namespace aero::motion;
-
-    // Build a valid Rive v7 binary stream exercising IKConstraint (81), DistanceConstraint (82),
-    // Image(100)+Mesh(109)+MeshVertex(108)+Skin(43)+Tendon(44)+Weight(45),
-    // BlendState1D(73)+BlendAnimation1D(75), and StateMachineListener(114)+Actions(115/118).
-    std::vector<std::uint8_t> riv;
-    auto writeVarUint = [&](std::uint64_t v) {
-        do {
-            std::uint8_t b = static_cast<std::uint8_t>(v & 0x7Fu);
-            v >>= 7u;
-            if (v != 0u) b |= 0x80u;
-            riv.push_back(b);
-        } while (v != 0u);
-    };
-    auto writeF32 = [&](float f) {
-        std::uint8_t buf[4]{};
-        std::memcpy(buf, &f, 4u);
-        riv.insert(riv.end(), buf, buf + 4u);
-    };
-    auto writePropU = [&](std::uint32_t pk, std::uint64_t v) { writeVarUint(pk); writeVarUint(v); };
-    auto writePropF = [&](std::uint32_t pk, float f) { writeVarUint(pk); writeF32(f); };
-    auto writePropS = [&](std::uint32_t pk, const std::string& s) {
-        writeVarUint(pk);
-        writeVarUint(s.size());
-        riv.insert(riv.end(), s.begin(), s.end());
-    };
-    auto beginObj = [&](std::uint32_t tk) { writeVarUint(tk); };
-    auto endObj = [&]() { writeVarUint(0u); };
-
-    // Header: "RIVE", major=7, minor=0, fileId=1, empty TOC (0)
-    riv.insert(riv.end(), {'R', 'I', 'V', 'E'});
-    writeVarUint(7u);
-    writeVarUint(0u);
-    writeVarUint(1u);
-    writeVarUint(0u); // empty TOC -> relies on CoreRivPropTypes()
-
-    // 0: Artboard (tk=1)
-    beginObj(1u); writePropS(4u, "RiveIkSkinAb"); writePropF(7u, 400.0f); writePropF(8u, 400.0f); endObj();
-    // 1: RootBone UpperArm (tk=41, parent=0, x=0, y=0, boneLen=100)
-    beginObj(41u); writePropS(4u, "UpperArm"); writePropU(5u, 0u); writePropF(90u, 0.0f); writePropF(91u, 0.0f); writePropF(89u, 100.0f); endObj();
-    // 2: Bone Forearm (tk=40, parent=1 -> inherits x=100, boneLen=100)
-    beginObj(40u); writePropS(4u, "Forearm"); writePropU(5u, 1u); writePropF(89u, 100.0f); endObj();
-    // 3: Node HandTip (tk=2, parent=2, x=100, y=0)
-    beginObj(2u); writePropS(4u, "HandTip"); writePropU(5u, 2u); writePropF(13u, 100.0f); writePropF(14u, 0.0f); endObj();
-    // 4: Node IkTarget (tk=2, parent=0, x=100, y=100)
-    beginObj(2u); writePropS(4u, "IkTarget"); writePropU(5u, 0u); writePropF(13u, 100.0f); writePropF(14u, 100.0f); endObj();
-    // 5: IKConstraint (tk=81, parent=2 Forearm, target=4 IkTarget, strength=1.0, invert=0, parentBoneCount=1)
-    beginObj(81u); writePropU(5u, 2u); writePropU(173u, 4u); writePropF(172u, 1.0f); writePropU(174u, 0u); writePropU(175u, 1u); endObj();
-    // 6: Node LeashNode (tk=2, parent=0, x=200, y=0)
-    beginObj(2u); writePropS(4u, "LeashNode"); writePropU(5u, 0u); writePropF(13u, 200.0f); writePropF(14u, 0.0f); endObj();
-    // 7: DistanceConstraint (tk=82, parent=6 LeashNode, target=1 UpperArm, dist=50, mode=0 Closer)
-    beginObj(82u); writePropU(5u, 6u); writePropU(173u, 1u); writePropF(172u, 1.0f); writePropF(177u, 50.0f); writePropU(178u, 0u); endObj();
-    // 8: Image (tk=100, parent=0)
-    beginObj(100u); writePropS(4u, "arm_skin.png"); writePropU(5u, 0u); endObj();
-    // 9: Mesh (tk=109, parent=8, triangleIndexBytes={0,1,3,1,2,3})
-    {
-        std::string triBytes;
-        const std::uint8_t idxSeq[6]{0u, 1u, 3u, 1u, 2u, 3u};
-        triBytes.assign(reinterpret_cast<const char*>(idxSeq), 6u);
-        beginObj(109u); writePropU(5u, 8u); writePropS(223u, triBytes); endObj();
-    }
-    // 10: Skin (tk=43, parent=9, identity skinBind)
-    beginObj(43u); writePropU(5u, 9u); writePropF(104u, 1.0f); writePropF(107u, 1.0f); endObj();
-    // 11: Tendon 1 -> UpperArm (obj 1, bind=I)
-    beginObj(44u); writePropU(5u, 10u); writePropU(95u, 1u); writePropF(96u, 1.0f); writePropF(99u, 1.0f); endObj();
-    // 12: Tendon 2 -> Forearm (obj 2, bind=T(100,0) -> invBind=T(-100,0))
-    beginObj(44u); writePropU(5u, 10u); writePropU(95u, 2u); writePropF(96u, 1.0f); writePropF(99u, 1.0f); writePropF(100u, 100.0f); writePropF(101u, 0.0f); endObj();
-    // 13..20: 4 MeshVertices (tk=108) each with a Weight child (tk=45) (1-based tendon indices 1 & 2)
-    // 13/14: v0 (0,0) 100% Tendon 1
-    beginObj(108u); writePropU(5u, 9u); writePropF(24u, 0.0f); writePropF(25u, 0.0f); writePropF(215u, 0.0f); writePropF(216u, 0.0f); endObj();
-    beginObj(45u); writePropU(5u, 13u); writePropU(102u, 255u); writePropU(103u, 1u); endObj();
-    // 15/16: v1 (100,0) 50% Tendon 1 + 50% Tendon 2
-    beginObj(108u); writePropU(5u, 9u); writePropF(24u, 100.0f); writePropF(25u, 0.0f); writePropF(215u, 0.5f); writePropF(216u, 0.0f); endObj();
-    beginObj(45u); writePropU(5u, 15u); writePropU(102u, 128u | (127u << 8u)); writePropU(103u, 1u | (2u << 8u)); endObj();
-    // 17/18: v2 (200,0) 100% Tendon 2
-    beginObj(108u); writePropU(5u, 9u); writePropF(24u, 200.0f); writePropF(25u, 0.0f); writePropF(215u, 1.0f); writePropF(216u, 0.0f); endObj();
-    beginObj(45u); writePropU(5u, 17u); writePropU(102u, 255u); writePropU(103u, 2u); endObj();
-    // 19/20: v3 (200,20) 100% Tendon 2
-    beginObj(108u); writePropU(5u, 9u); writePropF(24u, 200.0f); writePropF(25u, 20.0f); writePropF(215u, 1.0f); writePropF(216u, 1.0f); endObj();
-    beginObj(45u); writePropU(5u, 19u); writePropU(102u, 255u); writePropU(103u, 2u); endObj();
-
-    // Animations: Clip 0 (Idle) and Clip 1 (Run)
-    beginObj(31u); writePropS(55u, "Idle"); writePropU(56u, 60u); writePropU(57u, 60u); writePropU(59u, 1u); endObj();
-    beginObj(31u); writePropS(55u, "Run"); writePropU(56u, 60u); writePropU(57u, 60u); writePropU(59u, 1u); endObj();
-
-    // StateMachine (tk=53) with Number input, Trigger input, BlendState1D + 2x BlendAnimation1D, and Listener + 2 Actions
-    beginObj(53u); writePropS(55u, "MainSM"); endObj();
-    beginObj(56u); writePropS(138u, "Speed"); writePropF(140u, 0.5f); endObj();
-    beginObj(58u); writePropS(138u, "ClickTrig"); endObj();
-    beginObj(57u); writePropS(4u, "BaseLayer"); endObj();
-    beginObj(73u); writePropU(167u, 0u); endObj(); // BlendState1D using input 0
-    beginObj(75u); writePropU(165u, 0u); writePropF(166u, 0.0f); endObj(); // BlendAnim1D -> Clip 0 @ 0.0
-    beginObj(75u); writePropU(165u, 1u); writePropF(166u, 1.0f); endObj(); // BlendAnim1D -> Clip 1 @ 1.0
-    beginObj(114u); writePropS(4u, "HoverArm"); writePropU(224u, 8u); writePropU(225u, 0u); endObj();
-    beginObj(115u); writePropU(227u, 1u); endObj(); // ListenerTriggerChange -> input 1
-    beginObj(118u); writePropU(227u, 0u); writePropF(229u, 1.0f); endObj(); // ListenerNumberChange -> input 0 = 1.0
-
-    MotionDocumentOwner compiledOwner;
-    const RiveCompileResult cr = CompileRiveBytesToMotion(riv.data(), riv.size(), compiledOwner);
-    Check(cr.ok && compiledOwner.Valid() && cr.unknownTypeKeyCount == 0u,
-          "Synthetic Rive v7 (IK + Distance + SkinnedMesh + Blend1D + Listeners) compiled with 0 unknown TypeKeys");
-
-    const MotionDocumentView& v = compiledOwner.View();
-    Check(v.constraints.size() == 2u &&
-              v.constraints[0].kind == MotionConstraintKind::IkTwoBone &&
-              v.constraints[1].kind == MotionConstraintKind::Distance,
-          "Compiled Rive IKConstraint & DistanceConstraint into AMOB CNST section");
-    Check(v.meshes.size() == 1u && v.meshVertices.size() == 4u &&
-              v.meshIndices.size() == 6u && v.skinBones.size() == 3u,
-          "Compiled Rive Image+Mesh+Skin+Tendon+Weight into AMOB MESH/MVTX/MIDX/PSKN");
-    Check(v.smBlendEntries.size() == 2u && v.listeners.size() == 2u &&
-              v.listeners[0].actionType == 2u && v.listeners[1].actionType == 0u,
-          "Compiled Rive BlendState1D entries and StateMachineListener actions");
-
-    // Instantiate compiled .riv directly in UnifiedMotionRuntime and verify IK + Distance + LBS SkinnedMesh!
-    UnifiedMotionRuntime rt;
-    auto sharedOwner = std::make_shared<MotionDocumentOwner>(std::move(compiledOwner));
-    const MotionInstanceHandle h = rt.CreateInstance(sharedOwner, 0u, 0u);
-    Check(h.IsValid(), "Instantiated compiled Rive IK+Skin document in UnifiedMotionRuntime");
-
-    float hx = 0.0f, hy = 0.0f, hrot = 0.0f, hsx = 1.0f, hsy = 1.0f;
-    Check(rt.GetEvaluatedWorldTransform(h, 3u, hx, hy, hrot, hsx, hsy) &&
-              std::fabs(hx - 100.0f) < 0.1f && std::fabs(hy - 100.0f) < 0.1f,
-          "Compiled Rive IKConstraint drives HandTip accurately to (100, 100)");
-
-    float lx = 0.0f, ly = 0.0f;
-    Check(rt.GetEvaluatedWorldTransform(h, 6u, lx, ly, hrot, hsx, hsy) &&
-              std::fabs(lx - 50.0f) < 0.1f && std::fabs(ly) < 0.1f,
-          "Compiled Rive DistanceConstraint clamps LeashNode to distance 50");
-
-    std::vector<float> skinXY;
-    Check(rt.EvaluateSkinnedMeshVertices(h, 0u, skinXY) && skinXY.size() == 8u,
-          "Evaluated LBS SkinnedMesh vertices compiled directly from Rive Mesh/Skin/Tendon/Weight");
-    Check(std::fabs(skinXY[0] - 0.0f) < 0.1f && std::fabs(skinXY[1] - 0.0f) < 0.1f &&
-              std::fabs(skinXY[4] - 100.0f) < 0.1f && std::fabs(skinXY[5] - 100.0f) < 0.1f &&
-              std::fabs(skinXY[6] - 80.0f) < 0.1f && std::fabs(skinXY[7] - 100.0f) < 0.1f,
-          "Rive Skin/Tendon invBindMulSkinBind produces exact 90-degree bent LBS mesh vertices");
-}
-
 int main() {
     TestStateMachineCrossFadeEventsAndIdle();
-    TestRealSamplesRiveCompilation();
+    TestRealSamplesAmobExecution();
     TestVectorEmitterDynamicMeshAndVisualWorldIntegration();
     TestMotionSceneRenderAndBoneSlotTracking();
     TestMilestone2EventsCollidersAndMotionStage();
     TestMilestone4IkAimConstraintsAndSkinnedMesh();
-    TestMilestone4RiveCompilerIkSkinAndListeners();
     if (gFailures != 0) {
         std::cerr << "unified_motion_runtime_tests FAILED (" << gFailures << " failures)\n";
         return 1;

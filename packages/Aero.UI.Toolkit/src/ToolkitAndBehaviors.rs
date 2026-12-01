@@ -862,77 +862,40 @@ public class RiveInput : FrameworkElement {
 
 public class RiveControl : Control {
     private string _source = "";
+    private string _resolvedAmobSource = "";
     private Stretch _stretch = Stretch.Uniform;
     private RiveInput[] _inputs;
-    private Image _imageView;
     private MotionView _motionView;
-    private bool _useMotionBackend = false;
-    private int _instanceId = 0;
-    private float _animTime = 0.0f;
-    private float _stateTime = 0.0f;
-    private string _lastInputsSig = "";
-    private string _cachedCleanSrc = "";
-    private bool _cachedHasInlineQuery = false;
-    private bool _inputsDirty = true;
-    private string[] _cachedInputNames;
-    private float[] _cachedInputVals;
-    private static int _nextInstanceId = 1;
-    private static RiveControl[] _activeRives;
-    private static bool _riveHookInstalled = false;
 
     public RiveControl() : base() {
         _inputs = new RiveInput[0];
-        _instanceId = _nextInstanceId;
-        _nextInstanceId += 1;
         Focusable = false;
         IsTabStop = false;
-        RegisterLiveRive(this);
     }
 
-    private static void RegisterLiveRive(RiveControl rc) {
-        if (rc == null) { return; }
-        if (_activeRives == null) { _activeRives = new RiveControl[0]; }
-        if (!_riveHookInstalled) {
-            _riveHookInstalled = true;
-            BindingEngine.AddFrameTickHook((float dt) => { RiveControl.TickAll(dt); });
-            UIElement.RegisterDisposeHook(() => { RiveControl.CleanupDisposed(); });
-        }
-        _activeRives.Push(rc);
-    }
-
-    internal static void CleanupDisposed() {
-        if (_activeRives == null) { return; }
-        for (int i = _activeRives.Length - 1; i >= 0; i -= 1) {
-            if (_activeRives[i] == null || _activeRives[i].IsDisposed) {
-                _activeRives.RemoveAt(i);
-            }
-        }
-    }
-
-    public static void TickAll() {
-        TickAll(0.0166667f);
-    }
-
-    public static void TickAll(float dt) {
-        if (dt <= 0.0f || _activeRives == null || _activeRives.Length == 0) { return; }
-        float step = Math.Clampf(dt, 0.0f, 0.1f);
-        bool anyActive = false;
-        for (int i = 0; i < _activeRives.Length; i += 1) {
-            RiveControl rc = _activeRives[i];
-            if (rc == null || rc.IsDisposed || rc._source.Length == 0 || rc.Visibility != Visibility.Visible || rc._useMotionBackend) {
-                continue;
-            }
-            rc._animTime += step;
-            rc._stateTime += step;
-            rc.SyncRiveVisual();
-            anyActive = true;
-        }
-        if (anyActive && ParseUtil.IsNativeReady()) {
-            Host_RequestRenderWake();
-        }
-    }
+    public static void TickAll() { }
+    public static void TickAll(float dt) { }
 
     public override string GetTypeName() { return "RiveControl"; }
+
+    private static string ResolveMotionSource(string raw) {
+        if (raw == null) { return ""; }
+        string clean = raw.Trim();
+        if (clean.Length >= 7 && clean.Substring(0, 7) == "rive://") {
+            clean = clean.Substring(7);
+        }
+        int qIdx = clean.IndexOf("?");
+        if (qIdx >= 0) {
+            clean = clean.Substring(0, qIdx);
+        }
+        if (clean.Length >= 4) {
+            string ext = clean.Substring(clean.Length - 4, 4).ToLower();
+            if (ext == ".riv") {
+                clean = clean.Substring(0, clean.Length - 4) + ".amob";
+            }
+        }
+        return clean;
+    }
 
     public string Source {
         get { return _source; }
@@ -940,16 +903,7 @@ public class RiveControl : Control {
             string next = value == null ? "" : value;
             if (_source != next) {
                 _source = next;
-                _animTime = 0.0f;
-                _stateTime = 0.0f;
-                string clean = _source.Trim();
-                if (clean.Length >= 7 && clean.Substring(0, 7) == "rive://") {
-                    clean = clean.Substring(7);
-                }
-                _cachedCleanSrc = clean;
-                _cachedHasInlineQuery = clean.Contains("?");
-                _useMotionBackend = clean.Length >= 5 && clean.Substring(clean.Length - 5, 5) == ".amob";
-                _inputsDirty = true;
+                _resolvedAmobSource = ResolveMotionSource(_source);
             }
             SyncRiveVisual();
         }
@@ -965,48 +919,12 @@ public class RiveControl : Control {
             input._ownerRive = this;
             _inputs.Push(input);
             AddChild(input);
-            _inputsDirty = true;
             OnInputChanged();
         }
     }
 
     internal void OnInputChanged() {
-        bool changed = false;
-        int n = _inputs != null ? _inputs.Length : 0;
-        if (_cachedInputNames == null || _cachedInputNames.Length != n) {
-            changed = true;
-            _cachedInputNames = new string[n];
-            _cachedInputVals = new float[n];
-        }
-        for (int i = 0; i < n; i += 1) {
-            RiveInput ri = _inputs[i];
-            string nm = (ri != null && ri.InputName != null) ? ri.InputName : "";
-            float fv = (ri != null && ri.InputValueBox != null) ? DependencyObject.UnboxFloat(ri.InputValueBox, 0.0f) : 0.0f;
-            if (!changed && (_cachedInputNames[i] != nm || _cachedInputVals[i] != fv)) {
-                changed = true;
-            }
-            _cachedInputNames[i] = nm;
-            _cachedInputVals[i] = fv;
-        }
-        if (changed) {
-            _inputsDirty = true;
-            _stateTime = 0.0f;
-        }
         SyncRiveVisual();
-    }
-
-    private string BuildInputsQuery() {
-        string q = "";
-        for (int i = 0; i < _inputs.Length; i += 1) {
-            RiveInput ri = _inputs[i];
-            if (ri != null && ri.InputName.Length > 0 && ri.InputValueBox != null) {
-                string vStr = DependencyObject.UnboxString(ri.InputValueBox, "0").Trim();
-                if (vStr.Length > 0) {
-                    q = q + "&" + ri.InputName + "=" + vStr;
-                }
-            }
-        }
-        return q;
     }
 
     public static void SetSource(UIElement el, string src) {
@@ -1019,117 +937,27 @@ public class RiveControl : Control {
         return "";
     }
 
-    private static string QuantizeRiveClock(float t) {
-        int ticks = (int)(t * 60.0f + 0.5f);
-        float qt = (float)ticks / 60.0f;
-        return "" + qt;
-    }
-
     internal void SyncRiveVisual() {
-        if (_useMotionBackend) {
-            if (_motionView != null) {
-                _motionView.Visibility = Visibility.Visible;
-                _motionView.Stretch = _stretch;
-                if (_motionView.Source != _cachedCleanSrc) {
-                    _motionView.Source = _cachedCleanSrc;
-                }
-                if (_inputs != null) {
-                    for (int mi = 0; mi < _inputs.Length; mi += 1) {
-                        RiveInput ri = _inputs[mi];
-                        if (ri != null && ri.InputName.Length > 0 && ri.InputValueBox != null) {
-                            if (ri.InputValueBox is BoxedBool) {
-                                _motionView.SetBool(ri.InputName, (ri.InputValueBox as BoxedBool).Value);
-                            } else {
-                                _motionView.SetNumber(ri.InputName, DependencyObject.UnboxFloat(ri.InputValueBox, 0.0f));
-                            }
-                        }
+        if (_motionView == null) { return; }
+        _motionView.Visibility = Visibility.Visible;
+        _motionView.Stretch = _stretch;
+        if (_resolvedAmobSource.Length == 0 && _source.Length > 0) {
+            _resolvedAmobSource = ResolveMotionSource(_source);
+        }
+        if (_motionView.Source != _resolvedAmobSource) {
+            _motionView.Source = _resolvedAmobSource;
+        }
+        if (_inputs != null) {
+            for (int mi = 0; mi < _inputs.Length; mi += 1) {
+                RiveInput ri = _inputs[mi];
+                if (ri != null && ri.InputName.Length > 0 && ri.InputValueBox != null) {
+                    if (ri.InputValueBox is BoxedBool) {
+                        _motionView.SetBool(ri.InputName, (ri.InputValueBox as BoxedBool).Value);
+                    } else {
+                        _motionView.SetNumber(ri.InputName, DependencyObject.UnboxFloat(ri.InputValueBox, 0.0f));
                     }
                 }
             }
-            if (_imageView != null) { _imageView.Visibility = Visibility.Collapsed; }
-            return;
-        }
-        if (_motionView != null) { _motionView.Visibility = Visibility.Collapsed; }
-        if (_imageView == null) { return; }
-        _imageView.Visibility = Visibility.Visible;
-        _imageView.Stretch = _stretch;
-        if (_cachedCleanSrc.Length == 0 && _source.Length > 0) {
-            string c0 = _source.Trim();
-            if (c0.Length >= 7 && c0.Substring(0, 7) == "rive://") {
-                c0 = c0.Substring(7);
-            }
-            _cachedCleanSrc = c0;
-            _cachedHasInlineQuery = c0.Contains("?");
-        }
-        string cleanSrc = _cachedCleanSrc;
-        if (cleanSrc.Length == 0) {
-            if (_imageView.Source != "") { _imageView.Source = ""; }
-            return;
-        }
-        float reqW = 0.0f;
-        float reqH = 0.0f;
-        if (ActualWidth >= 16.0f && ActualHeight >= 16.0f) {
-            float effScale = (Effect != null) ? 0.5f : 1.0f;
-            int tw = (((int)(ActualWidth * effScale) + 15) / 16) * 16;
-            int th = (((int)(ActualHeight * effScale) + 15) / 16) * 16;
-            if (tw < 64) { tw = 64; }
-            if (th < 64) { th = 64; }
-            reqW = (float)tw;
-            reqH = (float)th;
-        }
-        if (!_cachedHasInlineQuery) {
-            string[] rNames = null;
-            DependencyObject[] rVals = null;
-            if (_inputsDirty && _inputs != null && _inputs.Length > 0) {
-                rNames = new string[_inputs.Length];
-                rVals = new DependencyObject[_inputs.Length];
-                for (int riIdx = 0; riIdx < _inputs.Length; riIdx += 1) {
-                    RiveInput ri = _inputs[riIdx];
-                    if (ri != null) {
-                        rNames[riIdx] = ri.InputName;
-                        rVals[riIdx] = ri.InputValueBox;
-                    }
-                }
-            }
-            if (_imageView.ApplyRiveDirect(
-                    cleanSrc,
-                    _instanceId,
-                    _animTime,
-                    _stateTime,
-                    reqW,
-                    reqH,
-                    _stretch,
-                    rNames,
-                    rVals,
-                    _inputsDirty)) {
-                _inputsDirty = false;
-                if (Visibility == Visibility.Visible) {
-                    Host_RequestRenderWake();
-                }
-                return;
-            }
-        }
-        string inp = BuildInputsQuery();
-        if (inp != _lastInputsSig) {
-            _lastInputsSig = inp;
-            _stateTime = 0.0f;
-        }
-        string sizeQ = "";
-        if (reqW >= 16.0f && reqH >= 16.0f) {
-            sizeQ = "&__w=" + (int)reqW + "&__h=" + (int)reqH;
-        }
-        string sep = _cachedHasInlineQuery ? "&" : "?";
-        string q = sep + "__inst=" + _instanceId +
-                   "&__t=" + QuantizeRiveClock(_animTime) +
-                   "&__ts=" + QuantizeRiveClock(_stateTime) +
-                   sizeQ +
-                   inp;
-        string nextUri = "rive://" + cleanSrc + q;
-        if (_imageView.Source != nextUri) {
-            _imageView.Source = nextUri;
-        }
-        if (ParseUtil.IsNativeReady() && Visibility == Visibility.Visible) {
-            Host_RequestRenderWake();
         }
     }
 
@@ -1137,14 +965,9 @@ public class RiveControl : Control {
         var host = new Grid();
         host.HorizontalAlignment = HorizontalAlignment.Stretch;
         host.VerticalAlignment = VerticalAlignment.Stretch;
-        _imageView = new Image();
-        _imageView.HorizontalAlignment = HorizontalAlignment.Stretch;
-        _imageView.VerticalAlignment = VerticalAlignment.Stretch;
         _motionView = new MotionView();
         _motionView.HorizontalAlignment = HorizontalAlignment.Stretch;
         _motionView.VerticalAlignment = VerticalAlignment.Stretch;
-        _motionView.Visibility = Visibility.Collapsed;
-        host.AddChild(_imageView);
         host.AddChild(_motionView);
         SyncRiveVisual();
         return host;

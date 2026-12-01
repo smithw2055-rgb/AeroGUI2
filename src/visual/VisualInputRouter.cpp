@@ -8,7 +8,7 @@
 
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/ImageAtlas.hpp"
-#include "aero/render/RiveRenderer.hpp"
+#include "aero/visual/UnifiedMotionRuntime.hpp"
 
 namespace aero {
 
@@ -342,59 +342,46 @@ namespace {
                 return VisualNodeId{};
             }
         }
-        if (node->kind == VisualKind::Image) {
-            const VisualImageData& img = node->Image();
-            const bool isRiveUri = img.uri.size() >= 7u && img.uri.substr(0u, 7u) == "rive://";
-            if (img.rive.active || isRiveUri) {
-                if (const UIResourceStore* store = world.ResourceStore()) {
-                    const Rect localBox{0.0f, 0.0f, node->layout.layoutRect.width, node->layout.layoutRect.height};
-                    bool riveHit = false;
-                    if (img.rive.active &&
-                        HitTestCachedRive(
-                            img.rive.instanceId,
-                            img.rive.assetPath,
-                            *store,
-                            localBox,
-                            img.stretch,
-                            img.stretchDir,
-                            localPt,
-                            riveHit)) {
-                        if (!riveHit) {
-                            return VisualNodeId{};
-                        }
-                    } else {
-                        const ImageAtlas& atlas = store->Images();
-                        const ImageAtlasEntry* entry = img.rive.active
-                            ? atlas.FindLoadedRive(img.rive.instanceId, img.rive.assetPath)
-                            : atlas.FindLoaded(img.uri);
-                        if (entry != nullptr) {
-                            const ImageStretchPlacement place = ComputeImageStretchPlacement(
-                                localBox,
-                                static_cast<float>(entry->width),
-                                static_cast<float>(entry->height),
-                                img.stretch,
-                                img.stretchDir,
-                                entry->u0, entry->v0, entry->u1, entry->v1);
-                            if (!place.valid ||
-                                localPt.x < place.destRect.x ||
-                                localPt.y < place.destRect.y ||
-                                localPt.x > place.destRect.x + place.destRect.width ||
-                                localPt.y > place.destRect.y + place.destRect.height ||
-                                place.destRect.width <= 1e-4f ||
-                                place.destRect.height <= 1e-4f) {
-                                return VisualNodeId{};
-                            }
-                            const float rx = (localPt.x - place.destRect.x) / place.destRect.width;
-                            const float ry = (localPt.y - place.destRect.y) / place.destRect.height;
-                            const float u = place.u0 + rx * (place.u1 - place.u0);
-                            const float v = place.v0 + ry * (place.v1 - place.v0);
-                            const Color px = atlas.SampleBilinearRgba(entry->textureId, u, v);
-                            if (px.a < 0.03f) {
-                                return VisualNodeId{};
-                            }
-                        }
-                    }
-                }
+        if (node->kind == VisualKind::MotionScene) {
+            const motion::UnifiedMotionRuntime* rt = world.MotionRuntimeIfCreated();
+            if (!rt || node->motionInstanceIndex == 0xFFFFFFFFu || node->motionInstanceGen == 0u) {
+                return VisualNodeId{};
+            }
+            const motion::MotionInstanceHandle mh{node->motionInstanceIndex, node->motionInstanceGen};
+            const motion::MotionDocumentView* doc = rt->GetDocumentView(mh);
+            const std::uint32_t abIdx = rt->GetArtboardIndex(mh);
+            if (!doc || abIdx >= doc->artboards.size()) {
+                return VisualNodeId{};
+            }
+            const motion::MotionArtboardDef& ab = doc->artboards[abIdx];
+            if (ab.width <= 0.0f || ab.height <= 0.0f) {
+                return VisualNodeId{};
+            }
+            const VisualMotionBinding* bind = world.GetMotionBinding(node->id);
+            const Stretch stretch = bind ? bind->stretch : Stretch::Uniform;
+            const StretchDirection stretchDir = bind ? bind->stretchDir : StretchDirection::Both;
+            const Rect localBox{0.0f, 0.0f, node->layout.layoutRect.width, node->layout.layoutRect.height};
+            const ImageStretchPlacement place = ComputeImageStretchPlacement(
+                localBox, ab.width, ab.height, stretch, stretchDir);
+            if (!place.valid ||
+                localPt.x < place.destRect.x ||
+                localPt.y < place.destRect.y ||
+                localPt.x > place.destRect.x + place.destRect.width ||
+                localPt.y > place.destRect.y + place.destRect.height ||
+                place.destRect.width <= 1e-4f ||
+                place.destRect.height <= 1e-4f) {
+                return VisualNodeId{};
+            }
+            const float spanU = std::max(1e-5f, place.u1 - place.u0);
+            const float spanV = std::max(1e-5f, place.v1 - place.v0);
+            const float virtualW = place.destRect.width / spanU;
+            const float virtualH = place.destRect.height / spanV;
+            const float vx = place.destRect.x - place.u0 * virtualW;
+            const float vy = place.destRect.y - place.v0 * virtualH;
+            const float ax = (localPt.x - vx) * (ab.width / std::max(1e-4f, virtualW));
+            const float ay = (localPt.y - vy) * (ab.height / std::max(1e-4f, virtualH));
+            if (!rt->HitTestArtboardPoint(mh, ax, ay)) {
+                return VisualNodeId{};
             }
         }
         return id;

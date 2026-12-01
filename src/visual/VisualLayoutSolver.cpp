@@ -10,7 +10,6 @@
 #include "aero/asset/MtsdfPathBaker.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/ImageAtlas.hpp"
-#include "aero/render/RiveRenderer.hpp"
 
 namespace aero {
 
@@ -271,23 +270,6 @@ void ComputeViewboxScale(
                 (void)ResolveStretchedExtent(
                     pW,
                     pH,
-                    innerAvailW,
-                    innerAvailH,
-                    node.Image().stretch,
-                    node.Image().stretchDir,
-                    out);
-                return out;
-            } else if (imgData.rive.active) {
-                float natW = 0.0f;
-                float natH = 0.0f;
-                if (!QueryRiveNaturalSize(imgData.rive.assetPath, store->Images(), {}, natW, natH) ||
-                    natW <= 0.0f || natH <= 0.0f) {
-                    return Size{0.0f, 0.0f};
-                }
-                Size out{};
-                (void)ResolveStretchedExtent(
-                    natW,
-                    natH,
                     innerAvailW,
                     innerAvailH,
                     node.Image().stretch,

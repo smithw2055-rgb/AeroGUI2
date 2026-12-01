@@ -273,22 +273,9 @@ struct VisualPlasmaState {
     std::uint32_t colorRgba = 0xFFFFBC01u;
 };
 
-struct VisualRiveState {
-    bool active = false;
-    std::uint32_t instanceId = 0u;
-    std::string assetPath;
-    float tLoopSec = 0.0f;
-    float tStateSec = 0.0f;
-    float reqW = 0.0f;
-    float reqH = 0.0f;
-    std::uint64_t inputsRevision = 1u;
-    std::vector<std::pair<std::string, float>> inputs;
-};
-
 struct VisualImageData {
     std::string uri;
     VisualPlasmaState plasma{};
-    VisualRiveState rive{};
     Stretch stretch = Stretch::Uniform;
     StretchDirection stretchDir = StretchDirection::Both;
     std::uint32_t tintRgba = 0xFFFFFFFFu;
@@ -308,7 +295,7 @@ struct VisualImageData {
     bool tileWrap = false;
 
     [[nodiscard]] bool HasNonVisualBrushSource() const noexcept {
-        return !uri.empty() || plasma.active || rive.active;
+        return !uri.empty() || plasma.active;
     }
     [[nodiscard]] bool HasSource() const noexcept {
         return HasNonVisualBrushSource() || visualBrushSource.IsValid();
@@ -930,18 +917,6 @@ public:
         Stretch stretch,
         StretchDirection stretchDir,
         std::uint32_t tintRgba);
-    bool SetRiveParams(
-        VisualNodeId id,
-        std::string_view assetPath,
-        std::uint32_t instanceId,
-        float tLoopSec,
-        float tStateSec,
-        float reqW,
-        float reqH,
-        Stretch stretch,
-        std::uint32_t tintRgba);
-    bool ClearRiveInputs(VisualNodeId id);
-    bool SetRiveInput(VisualNodeId id, std::string_view inputName, float value);
     bool SetImageViewbox(
         VisualNodeId id,
         float vx,
@@ -1070,6 +1045,7 @@ public:
 
     // Synchronous Motion Timeline Events
     std::size_t PumpMotionEvents();
+    std::size_t MarkMotionNodesVisualDirty();
     [[nodiscard]] std::size_t BeginConsumeMotionEvents();
     [[nodiscard]] const VisualMotionEvent* GetConsumedMotionEvent(std::size_t idx) const noexcept;
     [[nodiscard]] ObjectRef GetConsumedMotionEventOwner(std::size_t idx) const noexcept;

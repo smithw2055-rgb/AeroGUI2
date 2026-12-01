@@ -1814,6 +1814,7 @@ private:
             ext.outputEncoding = outputEncoding_;
             ext.paperWhiteNits = paperWhiteNits_;
             ext.isExternalBackbuffer = true;
+            ext.needStencil = device_->Caps().supportsGpuVectorStencil;
             ext.nativeTargetView = reinterpret_cast<void*>(static_cast<std::uintptr_t>(imgs[i]));
             RenderTargetHandle h = device_->CreateRenderTarget(ext);
             if (!h.IsValid()) {
@@ -2001,6 +2002,7 @@ public:
             ext.outputEncoding = outputEncoding_;
             ext.paperWhiteNits = paperWhiteNits_;
             ext.isExternalBackbuffer = true;
+            ext.needStencil = device_->Caps().supportsGpuVectorStencil;
             ext.nativeTargetView = drawableTex;
             swapChainBackbufferRt_ = device_->CreateRenderTarget(ext);
             return swapChainBackbufferRt_;

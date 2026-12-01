@@ -735,42 +735,6 @@ public class Image : FrameworkElement {
             tintCol);
     }
 
-    public bool ApplyRiveDirect(
-        string assetPath, int instanceId, float tLoopSec, float tStateSec,
-        float reqW, float reqH, Stretch stretch,
-        string[] inputNames, DependencyObject[] inputValues, bool inputsDirty) {
-        if (!ParseUtil.IsValidHandle(__nativeHandle)) { return false; }
-        _stretch = stretch;
-        uint tintCol = _tint != null ? _tint.ResolveRgba() : ParseUtil.PackArgb(255u, 255u, 255u, 255u);
-        Visual_SetRiveParams(
-            __nativeHandle,
-            assetPath,
-            instanceId,
-            tLoopSec,
-            tStateSec,
-            reqW,
-            reqH,
-            EnumConvert.ToInt(stretch),
-            tintCol);
-        if (inputsDirty) {
-            Visual_ClearRiveInputs(__nativeHandle);
-            if (inputNames != null && inputValues != null) {
-                int count = inputNames.Length < inputValues.Length ? inputNames.Length : inputValues.Length;
-                for (int i = 0; i < count; i += 1) {
-                    string rName = inputNames[i];
-                    DependencyObject rVal = inputValues[i];
-                    if (rName != null && rName.Length > 0 && rVal != null) {
-                        float val = (rVal is BoxedBool)
-                            ? ((rVal as BoxedBool).Value ? 1.0f : 0.0f)
-                            : DependencyObject.UnboxFloat(rVal, 0.0f);
-                        Visual_SetRiveInput(__nativeHandle, rName, val);
-                    }
-                }
-            }
-        }
-        return true;
-    }
-
     public override bool SetPropertyValue(string propName, DependencyObject value) {
         if (propName == "Source") { Source = DependencyObject.UnboxString(value, ""); return true; }
         if (propName == "Stretch") {

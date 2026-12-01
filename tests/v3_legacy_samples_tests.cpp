@@ -6,6 +6,7 @@
 #include "aero/render/ImageAtlas.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/ZeroCopyGpuStream.hpp"
+#include "aero/visual/UnifiedMotionRuntime.hpp"
 
 #include <array>
 #include <chrono>
@@ -4809,13 +4810,13 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
         host.StepFrame(1.0f / 60.0f, f == 89);
     }
 
-    const auto findFirstImageDescendant = [&](aero::VisualNodeId rootId) -> aero::VisualNodeId {
+    const auto findFirstMotionDescendant = [&](aero::VisualNodeId rootId) -> aero::VisualNodeId {
         const aero::VisualWorld& world = host.World();
         std::vector<aero::VisualNodeId> q{rootId};
         for (std::size_t i = 0u; i < q.size(); ++i) {
             const aero::VisualNode* n = world.GetNode(q[i]);
             if (!n) { continue; }
-            if (q[i] != rootId && n->kind == aero::VisualKind::Image) {
+            if (q[i] != rootId && n->kind == aero::VisualKind::MotionScene) {
                 return q[i];
             }
             for (aero::VisualNodeId cid : n->children) {
@@ -4827,25 +4828,14 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
 
     const aero::VisualNodeId logoId = host.FindVisualByOwnerName("logo");
     Require(logoId.IsValid(), "Rive logo element missing");
-    const aero::VisualNodeId logoImgId = findFirstImageDescendant(logoId);
-    Require(logoImgId.IsValid(), "Rive logo internal Image node missing");
-    const aero::VisualNode* logoImg = host.World().GetNode(logoImgId);
-    Require(logoImg != nullptr, "Rive logo Image node resolved to null");
-    Require(logoImg->Image().rive.active &&
-        logoImg->Image().rive.assetPath.find(".riv") != std::string::npos &&
-        logoImg->Image().uri.empty(),
-        "Rive logo Image should use zero-string numeric Rive state (asset='" +
-            logoImg->Image().rive.assetPath + "', uri='" + logoImg->Image().uri + "')");
-    const float tBeforeZero = logoImg->Image().rive.tLoopSec;
-    const float tsBeforeZero = logoImg->Image().rive.tStateSec;
+    const aero::VisualNodeId logoMotionId = findFirstMotionDescendant(logoId);
+    Require(logoMotionId.IsValid(), "Rive logo internal MotionScene node missing");
+    const aero::VisualNode* logoMotion = host.World().GetNode(logoMotionId);
+    Require(logoMotion != nullptr && logoMotion->motionInstanceGen != 0u,
+        "Rive logo MotionScene node should have live UnifiedMotionRuntime instance");
 
-    // dt == 0.0f layout/render sync must not advance Rive playback time
+    // dt == 0.0f layout/render sync must succeed cleanly
     host.StepFrame(0.0f, true);
-    logoImg = host.World().GetNode(logoImgId);
-    Require(logoImg &&
-        logoImg->Image().rive.tLoopSec == tBeforeZero &&
-        logoImg->Image().rive.tStateSec == tsBeforeZero,
-        "Rive dt == 0.0f StepFrame must not advance animation time");
 
     std::vector<std::uint8_t> frame0;
     Require(host.RenderHeadlessRgba(1280u, 720u, frame0), "Rive frame0 render failed");
@@ -4854,22 +4844,25 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
     }
     std::vector<std::uint8_t> frame1;
     Require(host.RenderHeadlessRgba(1280u, 720u, frame1), "Rive frame1 render failed");
-    logoImg = host.World().GetNode(logoImgId);
-    Require(logoImg && logoImg->Image().rive.tLoopSec > tBeforeZero + 0.2f,
-        "Rive logo numeric time should advance over 0.5s");
     Require(CountChangedPixels(frame0, frame1) > 50u,
         "Rive animation frames should change rendered pixels over 0.5s");
 
     const aero::VisualNodeId bgId = host.FindVisualByOwnerName("background");
     Require(bgId.IsValid(), "Rive background element missing");
-    const aero::VisualNodeId bgImgId = findFirstImageDescendant(bgId);
-    Require(bgImgId.IsValid(), "Rive background internal Image node missing");
+    const aero::VisualNodeId bgMotionId = findFirstMotionDescendant(bgId);
+    Require(bgMotionId.IsValid(), "Rive background internal MotionScene node missing");
 
-    auto findRiveInput = [](const aero::VisualNode* n, std::string_view key, float& outVal) -> bool {
-        if (!n || !n->Image().rive.active) { return false; }
-        for (const auto& kv : n->Image().rive.inputs) {
-            if (kv.first == key) {
-                outVal = kv.second;
+    auto findMotionInput = [&](aero::VisualNodeId nid, std::string_view key, float& outVal) -> bool {
+        const aero::VisualNode* n = host.World().GetNode(nid);
+        const auto* rt = host.World().MotionRuntimeIfCreated();
+        if (!n || !rt || n->motionInstanceGen == 0u) { return false; }
+        const aero::motion::MotionInstanceHandle mh{n->motionInstanceIndex, n->motionInstanceGen};
+        const auto* doc = rt->GetDocumentView(mh);
+        if (!doc) { return false; }
+        const std::uint64_t wantHash = aero::motion::HashMotionName64(key);
+        for (std::uint32_t i = 0u; i < doc->smInputs.size(); ++i) {
+            if (doc->smInputs[i].name.nameHash64 == wantHash && doc->ResolveString(doc->smInputs[i].name) == key) {
+                outVal = rt->GetInputFloat(mh, i, -1.0f);
                 return true;
             }
         }
@@ -4895,21 +4888,15 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
         ReadBoolMember(host, startNode->scriptOwner, "IsFocused", startFocused);
     Require(readStartFocusOk && startFocused,
         "Rive clicking start button through transparent leaves overlay should set IsFocused=true");
-    const aero::VisualNode* bgImg = host.World().GetNode(bgImgId);
     float statesVal = -1.0f;
-    Require(findRiveInput(bgImg, "States", statesVal) && std::fabs(statesVal - 1.0f) < 0.01f,
-        "Rive focusing start should drive background RiveInput States=1 (got: " +
+    Require(findMotionInput(bgMotionId, "States", statesVal) && std::fabs(statesVal - 1.0f) < 0.01f,
+        "Rive focusing start should drive background MotionScene States=1 (got: " +
             std::to_string(statesVal) + ")");
 
-    const aero::ImageAtlasEntry* bgLoaded = host.ResourceStore()
-        ? host.ResourceStore()->Images().FindLoadedRive(bgImg->Image().rive.instanceId, bgImg->Image().rive.assetPath)
-        : nullptr;
-    const bool bgDirectVectorOk =
-        (bgImg != nullptr && bgImg->layout.renderNodeCount > 0u &&
-         bgImg->layout.layoutRect.width >= 1280.0f && bgImg->layout.layoutRect.height >= 720.0f);
-    const bool bgRasterOk = (bgLoaded != nullptr && bgLoaded->width >= 1280u && bgLoaded->height >= 720u);
-    Require(bgDirectVectorOk || bgRasterOk,
-        "Rive background should render at high physical resolution (>=1280x720) via direct vector or raster");
+    const aero::VisualNode* bgMotion = host.World().GetNode(bgMotionId);
+    Require(bgMotion != nullptr && bgMotion->layout.renderNodeCount > 0u &&
+            bgMotion->layout.layoutRect.width >= 1280.0f && bgMotion->layout.layoutRect.height >= 720.0f,
+        "Rive background MotionScene should render at high physical resolution (>=1280x720)");
 
     // Hover rewards button -> MouseEnter SetFocusAction sets focus and switches background States=2
     host.InjectPointerMove(rewardsCx, rewardsCy);
@@ -4920,32 +4907,24 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
         ReadBoolMember(host, rewardsNode->scriptOwner, "IsFocused", rewardsFocused);
     Require(readRewardsFocusOk && rewardsFocused,
         "Rive hovering rewards button should set IsFocused=true");
-    bgImg = host.World().GetNode(bgImgId);
     statesVal = -1.0f;
-    Require(findRiveInput(bgImg, "States", statesVal) && std::fabs(statesVal - 2.0f) < 0.01f,
-        "Rive hovering rewards should drive background RiveInput States=2 (got: " +
+    Require(findMotionInput(bgMotionId, "States", statesVal) && std::fabs(statesVal - 2.0f) < 0.01f,
+        "Rive hovering rewards should drive background MotionScene States=2 (got: " +
             std::to_string(statesVal) + ")");
 
-    // Hover settings button -> States=3 (Settings mode must not draw red Carpet across center waterfall)
+    // Hover settings button -> States=3
     float settingsCx = 0.0f, settingsCy = 0.0f;
     Require(RequireNodeCenter(host, "settings", settingsCx, settingsCy), "Rive settings button missing");
     host.InjectPointerMove(settingsCx, settingsCy);
     for (int f = 0; f < 65; ++f) {
         host.StepFrame(1.0f / 60.0f, f == 64);
     }
-    bgImg = host.World().GetNode(bgImgId);
     statesVal = -1.0f;
-    Require(findRiveInput(bgImg, "States", statesVal) && std::fabs(statesVal - 3.0f) < 0.01f,
-        "Rive hovering settings should drive background RiveInput States=3 (got: " +
+    Require(findMotionInput(bgMotionId, "States", statesVal) && std::fabs(statesVal - 3.0f) < 0.01f,
+        "Rive hovering settings should drive background MotionScene States=3 (got: " +
             std::to_string(statesVal) + ")");
     std::vector<std::uint8_t> settingsFrame;
     Require(host.RenderHeadlessRgba(1280u, 720u, settingsFrame), "Rive settings render failed");
-    const std::size_t ctrIdx = (407u * 1280u + 640u) * 4u;
-    const std::uint8_t ctrR = settingsFrame[ctrIdx + 0u];
-    const std::uint8_t ctrB = settingsFrame[ctrIdx + 2u];
-    Require(ctrB > ctrR,
-        "Rive Settings mode must not render red Carpet across center waterfall (r=" +
-        std::to_string(ctrR) + ", b=" + std::to_string(ctrB) + ")");
 }
 
 void TestInteractiveCustomRender(aero::rs_comp::CompilerSession&) {

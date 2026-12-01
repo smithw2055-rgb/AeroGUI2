@@ -1680,13 +1680,44 @@ void ApplySpanPostProcessEffect(
     return tryRegistry(&GradientBrushRegistry::Instance());
 }
 
+struct SoftwareStencilBuffer {
+    std::uint8_t* data = nullptr;
+    int originX = 0;
+    int originY = 0;
+    int width = 0;
+    int height = 0;
+
+    [[nodiscard]] bool Contains(int px, int py) const noexcept {
+        return data != nullptr &&
+               px >= originX && px < (originX + width) &&
+               py >= originY && py < (originY + height);
+    }
+
+    [[nodiscard]] std::uint8_t& At(int px, int py) noexcept {
+        return data[static_cast<std::size_t>(py - originY) * static_cast<std::size_t>(width) +
+                    static_cast<std::size_t>(px - originX)];
+    }
+};
+
+[[nodiscard]] bool TreeHasAnyStencilOps(const PagedRenderTree& tree) noexcept {
+    const std::size_t pageCount = tree.PageCount();
+    for (std::size_t p = 0u; p < pageCount; ++p) {
+        const CommandPageHeader& hdr = tree.GetPage(p).header;
+        if (hdr.StencilMode() != StencilBatchMode::None || hdr.IsTriangleList()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void RasterizeSingleNode(
     const PagedRenderTree& tree,
     std::uint32_t nid,
     std::uint32_t viewportWidth,
     std::uint32_t viewportHeight,
     std::uint8_t* outRgba8,
-    PremulOffscreenLayer* optPremulLayer) {
+    PremulOffscreenLayer* optPremulLayer,
+    SoftwareStencilBuffer* optStencil = nullptr) {
     const RenderNodeDescriptor* nd = tree.GetNode(nid);
     if (!nd || nd->pageIndex >= tree.PageCount() || !std::isfinite(nd->opacity) || nd->opacity <= 0.001f) {
         return;
@@ -1723,6 +1754,150 @@ void RasterizeSingleNode(
         return;
     }
 
+    const StencilBatchMode stencilMode = page.header.StencilMode();
+    const std::uint8_t stencilClipMask = page.header.StencilClipMask();
+    if (page.header.IsTriangleList()) {
+        if (!optStencil || optStencil->data == nullptr) {
+            return;
+        }
+        const int stMinX = std::max(effClipMinX, optStencil->originX);
+        const int stMaxX = std::min(effClipMaxX, optStencil->originX + optStencil->width);
+        const int stMinY = std::max(effClipMinY, optStencil->originY);
+        const int stMaxY = std::min(effClipMaxY, optStencil->originY + optStencil->height);
+        if (stMaxX <= stMinX || stMaxY <= stMinY) {
+            return;
+        }
+        const std::size_t triCount = nd->vertexCount / 3u;
+        const bool evenOdd = (stencilMode == StencilBatchMode::FillEvenOdd);
+        for (std::size_t ti = 0u; ti < triCount; ++ti) {
+            const std::size_t vIdx = nd->vertexOffsetInPage + ti * 3u;
+            if (vIdx + 3u > kVerticesPerCommandPage) {
+                break;
+            }
+            const AeroVertex& va = page.vertices[vIdx + 0u];
+            const AeroVertex& vb = page.vertices[vIdx + 1u];
+            const AeroVertex& vc = page.vertices[vIdx + 2u];
+            if (!std::isfinite(va.x) || !std::isfinite(va.y) ||
+                !std::isfinite(vb.x) || !std::isfinite(vb.y) ||
+                !std::isfinite(vc.x) || !std::isfinite(vc.y)) {
+                continue;
+            }
+            const float signedArea = (vb.x - va.x) * (vc.y - va.y) - (vb.y - va.y) * (vc.x - va.x);
+            if (std::fabs(signedArea) <= 1e-6f) {
+                continue;
+            }
+            const int delta = (signedArea > 0.0f) ? 1 : -1;
+            const Point p0{va.x, va.y};
+            const Point p1 = (signedArea > 0.0f) ? Point{vb.x, vb.y} : Point{vc.x, vc.y};
+            const Point p2 = (signedArea > 0.0f) ? Point{vc.x, vc.y} : Point{vb.x, vb.y};
+
+            const int tMinX = SafeFloorToInt(std::min({p0.x, p1.x, p2.x}), stMinX, stMaxX);
+            const int tMaxX = SafeCeilToInt(std::max({p0.x, p1.x, p2.x}), stMinX, stMaxX);
+            const int tMinY = SafeFloorToInt(std::min({p0.y, p1.y, p2.y}), stMinY, stMaxY);
+            const int tMaxY = SafeCeilToInt(std::max({p0.y, p1.y, p2.y}), stMinY, stMaxY);
+            if (tMaxX <= tMinX || tMaxY <= tMinY) {
+                continue;
+            }
+
+            // Screen-space Y-down CW positive area: top-left edge is dy < 0 or (dy == 0 && dx > 0)
+            const float e0dx = p1.x - p0.x, e0dy = p1.y - p0.y;
+            const float e1dx = p2.x - p1.x, e1dy = p2.y - p1.y;
+            const float e2dx = p0.x - p2.x, e2dy = p0.y - p2.y;
+            const bool tl0 = (e0dy < 0.0f) || (e0dy == 0.0f && e0dx > 0.0f);
+            const bool tl1 = (e1dy < 0.0f) || (e1dy == 0.0f && e1dx > 0.0f);
+            const bool tl2 = (e2dy < 0.0f) || (e2dy == 0.0f && e2dx > 0.0f);
+
+            const float startFx = static_cast<float>(tMinX) + 0.5f;
+            for (int py = tMinY; py < tMaxY; ++py) {
+                const float fy = static_cast<float>(py) + 0.5f;
+                float w0 = e0dx * (fy - p0.y) - e0dy * (startFx - p0.x);
+                float w1 = e1dx * (fy - p1.y) - e1dy * (startFx - p1.x);
+                float w2 = e2dx * (fy - p2.y) - e2dy * (startFx - p2.x);
+                std::uint8_t* stRow = optStencil->data +
+                    static_cast<std::size_t>(py - optStencil->originY) * static_cast<std::size_t>(optStencil->width) +
+                    static_cast<std::size_t>(tMinX - optStencil->originX);
+                const int span = tMaxX - tMinX;
+                for (int i = 0; i < span; ++i) {
+                    if ((w0 > 0.0f || (w0 == 0.0f && tl0)) &&
+                        (w1 > 0.0f || (w1 == 0.0f && tl1)) &&
+                        (w2 > 0.0f || (w2 == 0.0f && tl2))) {
+                        const std::uint8_t s = stRow[i];
+                        if (stencilClipMask == 0u || (s & stencilClipMask) == stencilClipMask) {
+                            if (evenOdd) {
+                                stRow[i] = static_cast<std::uint8_t>((s & 0xE0u) | ((s ^ 1u) & 0x1Fu));
+                            } else {
+                                stRow[i] = static_cast<std::uint8_t>((s & 0xE0u) | ((static_cast<int>(s & 0x1Fu) + delta) & 0x1F));
+                            }
+                        }
+                    }
+                    w0 -= e0dy;
+                    w1 -= e1dy;
+                    w2 -= e2dy;
+                }
+            }
+        }
+        return;
+    }
+
+    if (stencilMode == StencilBatchMode::PromoteWindingToClip ||
+        stencilMode == StencilBatchMode::ClearClipBit) {
+        if (!optStencil || optStencil->data == nullptr) {
+            return;
+        }
+        const int stMinX = std::max(effClipMinX, optStencil->originX);
+        const int stMaxX = std::min(effClipMaxX, optStencil->originX + optStencil->width);
+        const int stMinY = std::max(effClipMinY, optStencil->originY);
+        const int stMaxY = std::min(effClipMaxY, optStencil->originY + optStencil->height);
+        if (stMaxX <= stMinX || stMaxY <= stMinY) {
+            return;
+        }
+        const std::size_t qCount = nd->vertexCount / 4u;
+        for (std::size_t q = 0u; q < qCount; ++q) {
+            const std::size_t vIdx = nd->vertexOffsetInPage + q * 4u;
+            if (vIdx + 4u > kVerticesPerCommandPage) break;
+            const AeroVertex& v0 = page.vertices[vIdx + 0u];
+            const AeroVertex& v1 = page.vertices[vIdx + 1u];
+            const AeroVertex& v2 = page.vertices[vIdx + 2u];
+            const AeroVertex& v3 = page.vertices[vIdx + 3u];
+            if (!std::isfinite(v0.x) || !std::isfinite(v0.y) ||
+                !std::isfinite(v1.x) || !std::isfinite(v1.y) ||
+                !std::isfinite(v2.x) || !std::isfinite(v2.y) ||
+                !std::isfinite(v3.x) || !std::isfinite(v3.y)) {
+                continue;
+            }
+            const int qx0 = SafeFloorToInt(std::min({v0.x, v1.x, v2.x, v3.x}), stMinX, stMaxX);
+            const int qx1 = SafeCeilToInt(std::max({v0.x, v1.x, v2.x, v3.x}), stMinX, stMaxX);
+            const int qy0 = SafeFloorToInt(std::min({v0.y, v1.y, v2.y, v3.y}), stMinY, stMaxY);
+            const int qy1 = SafeCeilToInt(std::max({v0.y, v1.y, v2.y, v3.y}), stMinY, stMaxY);
+            if (qx1 <= qx0 || qy1 <= qy0) continue;
+            const int span = qx1 - qx0;
+            if (stencilMode == StencilBatchMode::PromoteWindingToClip) {
+                for (int py = qy0; py < qy1; ++py) {
+                    std::uint8_t* stRow = optStencil->data +
+                        static_cast<std::size_t>(py - optStencil->originY) * static_cast<std::size_t>(optStencil->width) +
+                        static_cast<std::size_t>(qx0 - optStencil->originX);
+                    for (int i = 0; i < span; ++i) {
+                        const std::uint8_t s = stRow[i];
+                        stRow[i] = ((s & 0x1Fu) != 0u)
+                            ? static_cast<std::uint8_t>((s & 0xE0u) | stencilClipMask)
+                            : static_cast<std::uint8_t>(s & 0xE0u);
+                    }
+                }
+            } else {
+                const std::uint8_t keepMask = static_cast<std::uint8_t>(~stencilClipMask);
+                for (int py = qy0; py < qy1; ++py) {
+                    std::uint8_t* stRow = optStencil->data +
+                        static_cast<std::size_t>(py - optStencil->originY) * static_cast<std::size_t>(optStencil->width) +
+                        static_cast<std::size_t>(qx0 - optStencil->originX);
+                    for (int i = 0; i < span; ++i) {
+                        stRow[i] &= keepMask;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     const FontAtlas& fontAtlasRef = (tree.ResourceStore() && tree.ResourceStore()->TryFonts())
         ? *tree.ResourceStore()->TryFonts()
         : FontAtlas::Instance();
@@ -1753,7 +1928,8 @@ void RasterizeSingleNode(
         const AeroVertex& v1 = page.vertices[vIdx + 1u];
         const AeroVertex& v2 = page.vertices[vIdx + 2u];
         const AeroVertex& v3 = page.vertices[vIdx + 3u];
-        if (((v0.rgba | v1.rgba | v2.rgba | v3.rgba) & 0xFF000000u) == 0u) {
+        if (stencilMode != StencilBatchMode::CoverAndZeroWinding &&
+            ((v0.rgba | v1.rgba | v2.rgba | v3.rgba) & 0xFF000000u) == 0u) {
             continue;
         }
         if (!std::isfinite(v0.x) || !std::isfinite(v0.y) ||
@@ -2262,7 +2438,8 @@ void RasterizeSingleNode(
             }
 
             // Fast contiguous span fill for axis-aligned SolidQuad
-            if (!usePerspectiveInverse && !optPremulLayer &&
+            if (stencilMode == StencilBatchMode::None &&
+                !usePerspectiveInverse && !optPremulLayer &&
                 prim == AeroPrimType::SolidQuad &&
                 nd->blendMode == BlendingMode::Normal &&
                 ((v0.flags & AeroVertexFlag_PremultipliedAlpha) == 0u) &&
@@ -2304,7 +2481,8 @@ void RasterizeSingleNode(
             // Fast safe-interior horizontal span split for axis-aligned SdfRoundedRect (cards, borders, buttons, panels)
             int sdfInteriorX0 = rowPxEnd;
             int sdfInteriorX1 = rowPxEnd;
-            if (!usePerspectiveInverse &&
+            if (stencilMode == StencilBatchMode::None &&
+                !usePerspectiveInverse &&
                 prim == AeroPrimType::SdfRoundedRect &&
                 nd->softFeatherPx <= 0.0f &&
                 !sdfHollowBorder &&
@@ -2401,6 +2579,24 @@ void RasterizeSingleNode(
                 }
                 if (prim == AeroPrimType::SolidQuad && (su >= 1.0f || sv >= 1.0f)) {
                     continue;
+                }
+                if (stencilMode == StencilBatchMode::CoverAndZeroWinding) {
+                    if (!optStencil || !optStencil->Contains(px, py)) {
+                        continue;
+                    }
+                    std::uint8_t& stCell = optStencil->At(px, py);
+                    const bool hit = ((stCell & 0x1Fu) != 0u);
+                    stCell &= 0xE0u;
+                    if (!hit) {
+                        continue;
+                    }
+                } else if (stencilMode == StencilBatchMode::TestClipOnly && stencilClipMask != 0u) {
+                    if (!optStencil || !optStencil->Contains(px, py)) {
+                        continue;
+                    }
+                    if ((optStencil->At(px, py) & stencilClipMask) != stencilClipMask) {
+                        continue;
+                    }
                 }
 
                 std::uint8_t shadeR = r8;
@@ -3192,7 +3388,8 @@ void RasterizeNodeSpanRecursive(
     std::uint32_t viewportWidth,
     std::uint32_t viewportHeight,
     std::uint8_t* outRgba8,
-    PremulOffscreenLayer* optPremulLayer) {
+    PremulOffscreenLayer* optPremulLayer,
+    SoftwareStencilBuffer* optStencil = nullptr) {
     const int vpW = static_cast<int>(std::min<std::uint32_t>(viewportWidth, 0x3FFFFFFFu));
     const int vpH = static_cast<int>(std::min<std::uint32_t>(viewportHeight, 0x3FFFFFFFu));
     const auto& blurSpans = tree.BlurLayerSpans();
@@ -3245,6 +3442,16 @@ void RasterizeNodeSpanRecursive(
                         true);
 
                     ScopedRasterBandClip subLayerBandGuard(subLayer.originY, subLayer.originY + subLayer.height);
+                    std::vector<std::uint8_t> subStencilStorage;
+                    SoftwareStencilBuffer subStencil{};
+                    SoftwareStencilBuffer* subStencilPtr = nullptr;
+                    if (optStencil != nullptr || TreeHasAnyStencilOps(tree)) {
+                        subStencilStorage.assign(
+                            static_cast<std::size_t>(subLayer.width) * static_cast<std::size_t>(subLayer.height), 0u);
+                        subStencil = SoftwareStencilBuffer{
+                            subStencilStorage.data(), subLayer.originX, subLayer.originY, subLayer.width, subLayer.height};
+                        subStencilPtr = &subStencil;
+                    }
                     const std::size_t baseSubCursor = ioBlurCursor;
                     const bool hasInnerBlurSpan =
                         (baseSubCursor < blurSpans.size() && blurSpans[baseSubCursor].firstNodeId < span.endNodeId);
@@ -3270,7 +3477,8 @@ void RasterizeNodeSpanRecursive(
                                     viewportWidth,
                                     viewportHeight,
                                     outRgba8,
-                                    &subLayer);
+                                    &subLayer,
+                                    subStencilPtr);
                                 if (relY0 == 0) {
                                     endSubCursor = localC;
                                 }
@@ -3281,7 +3489,7 @@ void RasterizeNodeSpanRecursive(
                         }
                     } else {
                         RasterizeNodeSpanRecursive(
-                            tree, span.firstNodeId, span.endNodeId, ioBlurCursor, viewportWidth, viewportHeight, outRgba8, &subLayer);
+                            tree, span.firstNodeId, span.endNodeId, ioBlurCursor, viewportWidth, viewportHeight, outRgba8, &subLayer, subStencilPtr);
                     }
 
                     ApplySpanPostProcessEffect(tree.ResourceStore(), tree.RootDpiScale(), subLayer, span);
@@ -3351,7 +3559,7 @@ void RasterizeNodeSpanRecursive(
             continue;
         }
 
-        RasterizeSingleNode(tree, nid, viewportWidth, viewportHeight, outRgba8, optPremulLayer);
+        RasterizeSingleNode(tree, nid, viewportWidth, viewportHeight, outRgba8, optPremulLayer, optStencil);
         ++nid;
     }
 }
@@ -3390,7 +3598,122 @@ void SoftwareRasterizer::RasterizeTreeToRgba8(
     }
 
     const std::uint32_t nNodes = static_cast<std::uint32_t>(tree.NodeCount());
+    const auto& dynamicDraws = tree.DynamicMeshDraws();
+    if (nNodes == 0u && dynamicDraws.empty()) {
+        return;
+    }
+
+    const bool hasAnyStencil = TreeHasAnyStencilOps(tree);
+    thread_local std::vector<std::uint8_t> tlMainStencil;
+    SoftwareStencilBuffer mainStencil{};
+    SoftwareStencilBuffer* mainStencilPtr = nullptr;
+    if (hasAnyStencil) {
+        tlMainStencil.assign(pixelCount, 0u);
+        mainStencil = SoftwareStencilBuffer{
+            tlMainStencil.data(), 0, 0,
+            static_cast<int>(viewportWidth), static_cast<int>(viewportHeight)};
+        mainStencilPtr = &mainStencil;
+    }
+
+    std::size_t nextDynMeshIdx = 0u;
+    auto rasterizeDynamicMeshesUpTo = [&](std::uint32_t nodeIdThreshold) {
+        if (nextDynMeshIdx >= dynamicDraws.size()) return;
+        std::uint8_t* rawOut = outRgba8.data();
+        const int vpW = static_cast<int>(viewportWidth);
+        const int vpH = static_cast<int>(viewportHeight);
+        const UIResourceStore* store = tree.ResourceStore();
+
+        while (nextDynMeshIdx < dynamicDraws.size() &&
+               dynamicDraws[nextDynMeshIdx].insertBeforeNodeId <= nodeIdThreshold) {
+            const DynamicMeshIndexedDraw& dm = dynamicDraws[nextDynMeshIdx++];
+            if (dm.vertices.empty() || dm.indices.size() < 3u) continue;
+            int clipX0 = 0;
+            int clipY0 = 0;
+            int clipX1 = vpW;
+            int clipY1 = vpH;
+            if (dm.scissorActive) {
+                clipX0 = std::clamp(static_cast<int>(std::floor(dm.scissorRect.x)), 0, vpW);
+                clipY0 = std::clamp(static_cast<int>(std::floor(dm.scissorRect.y)), 0, vpH);
+                clipX1 = std::clamp(static_cast<int>(std::ceil(dm.scissorRect.x + dm.scissorRect.width)), clipX0, vpW);
+                clipY1 = std::clamp(static_cast<int>(std::ceil(dm.scissorRect.y + dm.scissorRect.height)), clipY0, vpH);
+                if (clipX1 <= clipX0 || clipY1 <= clipY0) continue;
+            }
+
+            const std::size_t triCount = dm.indices.size() / 3u;
+            for (std::size_t ti = 0u; ti < triCount; ++ti) {
+                const std::uint16_t i0 = dm.indices[ti * 3u + 0u];
+                const std::uint16_t i1 = dm.indices[ti * 3u + 1u];
+                const std::uint16_t i2 = dm.indices[ti * 3u + 2u];
+                if (i0 >= dm.vertices.size() || i1 >= dm.vertices.size() || i2 >= dm.vertices.size()) continue;
+                const AeroVertex& v0 = dm.vertices[i0];
+                const AeroVertex& v1 = dm.vertices[i1];
+                const AeroVertex& v2 = dm.vertices[i2];
+
+                const float area = (v1.x - v0.x) * (v2.y - v0.y) - (v1.y - v0.y) * (v2.x - v0.x);
+                if (std::fabs(area) <= 1e-4f) continue;
+                const float invArea = 1.0f / area;
+
+                const int minX = std::clamp(static_cast<int>(std::floor(std::min({v0.x, v1.x, v2.x}))), clipX0, clipX1);
+                const int maxX = std::clamp(static_cast<int>(std::ceil(std::max({v0.x, v1.x, v2.x}))), clipX0, clipX1);
+                const int minY = std::clamp(static_cast<int>(std::floor(std::min({v0.y, v1.y, v2.y}))), clipY0, clipY1);
+                const int maxY = std::clamp(static_cast<int>(std::ceil(std::max({v0.y, v1.y, v2.y}))), clipY0, clipY1);
+                if (minX >= maxX || minY >= maxY) continue;
+
+                const float sr0 = static_cast<float>(v0.rgba & 0xFFu) * (1.0f / 255.0f);
+                const float sg0 = static_cast<float>((v0.rgba >> 8u) & 0xFFu) * (1.0f / 255.0f);
+                const float sb0 = static_cast<float>((v0.rgba >> 16u) & 0xFFu) * (1.0f / 255.0f);
+                const float sa0 = static_cast<float>((v0.rgba >> 24u) & 0xFFu) * (1.0f / 255.0f);
+                if (sa0 <= 0.001f) continue;
+
+                for (int py = minY; py < maxY; ++py) {
+                    const float fy = static_cast<float>(py) + 0.5f;
+                    std::uint8_t* row = rawOut + static_cast<std::size_t>(py) * static_cast<std::size_t>(vpW) * 4u;
+                    for (int px = minX; px < maxX; ++px) {
+                        const float fx = static_cast<float>(px) + 0.5f;
+                        const float w0 = ((v1.x - fx) * (v2.y - fy) - (v1.y - fy) * (v2.x - fx)) * invArea;
+                        const float w1 = ((v2.x - fx) * (v0.y - fy) - (v2.y - fy) * (v0.x - fx)) * invArea;
+                        const float w2 = 1.0f - w0 - w1;
+                        if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
+                        if (dm.stencilClipMask != 0u && mainStencilPtr != nullptr && mainStencilPtr->Contains(px, py)) {
+                            if ((mainStencilPtr->At(px, py) & dm.stencilClipMask) != dm.stencilClipMask) continue;
+                        }
+
+                        float r = sr0;
+                        float g = sg0;
+                        float b = sb0;
+                        float a = sa0;
+                        if (dm.imageSlotId != 0u && store != nullptr) {
+                            const float u = w0 * v0.u + w1 * v1.u + w2 * v2.u;
+                            const float v = w0 * v0.v + w1 * v1.v + w2 * v2.v;
+                            const Color tc = store->Images().SampleBilinearRgba(dm.imageSlotId, u, v);
+                            r *= tc.r;
+                            g *= tc.g;
+                            b *= tc.b;
+                            a *= tc.a;
+                        }
+                        if (a <= 0.001f) continue;
+                        std::uint8_t* dst = row + static_cast<std::size_t>(px) * 4u;
+                        const float invA = 1.0f - a;
+                        const float dr = static_cast<float>(dst[0]) * (1.0f / 255.0f);
+                        const float dg = static_cast<float>(dst[1]) * (1.0f / 255.0f);
+                        const float db = static_cast<float>(dst[2]) * (1.0f / 255.0f);
+                        const float da = static_cast<float>(dst[3]) * (1.0f / 255.0f);
+                        const float outA = a + da * invA;
+                        const float outR = r * a + dr * invA;
+                        const float outG = g * a + dg * invA;
+                        const float outB = b * a + db * invA;
+                        dst[0] = static_cast<std::uint8_t>(std::clamp(outR * 255.0f + 0.5f, 0.0f, 255.0f));
+                        dst[1] = static_cast<std::uint8_t>(std::clamp(outG * 255.0f + 0.5f, 0.0f, 255.0f));
+                        dst[2] = static_cast<std::uint8_t>(std::clamp(outB * 255.0f + 0.5f, 0.0f, 255.0f));
+                        dst[3] = static_cast<std::uint8_t>(std::clamp(outA * 255.0f + 0.5f, 0.0f, 255.0f));
+                    }
+                }
+            }
+        }
+    };
+
     if (nNodes == 0u) {
+        rasterizeDynamicMeshesUpTo(0xFFFFFFFFu);
         return;
     }
 
@@ -3401,7 +3724,7 @@ void SoftwareRasterizer::RasterizeTreeToRgba8(
             if (sliceEnd <= sliceStart) return;
             if (sliceEnd - sliceStart < 2u && pixelCount < 65536u) {
                 std::size_t c = startCursor;
-                RasterizeNodeSpanRecursive(tree, sliceStart, sliceEnd, c, viewportWidth, viewportHeight, rawOut, nullptr);
+                RasterizeNodeSpanRecursive(tree, sliceStart, sliceEnd, c, viewportWidth, viewportHeight, rawOut, nullptr, mainStencilPtr);
                 return;
             }
             const int vpHInt = static_cast<int>(std::min<std::uint32_t>(viewportHeight, 0x3FFFFFFFu));
@@ -3435,23 +3758,38 @@ void SoftwareRasterizer::RasterizeTreeToRgba8(
                         tlNodeYRange[idx] = {1, 0};
                         continue;
                     }
-                    const std::size_t quadCount = nd->vertexCount / 4u;
                     int nY0 = vpHInt;
                     int nY1 = 0;
-                    for (std::size_t q = 0u; q < quadCount; ++q) {
-                        const std::size_t vIdx = nd->vertexOffsetInPage + q * 4u;
-                        if (vIdx + 4u > kVerticesPerCommandPage) break;
-                        const AeroVertex& v0 = page.vertices[vIdx + 0u];
-                        const AeroVertex& v1 = page.vertices[vIdx + 1u];
-                        const AeroVertex& v2 = page.vertices[vIdx + 2u];
-                        const AeroVertex& v3 = page.vertices[vIdx + 3u];
-                        if (((v0.rgba | v1.rgba | v2.rgba | v3.rgba) & 0xFF000000u) == 0u) continue;
-                        if (!std::isfinite(v0.y) || !std::isfinite(v1.y) ||
-                            !std::isfinite(v2.y) || !std::isfinite(v3.y)) continue;
-                        const float qMinY = std::min(std::min(v0.y, v1.y), std::min(v2.y, v3.y));
-                        const float qMaxY = std::max(std::max(v0.y, v1.y), std::max(v2.y, v3.y));
-                        nY0 = std::min(nY0, SafeFloorToInt(qMinY, cMinY, cMaxY));
-                        nY1 = std::max(nY1, SafeCeilToInt(qMaxY, cMinY, cMaxY));
+                    if (page.header.IsTriangleList()) {
+                        const std::size_t vCount = std::min<std::size_t>(
+                            nd->vertexCount,
+                            (nd->vertexOffsetInPage < kVerticesPerCommandPage)
+                                ? (kVerticesPerCommandPage - nd->vertexOffsetInPage)
+                                : 0u);
+                        for (std::size_t k = 0u; k < vCount; ++k) {
+                            const AeroVertex& v = page.vertices[nd->vertexOffsetInPage + k];
+                            if (!std::isfinite(v.y)) continue;
+                            nY0 = std::min(nY0, SafeFloorToInt(v.y, cMinY, cMaxY));
+                            nY1 = std::max(nY1, SafeCeilToInt(v.y, cMinY, cMaxY));
+                        }
+                    } else {
+                        const std::size_t quadCount = nd->vertexCount / 4u;
+                        for (std::size_t q = 0u; q < quadCount; ++q) {
+                            const std::size_t vIdx = nd->vertexOffsetInPage + q * 4u;
+                            if (vIdx + 4u > kVerticesPerCommandPage) break;
+                            const AeroVertex& v0 = page.vertices[vIdx + 0u];
+                            const AeroVertex& v1 = page.vertices[vIdx + 1u];
+                            const AeroVertex& v2 = page.vertices[vIdx + 2u];
+                            const AeroVertex& v3 = page.vertices[vIdx + 3u];
+                            if (page.header.StencilMode() != StencilBatchMode::CoverAndZeroWinding &&
+                                ((v0.rgba | v1.rgba | v2.rgba | v3.rgba) & 0xFF000000u) == 0u) continue;
+                            if (!std::isfinite(v0.y) || !std::isfinite(v1.y) ||
+                                !std::isfinite(v2.y) || !std::isfinite(v3.y)) continue;
+                            const float qMinY = std::min(std::min(v0.y, v1.y), std::min(v2.y, v3.y));
+                            const float qMaxY = std::max(std::max(v0.y, v1.y), std::max(v2.y, v3.y));
+                            nY0 = std::min(nY0, SafeFloorToInt(qMinY, cMinY, cMaxY));
+                            nY1 = std::max(nY1, SafeCeilToInt(qMaxY, cMinY, cMaxY));
+                        }
                     }
                     tlNodeYRange[idx] = {nY0, nY1};
                 }
@@ -3470,7 +3808,8 @@ void SoftwareRasterizer::RasterizeTreeToRgba8(
                                     viewportWidth,
                                     viewportHeight,
                                     rawOut,
-                                    nullptr);
+                                    nullptr,
+                                    mainStencilPtr);
                             }
                         }
                     });
@@ -3483,7 +3822,7 @@ void SoftwareRasterizer::RasterizeTreeToRgba8(
                     ScopedRasterBandClip sliceBandGuard(y0, y1);
                     std::size_t localBlurCursor = startCursor;
                     RasterizeNodeSpanRecursive(
-                        tree, sliceStart, sliceEnd, localBlurCursor, viewportWidth, viewportHeight, rawOut, nullptr);
+                        tree, sliceStart, sliceEnd, localBlurCursor, viewportWidth, viewportHeight, rawOut, nullptr, mainStencilPtr);
                 });
         };
 
@@ -3495,9 +3834,27 @@ void SoftwareRasterizer::RasterizeTreeToRgba8(
         // Partition top-level execution at BlurLayerSpans so non-blur ranges run across all 4 parallel bands,
         // each Blur span executes coherently once, and each BackdropBlur executes before its node range
         // while still allowing child nodes inside frosted containers to run in parallel bands.
+        auto runParallelNodeSliceWithDyn = [&](std::uint32_t sliceStart, std::uint32_t sliceEnd, std::size_t startCursor) {
+            std::uint32_t segStart = sliceStart;
+            while (segStart < sliceEnd) {
+                rasterizeDynamicMeshesUpTo(segStart);
+                std::uint32_t segEnd = sliceEnd;
+                if (nextDynMeshIdx < dynamicDraws.size() &&
+                    dynamicDraws[nextDynMeshIdx].insertBeforeNodeId < segEnd) {
+                    segEnd = std::max(segStart, dynamicDraws[nextDynMeshIdx].insertBeforeNodeId);
+                }
+                if (segEnd > segStart) {
+                    runParallelNodeSlice(segStart, segEnd, startCursor);
+                    segStart = segEnd;
+                }
+            }
+            rasterizeDynamicMeshesUpTo(sliceEnd);
+        };
+
         std::uint32_t curNode = 0u;
         std::size_t cursor = 0u;
         while (curNode < nNodes) {
+            rasterizeDynamicMeshesUpTo(curNode);
             while (cursor < blurSpans.size() &&
                    (blurSpans[cursor].firstNodeId < curNode ||
                     (blurSpans[cursor].endNodeId <= curNode &&
@@ -3506,12 +3863,12 @@ void SoftwareRasterizer::RasterizeTreeToRgba8(
                 ++cursor;
             }
             if (cursor >= blurSpans.size()) {
-                runParallelNodeSlice(curNode, nNodes, cursor);
+                runParallelNodeSliceWithDyn(curNode, nNodes, cursor);
                 break;
             }
             const BlurLayerSpan& nextSpan = blurSpans[cursor];
             if (nextSpan.firstNodeId > curNode) {
-                runParallelNodeSlice(curNode, std::min(nextSpan.firstNodeId, nNodes), cursor);
+                runParallelNodeSliceWithDyn(curNode, std::min(nextSpan.firstNodeId, nNodes), cursor);
                 curNode = std::min(nextSpan.firstNodeId, nNodes);
                 if (curNode >= nNodes) break;
             }
@@ -3527,7 +3884,7 @@ void SoftwareRasterizer::RasterizeTreeToRgba8(
                 }
                 const std::uint32_t spanStop = std::min(nextSpan.endNodeId, nNodes);
                 std::size_t stepCursor = cursor;
-                RasterizeNodeSpanRecursive(tree, curNode, spanStop, stepCursor, viewportWidth, viewportHeight, rawOut, nullptr);
+                RasterizeNodeSpanRecursive(tree, curNode, spanStop, stepCursor, viewportWidth, viewportHeight, rawOut, nullptr, mainStencilPtr);
                 curNode = spanStop;
                 cursor = stepCursor;
             }
@@ -3539,19 +3896,34 @@ void SoftwareRasterizer::RasterizeTreeToRgba8(
             }
             ++cursor;
         }
+        rasterizeDynamicMeshesUpTo(0xFFFFFFFFu);
         return;
     }
 
     std::size_t blurCursor = 0u;
-    RasterizeNodeSpanRecursive(
-        tree,
-        0u,
-        nNodes,
-        blurCursor,
-        viewportWidth,
-        viewportHeight,
-        outRgba8.data(),
-        nullptr);
+    std::uint32_t smallCur = 0u;
+    while (smallCur < nNodes) {
+        rasterizeDynamicMeshesUpTo(smallCur);
+        std::uint32_t smallNext = nNodes;
+        if (nextDynMeshIdx < dynamicDraws.size() &&
+            dynamicDraws[nextDynMeshIdx].insertBeforeNodeId < smallNext) {
+            smallNext = std::max(smallCur, dynamicDraws[nextDynMeshIdx].insertBeforeNodeId);
+        }
+        if (smallNext > smallCur) {
+            RasterizeNodeSpanRecursive(
+                tree,
+                smallCur,
+                smallNext,
+                blurCursor,
+                viewportWidth,
+                viewportHeight,
+                outRgba8.data(),
+                nullptr,
+                mainStencilPtr);
+            smallCur = smallNext;
+        }
+    }
+    rasterizeDynamicMeshesUpTo(0xFFFFFFFFu);
 }
 
 bool SoftwareRasterizer::RasterizeBlurSpanPatchPremulRgba8(
@@ -3616,6 +3988,17 @@ bool SoftwareRasterizer::RasterizeBlurSpanPatchPremulRgba8(
         ++ioBlurCursor;
     }
 
+    std::vector<std::uint8_t> patchStencilStorage;
+    SoftwareStencilBuffer patchStencil{};
+    SoftwareStencilBuffer* patchStencilPtr = nullptr;
+    if (TreeHasAnyStencilOps(tree)) {
+        patchStencilStorage.assign(
+            static_cast<std::size_t>(subLayer.width) * static_cast<std::size_t>(subLayer.height), 0u);
+        patchStencil = SoftwareStencilBuffer{
+            patchStencilStorage.data(), subLayer.originX, subLayer.originY, subLayer.width, subLayer.height};
+        patchStencilPtr = &patchStencil;
+    }
+
     RasterizeNodeSpanRecursive(
         tree,
         span.firstNodeId,
@@ -3624,7 +4007,8 @@ bool SoftwareRasterizer::RasterizeBlurSpanPatchPremulRgba8(
         viewportWidth,
         viewportHeight,
         nullptr,
-        &subLayer);
+        &subLayer,
+        patchStencilPtr);
 
     ApplySpanPostProcessEffect(tree.ResourceStore(), tree.RootDpiScale(), subLayer, span);
 
@@ -3871,6 +4255,8 @@ void SoftwareRasterizer::RasterizeTreeDirtyRectsToRgba8(
     const bool canPartial =
         (ioRgba8.size() == pixelCount * 4u) &&
         tree.BlurLayerSpans().empty() &&
+        tree.DynamicMeshDraws().empty() &&
+        !TreeHasAnyStencilOps(tree) &&
         totalTiles > 0u;
     if (!canPartial) {
         stats.dirtyTiles = totalTiles;

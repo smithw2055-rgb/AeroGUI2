@@ -120,6 +120,7 @@ private:
         std::uint32_t generation = 1u;
         RenderTargetDesc desc{};
         TextureHandle colorTexture{};
+        std::vector<std::uint8_t> stencilPixels;
     };
 
     struct CustomShaderSlot {

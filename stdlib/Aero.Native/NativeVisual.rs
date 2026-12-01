@@ -128,12 +128,6 @@ int __rs_native_Visual_SetImage(handle node, string uri, int stretch, int stretc
 public void Visual_SetImage(handle node, string uri, int stretch, int stretchDir, uint tintRgba) { __rs_native_Visual_SetImage(node, uri, stretch, stretchDir, tintRgba); return; }
 int __rs_native_Visual_SetPlasmaImage(handle node, float sx, float sy, float timeSec, float seed, uint colorRgba, float vw, float vh, int stretch, int stretchDir, uint tintRgba) { return 0; }
 public void Visual_SetPlasmaImage(handle node, float sx, float sy, float timeSec, float seed, uint colorRgba, float vw, float vh, int stretch, int stretchDir, uint tintRgba) { __rs_native_Visual_SetPlasmaImage(node, sx, sy, timeSec, seed, colorRgba, vw, vh, stretch, stretchDir, tintRgba); return; }
-int __rs_native_Visual_SetRiveParams(handle node, string assetPath, int instanceId, float tLoopSec, float tStateSec, float reqW, float reqH, int stretch, uint tintRgba) { return 0; }
-public void Visual_SetRiveParams(handle node, string assetPath, int instanceId, float tLoopSec, float tStateSec, float reqW, float reqH, int stretch, uint tintRgba) { __rs_native_Visual_SetRiveParams(node, assetPath, instanceId, tLoopSec, tStateSec, reqW, reqH, stretch, tintRgba); return; }
-int __rs_native_Visual_ClearRiveInputs(handle node) { return 0; }
-public void Visual_ClearRiveInputs(handle node) { __rs_native_Visual_ClearRiveInputs(node); return; }
-int __rs_native_Visual_SetRiveInput(handle node, string inputName, float value) { return 0; }
-public void Visual_SetRiveInput(handle node, string inputName, float value) { __rs_native_Visual_SetRiveInput(node, inputName, value); return; }
 public bool Visual_SetMotionSource(handle node, string assetPath, string artboard, string stateMachine) { return false; }
 int __rs_native_Visual_SetMotionStretch(handle node, int stretch, int stretchDir, uint tintRgba) { return 0; }
 public void Visual_SetMotionStretch(handle node, int stretch, int stretchDir, uint tintRgba) { __rs_native_Visual_SetMotionStretch(node, stretch, stretchDir, tintRgba); return; }
