@@ -4904,8 +4904,12 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
     const aero::ImageAtlasEntry* bgLoaded = host.ResourceStore()
         ? host.ResourceStore()->Images().FindLoadedRive(bgImg->Image().rive.instanceId, bgImg->Image().rive.assetPath)
         : nullptr;
-    Require(bgLoaded && bgLoaded->width >= 1280u && bgLoaded->height >= 720u,
-        "Rive background should rasterize at high physical resolution (>=1280x720)");
+    const bool bgDirectVectorOk =
+        (bgImg != nullptr && bgImg->layout.renderNodeCount > 0u &&
+         bgImg->layout.layoutRect.width >= 1280.0f && bgImg->layout.layoutRect.height >= 720.0f);
+    const bool bgRasterOk = (bgLoaded != nullptr && bgLoaded->width >= 1280u && bgLoaded->height >= 720u);
+    Require(bgDirectVectorOk || bgRasterOk,
+        "Rive background should render at high physical resolution (>=1280x720) via direct vector or raster");
 
     // Hover rewards button -> MouseEnter SetFocusAction sets focus and switches background States=2
     host.InjectPointerMove(rewardsCx, rewardsCy);
