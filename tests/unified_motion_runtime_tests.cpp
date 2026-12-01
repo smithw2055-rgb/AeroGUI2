@@ -801,12 +801,296 @@ void TestMilestone2EventsCollidersAndMotionStage() {
     Check(renderedNodes >= 3u, "VisualRenderAdapter emits MotionStage background and MotionScene actors");
 }
 
+void TestMilestone4IkAimConstraintsAndSkinnedMesh() {
+    using namespace aero;
+    using namespace aero::motion;
+
+    auto buildRig = [](bool invertBend) {
+        MotionDocumentBuilder b;
+
+        // 0: UpperArm (at 0,0, L1=100)
+        {
+            MotionNodeDef n{};
+            n.name = b.InternString("UpperArm");
+            n.kind = MotionNodeKind::Bone;
+            n.x = 0.0f;
+            n.y = 0.0f;
+            n.boneLength = 100.0f;
+            b.nodes.push_back(n);
+        }
+        // 1: Forearm (child of UpperArm at (100,0), L2=100)
+        {
+            MotionNodeDef n{};
+            n.name = b.InternString("Forearm");
+            n.kind = MotionNodeKind::Bone;
+            n.parentNodeIdx = 0u;
+            n.x = 100.0f;
+            n.y = 0.0f;
+            n.boneLength = 100.0f;
+            b.nodes.push_back(n);
+        }
+        // 2: HandTip (child of Forearm at (100,0))
+        {
+            MotionNodeDef n{};
+            n.name = b.InternString("HandTip");
+            n.kind = MotionNodeKind::Socket;
+            n.parentNodeIdx = 1u;
+            n.x = 100.0f;
+            n.y = 0.0f;
+            b.nodes.push_back(n);
+        }
+        // 3: IkTarget (initial (100, 100))
+        {
+            MotionNodeDef n{};
+            n.name = b.InternString("IkTarget");
+            n.kind = MotionNodeKind::Bone;
+            n.x = 100.0f;
+            n.y = 100.0f;
+            b.nodes.push_back(n);
+        }
+        // 4: HeadAim (unclamped LookAt -> IkTarget)
+        {
+            MotionNodeDef n{};
+            n.name = b.InternString("HeadAim");
+            n.kind = MotionNodeKind::Bone;
+            n.x = 0.0f;
+            n.y = 0.0f;
+            b.nodes.push_back(n);
+        }
+        // 5: HeadAimClamped (clamped LookAt [-0.5, +0.5] -> IkTarget)
+        {
+            MotionNodeDef n{};
+            n.name = b.InternString("HeadAimClamped");
+            n.kind = MotionNodeKind::Bone;
+            n.x = 0.0f;
+            n.y = 0.0f;
+            b.nodes.push_back(n);
+        }
+        // 6: LeashNode (Distance max=50 from UpperArm at (0,0))
+        {
+            MotionNodeDef n{};
+            n.name = b.InternString("LeashNode");
+            n.kind = MotionNodeKind::Bone;
+            n.x = 200.0f;
+            n.y = 0.0f;
+            b.nodes.push_back(n);
+        }
+        // 7: SkinnedArmMesh (ImageMesh owner)
+        {
+            MotionNodeDef n{};
+            n.name = b.InternString("SkinnedArmMesh");
+            n.kind = MotionNodeKind::ImageMesh;
+            b.nodes.push_back(n);
+        }
+        // 8: SkinnedRibbonShape (bone-deformed vector Shape path)
+        {
+            MotionPathVertexDef pv0{}; pv0.x = 0.0f;   pv0.y = -10.0f; pv0.vertexFlags = 8u; pv0.boneIndicesPacked = 0u; pv0.boneWeightsPacked = 255u;
+            MotionPathVertexDef pv1{}; pv1.x = 200.0f; pv1.y = -10.0f; pv1.vertexFlags = 8u; pv1.boneIndicesPacked = 1u; pv1.boneWeightsPacked = 255u;
+            MotionPathVertexDef pv2{}; pv2.x = 200.0f; pv2.y =  10.0f; pv2.vertexFlags = 8u; pv2.boneIndicesPacked = 1u; pv2.boneWeightsPacked = 255u;
+            MotionPathVertexDef pv3{}; pv3.x = 0.0f;   pv3.y =  10.0f; pv3.vertexFlags = 8u; pv3.boneIndicesPacked = 0u; pv3.boneWeightsPacked = 255u;
+            b.pathVertices.push_back(pv0);
+            b.pathVertices.push_back(pv1);
+            b.pathVertices.push_back(pv2);
+            b.pathVertices.push_back(pv3);
+
+            MotionPathDef sp{};
+            sp.kind = MotionPathKind::Points;
+            sp.closed = 1u;
+            sp.verticesRange = {0u, 4u};
+            sp.skinBonesRange = {0u, 2u};
+            b.paths.push_back(sp);
+
+            MotionPaintDef pt{};
+            pt.style = MotionPaintStyle::Solid;
+            pt.solidArgb = 0xFF38BDF8u;
+            b.paints.push_back(pt);
+
+            MotionNodeDef n{};
+            n.name = b.InternString("SkinnedRibbonShape");
+            n.kind = MotionNodeKind::Shape;
+            n.pathsRange = {0u, 1u};
+            n.paintsRange = {0u, 1u};
+            b.nodes.push_back(n);
+        }
+
+        // Skin bones palette: 0=UpperArm (invBind=I), 1=Forearm (invBind=T(-100,0))
+        {
+            MotionSkinBoneDef sb0{};
+            sb0.boneNodeIdx = 0u;
+            b.skinBones.push_back(sb0);
+
+            MotionSkinBoneDef sb1{};
+            sb1.boneNodeIdx = 1u;
+            sb1.invBindMulSkinBind.tx = -100.0f;
+            sb1.invBindMulSkinBind.ty = 0.0f;
+            b.skinBones.push_back(sb1);
+        }
+
+        // 4-vertex LBS SkinnedMesh
+        {
+            MotionMeshVertexDef v0{}; v0.x = 0.0f;   v0.y = 0.0f;  v0.u = 0.0f; v0.v = 0.0f; v0.boneIdx[0] = 0u; v0.boneWeight[0] = 255u;
+            MotionMeshVertexDef v1{}; v1.x = 100.0f; v1.y = 0.0f;  v1.u = 0.5f; v1.v = 0.0f; v1.boneIdx[0] = 0u; v1.boneIdx[1] = 1u; v1.boneWeight[0] = 128u; v1.boneWeight[1] = 127u;
+            MotionMeshVertexDef v2{}; v2.x = 200.0f; v2.y = 0.0f;  v2.u = 1.0f; v2.v = 0.0f; v2.boneIdx[0] = 1u; v2.boneWeight[0] = 255u;
+            MotionMeshVertexDef v3{}; v3.x = 200.0f; v3.y = 20.0f; v3.u = 1.0f; v3.v = 1.0f; v3.boneIdx[0] = 1u; v3.boneWeight[0] = 255u;
+            b.meshVertices.push_back(v0);
+            b.meshVertices.push_back(v1);
+            b.meshVertices.push_back(v2);
+            b.meshVertices.push_back(v3);
+            b.meshIndices = {0u, 1u, 3u, 1u, 2u, 3u};
+
+            MotionMeshDef md{};
+            md.ownerNodeIdx = 7u;
+            md.verticesRange = {0u, 4u};
+            md.indicesRange = {0u, 6u};
+            md.skinBonesRange = {0u, 2u};
+            b.meshes.push_back(md);
+        }
+
+        // Constraints: 2-Bone IK + LookAt + Clamped LookAt + Distance
+        {
+            MotionConstraintDef ik{};
+            ik.kind = MotionConstraintKind::IkTwoBone;
+            ik.ownerNodeIdx = 0u; // UpperArm
+            ik.auxNodeIdx = 1u;   // Forearm
+            ik.targetNodeIdx = 3u; // IkTarget
+            ik.strength = 1.0f;
+            ik.flags = invertBend ? 8u : 0u;
+            b.constraints.push_back(ik);
+
+            MotionConstraintDef aim{};
+            aim.kind = MotionConstraintKind::LookAt;
+            aim.ownerNodeIdx = 4u;
+            aim.targetNodeIdx = 3u;
+            aim.strength = 1.0f;
+            b.constraints.push_back(aim);
+
+            MotionConstraintDef aimClamped{};
+            aimClamped.kind = MotionConstraintKind::LookAt;
+            aimClamped.ownerNodeIdx = 5u;
+            aimClamped.targetNodeIdx = 3u;
+            aimClamped.strength = 1.0f;
+            aimClamped.minVal = -0.5f;
+            aimClamped.maxVal = 0.5f;
+            b.constraints.push_back(aimClamped);
+
+            MotionConstraintDef dist{};
+            dist.kind = MotionConstraintKind::Distance;
+            dist.ownerNodeIdx = 6u;
+            dist.targetNodeIdx = 0u;
+            dist.strength = 1.0f;
+            dist.maxVal = 50.0f;
+            b.constraints.push_back(dist);
+        }
+
+        MotionArtboardDef ab{};
+        ab.name = b.InternString("IkSkinRig");
+        ab.width = 400.0f;
+        ab.height = 400.0f;
+        ab.nodesRange = {0u, static_cast<std::uint32_t>(b.nodes.size())};
+        b.artboards.push_back(ab);
+
+        auto owner = std::make_shared<MotionDocumentOwner>();
+        Check(b.BuildOwner(*owner), "BuildOwner for Milestone 4 IK & SkinnedMesh rig");
+        return owner;
+    };
+
+    // 1. Test normal-bend 2-Bone IK, LookAt, Clamped LookAt, Distance, and LBS SkinnedMesh
+    VisualWorld world;
+    const VisualNodeId rootId = world.CreateNode(VisualKind::Box);
+    world.SetRoot(rootId);
+    const VisualNodeId rigId = world.CreateNode(VisualKind::MotionScene);
+    world.AddChild(rootId, rigId);
+    Check(world.SetMotionDocument(rigId, buildRig(false)), "Attach IK+SkinnedMesh MotionDocument");
+    world.SetMotionStretch(rigId, Stretch::None, StretchDirection::Both, 0xFFFFFFFFu);
+    world.UpdateLayout(400.0f, 400.0f);
+
+    float tx = 0.0f, ty = 0.0f, trot = 0.0f, tsx = 1.0f, tsy = 1.0f;
+    Check(world.GetMotionNodeTransform(rigId, "HandTip", tx, ty, trot, tsx, tsy),
+          "Resolve HandTip world transform after initial 2-Bone IK solve");
+    Check(std::fabs(tx - 100.0f) < 0.1f && std::fabs(ty - 100.0f) < 0.1f,
+          "2-Bone IK places HandTip accurately at IkTarget (100, 100)");
+
+    float ex = 0.0f, ey = 0.0f, erot = 0.0f;
+    Check(world.GetMotionNodeTransform(rigId, "Forearm", ex, ey, erot, tsx, tsy),
+          "Resolve Forearm elbow position");
+    Check(std::fabs(ex - 100.0f) < 0.1f && std::fabs(ey - 0.0f) < 0.1f,
+          "Normal-bend elbow sits at (100, 0)");
+
+    // Verify Distance constraint pulled LeashNode from (200,0) -> (50,0)
+    float lx = 0.0f, ly = 0.0f, lrot = 0.0f;
+    Check(world.GetMotionNodeTransform(rigId, "LeashNode", lx, ly, lrot, tsx, tsy) &&
+              std::fabs(lx - 50.0f) < 0.1f && std::fabs(ly) < 0.1f,
+          "Distance constraint clamped LeashNode to maxVal=50");
+
+    // Verify 4-bone LBS SkinnedMesh deformation at IK pose (Upper=0, Forearm=+90deg at (100,0))
+    const VisualNode* rigVn = world.GetNode(rigId);
+    const MotionInstanceHandle rigHandle{rigVn->motionInstanceIndex, rigVn->motionInstanceGen};
+    std::vector<float> skinXY;
+    Check(world.MotionRuntime().EvaluateSkinnedMeshVertices(rigHandle, 0u, skinXY) && skinXY.size() == 8u,
+          "EvaluateSkinnedMeshVertices computed 4 deformed vertices");
+    Check(std::fabs(skinXY[0] - 0.0f) < 0.1f && std::fabs(skinXY[1] - 0.0f) < 0.1f,
+          "LBS v0 (100% UpperArm) stays at (0, 0)");
+    Check(std::fabs(skinXY[2] - 100.0f) < 0.1f && std::fabs(skinXY[3] - 0.0f) < 0.1f,
+          "LBS v1 (50/50 elbow joint) stays cleanly at (100, 0)");
+    Check(std::fabs(skinXY[4] - 100.0f) < 0.1f && std::fabs(skinXY[5] - 100.0f) < 0.1f,
+          "LBS v2 (100% Forearm tip) deforms cleanly to (100, 100)");
+    Check(std::fabs(skinXY[6] - 80.0f) < 0.1f && std::fabs(skinXY[7] - 100.0f) < 0.1f,
+          "LBS v3 (100% Forearm +20Y) rotates +90deg around elbow to (80, 100)");
+
+    // Procedural target override -> moves IK target to (0, 140) and checks HandTip + LookAt + Clamped LookAt
+    Check(world.SetMotionNodeTarget(rigId, "IkTarget", 0.0f, 140.0f),
+          "VisualWorld::SetMotionNodeTarget moves IkTarget to (0, 140)");
+    Check(world.GetMotionNodeTransform(rigId, "HandTip", tx, ty, trot, tsx, tsy) &&
+              std::fabs(tx - 0.0f) < 0.2f && std::fabs(ty - 140.0f) < 0.2f,
+          "Procedural SetMotionNodeTarget drives 2-Bone IK HandTip to (0, 140)");
+
+    float aimX = 0.0f, aimY = 0.0f, aimRot = 0.0f, clampedRot = 0.0f;
+    Check(world.GetMotionNodeTransform(rigId, "HeadAim", aimX, aimY, aimRot, tsx, tsy) &&
+              std::fabs(aimRot - 1.5707963f) < 1e-2f,
+          "LookAt Aim constraint points HeadAim straight down (+pi/2 rad) toward (0, 140)");
+    Check(world.GetMotionNodeTransform(rigId, "HeadAimClamped", aimX, aimY, clampedRot, tsx, tsy) &&
+              std::fabs(clampedRot - 0.5f) < 1e-2f,
+          "LookAt Aim constraint clamps HeadAimClamped cleanly to maxVal=+0.5 rad");
+
+    // Out-of-reach clamping: IkTarget at (500, 0) -> HandTip extends cleanly to (200, 0)
+    Check(world.SetMotionNodeTarget(rigId, "IkTarget", 500.0f, 0.0f), "Move IkTarget beyond max reach");
+    Check(world.GetMotionNodeTransform(rigId, "HandTip", tx, ty, trot, tsx, tsy) &&
+              std::fabs(tx - 200.0f) < 0.2f && std::fabs(ty) < 0.2f,
+          "2-Bone IK clamps beyond-reach target cleanly at max extension (200, 0)");
+
+    // Render both SkinnedMesh and SkinnedPath in VisualRenderAdapter (GPU Stencil & SW modes)
+    VisualRenderAdapter adapter;
+    PagedRenderTree treeGpu;
+    treeGpu.SetUseGpuVectorStencil(true);
+    const std::size_t nGpu = adapter.BuildPagedRenderTree(world, nullptr, treeGpu);
+    Check(nGpu >= 2u && !treeGpu.DynamicMeshDraws().empty(),
+          "VisualRenderAdapter emits SkinnedMesh DynamicMeshDraw and SkinnedPath in GPU Stencil mode");
+
+    PagedRenderTree treeSw;
+    treeSw.SetUseGpuVectorStencil(false);
+    const std::size_t nSw = adapter.BuildPagedRenderTree(world, nullptr, treeSw);
+    Check(nSw >= 2u && treeSw.DynamicMeshDraws().size() >= 2u,
+          "VisualRenderAdapter emits both SkinnedMesh and SkinnedPath in SW mode");
+
+    // 2. Test invertBend flag (elbow flips to (0, 100) while HandTip still hits (100, 100))
+    const VisualNodeId invId = world.CreateNode(VisualKind::MotionScene);
+    world.AddChild(rootId, invId);
+    Check(world.SetMotionDocument(invId, buildRig(true)), "Attach invertBend IK rig");
+    Check(world.GetMotionNodeTransform(invId, "HandTip", tx, ty, trot, tsx, tsy) &&
+              std::fabs(tx - 100.0f) < 0.1f && std::fabs(ty - 100.0f) < 0.1f,
+          "invertBend 2-Bone IK still hits IkTarget (100, 100)");
+    Check(world.GetMotionNodeTransform(invId, "Forearm", ex, ey, erot, tsx, tsy) &&
+              std::fabs(ex - 0.0f) < 0.1f && std::fabs(ey - 100.0f) < 0.1f,
+          "invertBend flips Forearm elbow cleanly to opposite side (0, 100)");
+}
+
 int main() {
     TestStateMachineCrossFadeEventsAndIdle();
     TestRealSamplesRiveCompilation();
     TestVectorEmitterDynamicMeshAndVisualWorldIntegration();
     TestMotionSceneRenderAndBoneSlotTracking();
     TestMilestone2EventsCollidersAndMotionStage();
+    TestMilestone4IkAimConstraintsAndSkinnedMesh();
     if (gFailures != 0) {
         std::cerr << "unified_motion_runtime_tests FAILED (" << gFailures << " failures)\n";
         return 1;

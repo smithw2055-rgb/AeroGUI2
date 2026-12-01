@@ -405,6 +405,20 @@ public class MotionView : FrameworkElement {
         }
     }
 
+    public void SetNodeTarget(string nodeName, float x, float y) {
+        if (nodeName == null || nodeName.Length == 0) { return; }
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Visual_SetMotionNodeTarget(__nativeHandle, nodeName, x, y);
+        }
+    }
+
+    public void ClearNodeTarget(string nodeName) {
+        if (nodeName == null || nodeName.Length == 0) { return; }
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Visual_ClearMotionNodeTarget(__nativeHandle, nodeName);
+        }
+    }
+
     public float GetNodeX(string nodeName) {
         if (!ParseUtil.IsValidHandle(__nativeHandle) || nodeName == null) { return 0.0f; }
         return Visual_GetMotionNodeTransform(__nativeHandle, nodeName, 0);

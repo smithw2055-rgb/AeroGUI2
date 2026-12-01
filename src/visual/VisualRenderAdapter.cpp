@@ -3101,6 +3101,61 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
     thread_local std::vector<Point> sTris;
     thread_local std::vector<AeroVertex> sMeshVerts;
     thread_local std::vector<std::uint16_t> sMeshIdx;
+    thread_local std::vector<Matrix2D> sSkinPalette;
+
+    auto buildSkinPalette = [&](const motion::Range32& skinRange, bool includeArtboardXform) {
+        sSkinPalette.clear();
+        if (skinRange.count == 0u || doc->skinBones.empty()) {
+            return;
+        }
+        const auto skinBones = doc->skinBones.subspan(skinRange.offset, skinRange.count);
+        sSkinPalette.reserve(skinBones.size());
+        for (const motion::MotionSkinBoneDef& sb : skinBones) {
+            std::uint32_t bLocal = motion::kMotionInvalidIndex;
+            if (sb.boneNodeIdx < nodeCount) {
+                bLocal = sb.boneNodeIdx;
+            } else if (sb.boneNodeIdx >= ab.nodesRange.offset &&
+                       (sb.boneNodeIdx - ab.nodesRange.offset) < nodeCount) {
+                bLocal = sb.boneNodeIdx - ab.nodesRange.offset;
+            }
+            Matrix2D boneW = (bLocal < nodeCount) ? sNodeWorld[bLocal] : Matrix2D{};
+            Matrix2D invBind{};
+            invBind.m00 = sb.invBindMulSkinBind.m00;
+            invBind.m01 = sb.invBindMulSkinBind.m01;
+            invBind.m10 = sb.invBindMulSkinBind.m10;
+            invBind.m11 = sb.invBindMulSkinBind.m11;
+            invBind.tx = sb.invBindMulSkinBind.tx;
+            invBind.ty = sb.invBindMulSkinBind.ty;
+            Matrix2D skinMat = Matrix2D::Multiply(boneW, invBind);
+            if (includeArtboardXform) {
+                skinMat = Matrix2D::Multiply(artboardWorld2D, skinMat);
+            }
+            sSkinPalette.push_back(skinMat);
+        }
+    };
+
+    auto deformPackedPoint = [&](float px, float py, std::uint32_t idxPacked, std::uint32_t wPacked, const Matrix2D& fallbackMat) -> Point {
+        if (sSkinPalette.empty()) {
+            return fallbackMat.TransformPoint(Point{px, py});
+        }
+        float sx = 0.0f, sy = 0.0f, wSum = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            const std::uint8_t w8 = static_cast<std::uint8_t>((wPacked >> (k * 8)) & 0xFFu);
+            if (w8 == 0u) continue;
+            const std::uint8_t bi = static_cast<std::uint8_t>((idxPacked >> (k * 8)) & 0xFFu);
+            if (bi >= sSkinPalette.size()) continue;
+            const float w = static_cast<float>(w8) * (1.0f / 255.0f);
+            const Point tp = sSkinPalette[bi].TransformPoint(Point{px, py});
+            sx += w * tp.x;
+            sy += w * tp.y;
+            wSum += w;
+        }
+        if (wSum > 1e-5f) {
+            const float invW = 1.0f / wSum;
+            return Point{sx * invW, sy * invW};
+        }
+        return fallbackMat.TransformPoint(Point{px, py});
+    };
 
     auto flattenPath = [&](const motion::MotionPathDef& p, std::vector<Point>& outPts) {
         outPts.clear();
@@ -3153,6 +3208,32 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
         }
         const auto verts = doc->pathVertices.subspan(p.verticesRange.offset, p.verticesRange.count);
         if (verts.empty()) return;
+        const bool isSkinnedPath = (p.skinBonesRange.count > 0u && !doc->skinBones.empty());
+        if (isSkinnedPath) {
+            buildSkinPalette(p.skinBonesRange, false);
+        } else {
+            sSkinPalette.clear();
+        }
+        const Matrix2D identMat{};
+        auto evalPathVert = [&](const motion::MotionPathVertexDef& v, Point& outPos, Point& outIn, Point& outOut) {
+            if (isSkinnedPath && (v.vertexFlags & 8u) != 0u) {
+                outPos = deformPackedPoint(v.x, v.y, v.boneIndicesPacked, v.boneWeightsPacked, identMat);
+                outIn = deformPackedPoint(
+                    v.x + v.inX, v.y + v.inY,
+                    v.inBoneWeightsPacked != 0u ? v.inBoneIndicesPacked : v.boneIndicesPacked,
+                    v.inBoneWeightsPacked != 0u ? v.inBoneWeightsPacked : v.boneWeightsPacked,
+                    identMat);
+                outOut = deformPackedPoint(
+                    v.x + v.outX, v.y + v.outY,
+                    v.outBoneWeightsPacked != 0u ? v.outBoneIndicesPacked : v.boneIndicesPacked,
+                    v.outBoneWeightsPacked != 0u ? v.outBoneWeightsPacked : v.boneWeightsPacked,
+                    identMat);
+            } else {
+                outPos = Point{v.x, v.y};
+                outIn = Point{v.x + v.inX, v.y + v.inY};
+                outOut = Point{v.x + v.outX, v.y + v.outY};
+            }
+        };
         const std::size_t n = verts.size();
         const std::size_t segCount = (p.closed != 0u) ? n : (n > 0u ? n - 1u : 0u);
         for (std::size_t i = 0u; i < segCount; ++i) {
@@ -3160,13 +3241,13 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
             const motion::MotionPathVertexDef& v1 = verts[(i + 1u) % n];
             const bool isCubic = (std::fabs(v0.outX) > 1e-4f || std::fabs(v0.outY) > 1e-4f ||
                                   std::fabs(v1.inX) > 1e-4f || std::fabs(v1.inY) > 1e-4f);
+            Point p0{}, in0{}, c0{};
+            Point p1{}, c1{}, out1{};
+            evalPathVert(v0, p0, in0, c0);
             if (!isCubic) {
-                outPts.push_back(Point{v0.x, v0.y});
+                outPts.push_back(p0);
             } else {
-                const Point p0{v0.x, v0.y};
-                const Point c0{v0.x + v0.outX, v0.y + v0.outY};
-                const Point c1{v1.x + v1.inX, v1.y + v1.inY};
-                const Point p1{v1.x, v1.y};
+                evalPathVert(v1, p1, c1, out1);
                 constexpr int kSteps = 8;
                 for (int s = 0; s < kSteps; ++s) {
                     const float t = static_cast<float>(s) / static_cast<float>(kSteps);
@@ -3182,8 +3263,9 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
             }
         }
         if (p.closed == 0u && !verts.empty()) {
-            const auto& lastV = verts[verts.size() - 1u];
-            outPts.push_back(Point{lastV.x, lastV.y});
+            Point pLast{}, inL{}, outL{};
+            evalPathVert(verts[verts.size() - 1u], pLast, inL, outL);
+            outPts.push_back(pLast);
         }
     };
 
@@ -3242,6 +3324,10 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
 
                     flattenPath(path, sContour);
                     if (sContour.size() < 2u) continue;
+                    const Matrix2D& activePathWorld2D =
+                        (path.kind == motion::MotionPathKind::Points && path.skinBonesRange.count > 0u && !doc->skinBones.empty())
+                            ? artboardWorld2D
+                            : shapeWorld2D;
 
                     if (paint.isStroke == 0u) {
                         if (sContour.size() < 3u) continue;
@@ -3267,12 +3353,12 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                                 (paint.evenOdd != 0u) ? StencilBatchMode::FillEvenOdd : StencilBatchMode::FillNonZero,
                                 0u);
                             emitted += tree.AllocateStencilTriangleListNodes(
-                                sTris.data(), sTris.size(), shapeWorld2D, world3D, has3D, &node);
+                                sTris.data(), sTris.size(), activePathWorld2D, world3D, has3D, &node);
                             tree.SetActiveStencilState(StencilBatchMode::CoverAndZeroWinding, 0u);
                             const auto bN = static_cast<std::uint32_t>(tree.nodes_.size());
                             (void)tree.AllocateRenderNode(minX, minY, bw, bh, finalColor, 0.0f, 0.0f, &node);
                             const auto eN = static_cast<std::uint32_t>(tree.nodes_.size());
-                            ApplyNodeTransform(tree, bN, eN, shapeWorld2D, world3D, has3D, blend);
+                            ApplyNodeTransform(tree, bN, eN, activePathWorld2D, world3D, has3D, blend);
                             emitted += (eN - bN);
                             tree.SetActiveStencilState(StencilBatchMode::None, 0u);
                         } else {
@@ -3282,7 +3368,7 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                             const std::size_t vc = std::min<std::size_t>(sContour.size(), 65535u);
                             sMeshVerts.reserve(vc);
                             for (std::size_t k = 0u; k < vc; ++k) {
-                                const Point wp = shapeWorld2D.TransformPoint(sContour[k]);
+                                const Point wp = activePathWorld2D.TransformPoint(sContour[k]);
                                 AeroVertex v{};
                                 v.x = wp.x;
                                 v.y = wp.y;
@@ -3307,15 +3393,15 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                             ? poses[localIdx].strokeWidthOverride
                             : paint.strokeThickness;
                         if (strokeW <= 1e-4f) continue;
-                        const float scaleEst = 0.5f * (std::hypot(shapeWorld2D.m00, shapeWorld2D.m10) +
-                                                       std::hypot(shapeWorld2D.m01, shapeWorld2D.m11));
+                        const float scaleEst = 0.5f * (std::hypot(activePathWorld2D.m00, activePathWorld2D.m10) +
+                                                       std::hypot(activePathWorld2D.m01, activePathWorld2D.m11));
                         const float worldStrokeW = (paint.transformAffectsStroke != 0u) ? (strokeW * scaleEst) : strokeW;
                         const std::size_t n = sContour.size();
                         const std::size_t segs = (path.closed != 0u) ? n : (n - 1u);
                         if (worldStrokeW < VectorEmitter::kThinStrokeCapsuleThresholdPx) {
                             for (std::size_t k = 0u; k < segs; ++k) {
-                                const Point wa = shapeWorld2D.TransformPoint(sContour[k]);
-                                const Point wb = shapeWorld2D.TransformPoint(sContour[(k + 1u) % n]);
+                                const Point wa = activePathWorld2D.TransformPoint(sContour[k]);
+                                const Point wb = activePathWorld2D.TransformPoint(sContour[(k + 1u) % n]);
                                 VectorEmitter::EmitAnalyticalThinStrokeSegment(tree, wa, wb, worldStrokeW, finalColor, &node);
                                 emitted += 1u;
                             }
@@ -3325,8 +3411,8 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                             sMeshVerts.clear();
                             sMeshIdx.clear();
                             for (std::size_t k = 0u; k < segs; ++k) {
-                                const Point wa = shapeWorld2D.TransformPoint(sContour[k]);
-                                const Point wb = shapeWorld2D.TransformPoint(sContour[(k + 1u) % n]);
+                                const Point wa = activePathWorld2D.TransformPoint(sContour[k]);
+                                const Point wb = activePathWorld2D.TransformPoint(sContour[(k + 1u) % n]);
                                 const float dx = wb.x - wa.x;
                                 const float dy = wb.y - wa.y;
                                 const float len = std::hypot(dx, dy);
@@ -3381,10 +3467,33 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                         imgTexId = imgEntry->textureId;
                     }
                 }
+                buildSkinPalette(mdef.skinBonesRange, true);
                 sMeshVerts.clear();
                 sMeshVerts.reserve(mVerts.size());
                 for (const motion::MotionMeshVertexDef& mv : mVerts) {
-                    const Point wp = shapeWorld2D.TransformPoint(Point{mv.x, mv.y});
+                    Point wp{};
+                    if (!sSkinPalette.empty()) {
+                        float sx = 0.0f, sy = 0.0f, wSum = 0.0f;
+                        for (int k = 0; k < 4; ++k) {
+                            const std::uint8_t w8 = mv.boneWeight[k];
+                            if (w8 == 0u) continue;
+                            const std::uint16_t bi = mv.boneIdx[k];
+                            if (bi >= sSkinPalette.size()) continue;
+                            const float w = static_cast<float>(w8) * (1.0f / 255.0f);
+                            const Point tp = sSkinPalette[bi].TransformPoint(Point{mv.x, mv.y});
+                            sx += w * tp.x;
+                            sy += w * tp.y;
+                            wSum += w;
+                        }
+                        if (wSum > 1e-5f) {
+                            const float invW = 1.0f / wSum;
+                            wp = Point{sx * invW, sy * invW};
+                        } else {
+                            wp = shapeWorld2D.TransformPoint(Point{mv.x, mv.y});
+                        }
+                    } else {
+                        wp = shapeWorld2D.TransformPoint(Point{mv.x, mv.y});
+                    }
                     AeroVertex v{};
                     v.x = wp.x;
                     v.y = wp.y;

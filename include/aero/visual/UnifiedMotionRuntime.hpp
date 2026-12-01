@@ -159,6 +159,21 @@ public:
     bool SetInputBoolByName(MotionInstanceHandle handle, std::string_view name, bool value);
     bool FireTriggerByName(MotionInstanceHandle handle, std::string_view name);
 
+    // Procedural runtime node position override (drives 2-Bone IK / LookAt / Aim targets live)
+    bool SetNodePositionOverride(MotionInstanceHandle handle, std::uint32_t localNodeIdx, float x, float y);
+    bool SetNodePositionOverrideByName(MotionInstanceHandle handle, std::string_view nodeName, float x, float y);
+    bool ClearNodePositionOverride(MotionInstanceHandle handle, std::uint32_t localNodeIdx);
+    bool ClearNodePositionOverrideByName(MotionInstanceHandle handle, std::string_view nodeName);
+
+    // Artboard-space bone hierarchy world matrices & 4-bone Linear Blend Skinning (LBS)
+    void ComputeArtboardNodeWorldMatrices(
+        MotionInstanceHandle handle,
+        std::vector<MotionMat2D>& outWorldMats) const;
+    bool EvaluateSkinnedMeshVertices(
+        MotionInstanceHandle handle,
+        std::uint32_t meshIdx,
+        std::vector<float>& outXYPairs) const;
+
     // Atomic zero-copy document swap (used by optional LiveEdit library; preserves matching Layer/State/Inputs)
     bool SwapDocument(
         MotionInstanceHandle handle,
@@ -265,10 +280,17 @@ private:
         std::vector<SpringTrackState> springStates;
         std::vector<MotionEvaluatedNodePose> evaluatedNodes;
         std::vector<float> evalWeightAccum;
+        struct NodePosOverride {
+            float x = 0.0f;
+            float y = 0.0f;
+            bool active = false;
+        };
+        std::vector<NodePosOverride> nodePosOverrides;
     };
 
     void ResetEvaluatedNodesToRestPose(InstanceSlot& slot);
     void ApplySamplesToEvaluatedNodes(InstanceSlot& slot, const std::vector<MotionPropertySample>& samples);
+    void ApplyNodeOverridesAndSolveConstraints(InstanceSlot& slot);
 
     [[nodiscard]] InstanceSlot* ResolveSlot(MotionInstanceHandle h) noexcept;
     [[nodiscard]] const InstanceSlot* ResolveSlot(MotionInstanceHandle h) const noexcept;

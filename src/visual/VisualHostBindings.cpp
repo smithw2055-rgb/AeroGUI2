@@ -598,6 +598,8 @@ bool RegisterVisualHostBindings(
         });
     ok &= BindMemberVoid(env, "Visual_SetMotionPaused", world, &VisualWorld::SetMotionPaused);
     ok &= BindMemberVoid(env, "Visual_SetMotionSpeed", world, &VisualWorld::SetMotionSpeed);
+    ok &= BindMemberVoid(env, "Visual_SetMotionNodeTarget", world, &VisualWorld::SetMotionNodeTarget);
+    ok &= BindMemberVoid(env, "Visual_ClearMotionNodeTarget", world, &VisualWorld::ClearMotionNodeTarget);
     ok &= BindTyped(env, "Visual_GetMotionNodeTransform",
         [&world](VisualNodeId n, std::string_view nodeName, std::int64_t comp) -> float {
             float x = 0.0f, y = 0.0f, rotRad = 0.0f, sx = 1.0f, sy = 1.0f;

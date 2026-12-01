@@ -1055,6 +1055,8 @@ public:
     bool PlayMotionClip(VisualNodeId id, std::uint32_t clipIdx, float startTimeSec = 0.0f);
     bool SetMotionPaused(VisualNodeId id, bool paused);
     bool SetMotionSpeed(VisualNodeId id, float speed);
+    bool SetMotionNodeTarget(VisualNodeId id, std::string_view nodeName, float x, float y);
+    bool ClearMotionNodeTarget(VisualNodeId id, std::string_view nodeName);
     [[nodiscard]] bool GetMotionNaturalSize(VisualNodeId id, float& outWidth, float& outHeight) const noexcept;
     [[nodiscard]] bool GetMotionNodeTransform(
         VisualNodeId id,

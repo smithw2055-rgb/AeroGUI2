@@ -149,6 +149,10 @@ int __rs_native_Visual_SetMotionPaused(handle node, bool paused) { return 0; }
 public void Visual_SetMotionPaused(handle node, bool paused) { __rs_native_Visual_SetMotionPaused(node, paused); return; }
 int __rs_native_Visual_SetMotionSpeed(handle node, float speed) { return 0; }
 public void Visual_SetMotionSpeed(handle node, float speed) { __rs_native_Visual_SetMotionSpeed(node, speed); return; }
+int __rs_native_Visual_SetMotionNodeTarget(handle node, string nodeName, float x, float y) { return 0; }
+public void Visual_SetMotionNodeTarget(handle node, string nodeName, float x, float y) { __rs_native_Visual_SetMotionNodeTarget(node, nodeName, x, y); return; }
+int __rs_native_Visual_ClearMotionNodeTarget(handle node, string nodeName) { return 0; }
+public void Visual_ClearMotionNodeTarget(handle node, string nodeName) { __rs_native_Visual_ClearMotionNodeTarget(node, nodeName); return; }
 public float Visual_GetMotionNodeTransform(handle node, string nodeName, int component) { return 0.0f; }
 public int Visual_BeginConsumeMotionEvents() { return 0; }
 public object Visual_GetMotionEventOwner(int idx) { return null; }

@@ -238,7 +238,9 @@ MotionInstanceHandle UnifiedMotionRuntime::CreateInstance(
     slot.speed = 1.0f;
 
     InitStateMachineRuntime(slot);
+    slot.nodePosOverrides.clear();
     ResetEvaluatedNodesToRestPose(slot);
+    ApplyNodeOverridesAndSolveConstraints(slot);
     ++liveCount_;
     if (slot.idleState == MotionIdleState::Active) {
         WakeHost();
@@ -274,6 +276,7 @@ void UnifiedMotionRuntime::FlushDeferredDestroys() noexcept {
         slot.springStates.clear();
         slot.evaluatedNodes.clear();
         slot.evalWeightAccum.clear();
+        slot.nodePosOverrides.clear();
         ++slot.generation;
         if (slot.generation == 0u) {
             slot.generation = 1u;
@@ -431,6 +434,467 @@ bool UnifiedMotionRuntime::FireTriggerByName(MotionInstanceHandle handle, std::s
     return FireTriggerByNameHash(handle, HashMotionName64(name));
 }
 
+namespace {
+
+inline constexpr float kMotionPi = 3.14159265358979323846f;
+
+[[nodiscard]] float WrapAngleRad(float a) noexcept {
+    while (a > kMotionPi) a -= 2.0f * kMotionPi;
+    while (a < -kMotionPi) a += 2.0f * kMotionPi;
+    return a;
+}
+
+[[nodiscard]] float LerpAngleRad(float from, float to, float t) noexcept {
+    const float diff = WrapAngleRad(to - from);
+    return from + diff * std::clamp(t, 0.0f, 1.0f);
+}
+
+[[nodiscard]] MotionMat2D MakeLocalMat2D(const MotionEvaluatedNodePose& p) noexcept {
+    const float c = std::cos(p.rotationRad);
+    const float s = std::sin(p.rotationRad);
+    MotionMat2D m{};
+    m.m00 = c * p.scaleX;
+    m.m01 = -s * p.scaleY;
+    m.m10 = s * p.scaleX;
+    m.m11 = c * p.scaleY;
+    m.tx = p.x;
+    m.ty = p.y;
+    return m;
+}
+
+[[nodiscard]] MotionMat2D MultiplyMat2D(const MotionMat2D& a, const MotionMat2D& b) noexcept {
+    MotionMat2D o{};
+    o.m00 = a.m00 * b.m00 + a.m01 * b.m10;
+    o.m01 = a.m00 * b.m01 + a.m01 * b.m11;
+    o.m10 = a.m10 * b.m00 + a.m11 * b.m10;
+    o.m11 = a.m10 * b.m01 + a.m11 * b.m11;
+    o.tx = a.m00 * b.tx + a.m01 * b.ty + a.tx;
+    o.ty = a.m10 * b.tx + a.m11 * b.ty + a.ty;
+    return o;
+}
+
+[[nodiscard]] bool InvertMat2D(const MotionMat2D& m, MotionMat2D& outInv) noexcept {
+    const float det = m.m00 * m.m11 - m.m01 * m.m10;
+    if (std::fabs(det) <= 1e-8f) {
+        return false;
+    }
+    const float invDet = 1.0f / det;
+    outInv.m00 = m.m11 * invDet;
+    outInv.m01 = -m.m01 * invDet;
+    outInv.m10 = -m.m10 * invDet;
+    outInv.m11 = m.m00 * invDet;
+    outInv.tx = -(outInv.m00 * m.tx + outInv.m01 * m.ty);
+    outInv.ty = -(outInv.m10 * m.tx + outInv.m11 * m.ty);
+    return true;
+}
+
+[[nodiscard]] std::uint32_t ResolveLocalNodeIdx(
+    std::uint32_t rawIdx,
+    std::uint32_t abNodeOff,
+    std::uint32_t nodeCount) noexcept {
+    if (rawIdx < nodeCount) {
+        return rawIdx;
+    }
+    if (rawIdx >= abNodeOff && (rawIdx - abNodeOff) < nodeCount) {
+        return rawIdx - abNodeOff;
+    }
+    return kMotionInvalidIndex;
+}
+
+[[nodiscard]] MotionMat2D ComputeNodeWorldMat2D(
+    const ConstSpan<MotionNodeDef>& abNodes,
+    const std::vector<MotionEvaluatedNodePose>& poses,
+    std::uint32_t localIdx) noexcept {
+    const std::size_t n = abNodes.size();
+    if (localIdx >= n || localIdx >= poses.size()) {
+        return MotionMat2D{};
+    }
+    std::uint32_t chain[64]{};
+    std::uint32_t depth = 0u;
+    std::uint32_t cur = localIdx;
+    while (cur < n && depth < 64u) {
+        chain[depth++] = cur;
+        const std::uint32_t parent = abNodes[cur].parentNodeIdx;
+        if (parent == kMotionInvalidIndex || parent == cur || parent >= n) {
+            break;
+        }
+        cur = parent;
+    }
+    MotionMat2D m{};
+    for (std::uint32_t i = depth; i > 0u; --i) {
+        m = MultiplyMat2D(m, MakeLocalMat2D(poses[chain[i - 1u]]));
+    }
+    return m;
+}
+
+} // namespace
+
+bool UnifiedMotionRuntime::SetNodePositionOverride(
+    MotionInstanceHandle handle,
+    std::uint32_t localNodeIdx,
+    float x,
+    float y) {
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc || !slot->doc->Valid() || localNodeIdx >= slot->evaluatedNodes.size()) {
+        return false;
+    }
+    if (slot->nodePosOverrides.size() < slot->evaluatedNodes.size()) {
+        slot->nodePosOverrides.resize(slot->evaluatedNodes.size());
+    }
+    auto& ov = slot->nodePosOverrides[localNodeIdx];
+    const bool changed = !ov.active || std::fabs(ov.x - x) > 1e-5f || std::fabs(ov.y - y) > 1e-5f;
+    ov.x = x;
+    ov.y = y;
+    ov.active = true;
+    if (changed) {
+        ApplyNodeOverridesAndSolveConstraints(*slot);
+        slot->inputsDirty = true;
+        slot->idleState = MotionIdleState::Active;
+        WakeHost();
+    }
+    return true;
+}
+
+bool UnifiedMotionRuntime::SetNodePositionOverrideByName(
+    MotionInstanceHandle handle,
+    std::string_view nodeName,
+    float x,
+    float y) {
+    std::uint32_t localIdx = kMotionInvalidIndex;
+    if (!GetNodeIndexByName(handle, nodeName, localIdx)) {
+        return false;
+    }
+    return SetNodePositionOverride(handle, localIdx, x, y);
+}
+
+bool UnifiedMotionRuntime::ClearNodePositionOverride(
+    MotionInstanceHandle handle,
+    std::uint32_t localNodeIdx) {
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || localNodeIdx >= slot->nodePosOverrides.size()) {
+        return false;
+    }
+    if (slot->nodePosOverrides[localNodeIdx].active) {
+        slot->nodePosOverrides[localNodeIdx].active = false;
+        slot->inputsDirty = true;
+        slot->idleState = MotionIdleState::Active;
+        WakeHost();
+    }
+    return true;
+}
+
+bool UnifiedMotionRuntime::ClearNodePositionOverrideByName(
+    MotionInstanceHandle handle,
+    std::string_view nodeName) {
+    std::uint32_t localIdx = kMotionInvalidIndex;
+    if (!GetNodeIndexByName(handle, nodeName, localIdx)) {
+        return false;
+    }
+    return ClearNodePositionOverride(handle, localIdx);
+}
+
+void UnifiedMotionRuntime::ComputeArtboardNodeWorldMatrices(
+    MotionInstanceHandle handle,
+    std::vector<MotionMat2D>& outWorldMats) const {
+    outWorldMats.clear();
+    const InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc || !slot->doc->Valid()) {
+        return;
+    }
+    const MotionDocumentView& doc = slot->doc->View();
+    if (slot->artboardIdx >= doc.artboards.size()) {
+        return;
+    }
+    const MotionArtboardDef& ab = doc.artboards[slot->artboardIdx];
+    const auto abNodes = doc.nodes.subspan(ab.nodesRange.offset, ab.nodesRange.count);
+    const std::size_t n = abNodes.size();
+    outWorldMats.resize(n);
+    for (std::size_t i = 0u; i < n; ++i) {
+        outWorldMats[i] = ComputeNodeWorldMat2D(abNodes, slot->evaluatedNodes, static_cast<std::uint32_t>(i));
+    }
+}
+
+bool UnifiedMotionRuntime::EvaluateSkinnedMeshVertices(
+    MotionInstanceHandle handle,
+    std::uint32_t meshIdx,
+    std::vector<float>& outXYPairs) const {
+    outXYPairs.clear();
+    const InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc || !slot->doc->Valid()) {
+        return false;
+    }
+    const MotionDocumentView& doc = slot->doc->View();
+    if (meshIdx >= doc.meshes.size() || slot->artboardIdx >= doc.artboards.size()) {
+        return false;
+    }
+    const MotionArtboardDef& ab = doc.artboards[slot->artboardIdx];
+    const std::uint32_t abNodeOff = ab.nodesRange.offset;
+    const std::uint32_t nodeCount = static_cast<std::uint32_t>(ab.nodesRange.count);
+    const MotionMeshDef& mdef = doc.meshes[meshIdx];
+    const auto mVerts = doc.meshVertices.subspan(mdef.verticesRange.offset, mdef.verticesRange.count);
+    if (mVerts.empty()) {
+        return false;
+    }
+
+    std::vector<MotionMat2D> nodeWorld;
+    ComputeArtboardNodeWorldMatrices(handle, nodeWorld);
+    if (nodeWorld.empty()) {
+        return false;
+    }
+
+    const std::uint32_t ownerLocal = ResolveLocalNodeIdx(mdef.ownerNodeIdx, abNodeOff, nodeCount);
+    const MotionMat2D ownerMat = (ownerLocal < nodeWorld.size()) ? nodeWorld[ownerLocal] : MotionMat2D{};
+
+    const auto skinBones = doc.skinBones.subspan(mdef.skinBonesRange.offset, mdef.skinBonesRange.count);
+    std::vector<MotionMat2D> skinPalette;
+    skinPalette.reserve(skinBones.size());
+    for (const MotionSkinBoneDef& sb : skinBones) {
+        const std::uint32_t bLocal = ResolveLocalNodeIdx(sb.boneNodeIdx, abNodeOff, nodeCount);
+        const MotionMat2D boneW = (bLocal < nodeWorld.size()) ? nodeWorld[bLocal] : MotionMat2D{};
+        skinPalette.push_back(MultiplyMat2D(boneW, sb.invBindMulSkinBind));
+    }
+
+    outXYPairs.resize(mVerts.size() * 2u);
+    for (std::size_t vi = 0u; vi < mVerts.size(); ++vi) {
+        const MotionMeshVertexDef& mv = mVerts[vi];
+        if (!skinPalette.empty()) {
+            float sx = 0.0f;
+            float sy = 0.0f;
+            float wSum = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                const std::uint8_t w8 = mv.boneWeight[k];
+                if (w8 == 0u) continue;
+                const std::uint16_t bi = mv.boneIdx[k];
+                if (bi >= skinPalette.size()) continue;
+                const float w = static_cast<float>(w8) * (1.0f / 255.0f);
+                const MotionMat2D& pm = skinPalette[bi];
+                sx += w * (pm.m00 * mv.x + pm.m01 * mv.y + pm.tx);
+                sy += w * (pm.m10 * mv.x + pm.m11 * mv.y + pm.ty);
+                wSum += w;
+            }
+            if (wSum > 1e-5f) {
+                const float invW = 1.0f / wSum;
+                outXYPairs[vi * 2u + 0u] = sx * invW;
+                outXYPairs[vi * 2u + 1u] = sy * invW;
+                continue;
+            }
+        }
+        outXYPairs[vi * 2u + 0u] = ownerMat.m00 * mv.x + ownerMat.m01 * mv.y + ownerMat.tx;
+        outXYPairs[vi * 2u + 1u] = ownerMat.m10 * mv.x + ownerMat.m11 * mv.y + ownerMat.ty;
+    }
+    return true;
+}
+
+void UnifiedMotionRuntime::ApplyNodeOverridesAndSolveConstraints(InstanceSlot& slot) {
+    if (!slot.doc || !slot.doc->Valid() || slot.evaluatedNodes.empty()) {
+        return;
+    }
+    const MotionDocumentView& doc = slot.doc->View();
+    if (slot.artboardIdx >= doc.artboards.size()) {
+        return;
+    }
+    const MotionArtboardDef& ab = doc.artboards[slot.artboardIdx];
+    const auto abNodes = doc.nodes.subspan(ab.nodesRange.offset, ab.nodesRange.count);
+    const std::uint32_t abNodeOff = ab.nodesRange.offset;
+    const std::uint32_t nodeCount = static_cast<std::uint32_t>(abNodes.size());
+
+    // 1. Apply procedural runtime node position overrides (e.g. live mouse/target IK)
+    const std::size_t ovCount = std::min(slot.nodePosOverrides.size(), slot.evaluatedNodes.size());
+    for (std::size_t i = 0u; i < ovCount; ++i) {
+        if (slot.nodePosOverrides[i].active) {
+            slot.evaluatedNodes[i].x = slot.nodePosOverrides[i].x;
+            slot.evaluatedNodes[i].y = slot.nodePosOverrides[i].y;
+        }
+    }
+
+    if (doc.constraints.empty()) {
+        return;
+    }
+
+    // 2. Solve 2D constraints in declaration order (IkTwoBone, LookAt/Aim, Translation, Rotation, Scale, Distance)
+    for (const MotionConstraintDef& c : doc.constraints) {
+        const float strength = std::clamp(c.strength, 0.0f, 1.0f);
+        if (strength <= 1e-5f) {
+            continue;
+        }
+        const std::uint32_t targetIdx = ResolveLocalNodeIdx(c.targetNodeIdx, abNodeOff, nodeCount);
+        if (targetIdx == kMotionInvalidIndex) {
+            continue;
+        }
+
+        if (c.kind == MotionConstraintKind::IkTwoBone) {
+            std::uint32_t upperIdx = kMotionInvalidIndex;
+            std::uint32_t lowerIdx = kMotionInvalidIndex;
+            if (c.auxNodeIdx != kMotionInvalidIndex) {
+                upperIdx = ResolveLocalNodeIdx(c.ownerNodeIdx, abNodeOff, nodeCount);
+                lowerIdx = ResolveLocalNodeIdx(c.auxNodeIdx, abNodeOff, nodeCount);
+            } else {
+                lowerIdx = ResolveLocalNodeIdx(c.ownerNodeIdx, abNodeOff, nodeCount);
+                if (lowerIdx != kMotionInvalidIndex) {
+                    const std::uint32_t p = abNodes[lowerIdx].parentNodeIdx;
+                    if (p < nodeCount && p != lowerIdx) {
+                        upperIdx = p;
+                    }
+                }
+            }
+            if (upperIdx == kMotionInvalidIndex || lowerIdx == kMotionInvalidIndex || upperIdx == lowerIdx) {
+                continue;
+            }
+
+            const MotionEvaluatedNodePose& lowerPose = slot.evaluatedNodes[lowerIdx];
+            const float lx = lowerPose.x;
+            const float ly = lowerPose.y;
+            float l1Local = std::hypot(lx, ly);
+            float lowerBaseAngle = 0.0f;
+            if (l1Local > 1e-4f) {
+                lowerBaseAngle = std::atan2(ly, lx);
+            } else {
+                l1Local = abNodes[upperIdx].boneLength;
+            }
+            if (l1Local <= 1e-4f) {
+                continue;
+            }
+
+            float l2Local = abNodes[lowerIdx].boneLength;
+            if (l2Local <= 1e-4f) {
+                for (std::uint32_t ci = 0u; ci < nodeCount; ++ci) {
+                    if (abNodes[ci].parentNodeIdx == lowerIdx) {
+                        const float cd = std::hypot(slot.evaluatedNodes[ci].x, slot.evaluatedNodes[ci].y);
+                        if (cd > 1e-4f) {
+                            l2Local = cd;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (l2Local <= 1e-4f) {
+                l2Local = l1Local;
+            }
+
+            const std::uint32_t upperParentIdx = abNodes[upperIdx].parentNodeIdx;
+            const MotionMat2D upperParentW = (upperParentIdx < nodeCount && upperParentIdx != upperIdx)
+                ? ComputeNodeWorldMat2D(abNodes, slot.evaluatedNodes, upperParentIdx)
+                : MotionMat2D{};
+            const MotionMat2D upperW = ComputeNodeWorldMat2D(abNodes, slot.evaluatedNodes, upperIdx);
+            const MotionMat2D targetW = ComputeNodeWorldMat2D(abNodes, slot.evaluatedNodes, targetIdx);
+
+            const float pScale = 0.5f * (std::hypot(upperParentW.m00, upperParentW.m10) +
+                                         std::hypot(upperParentW.m01, upperParentW.m11));
+            const float effPScale = (pScale > 1e-4f) ? pScale : 1.0f;
+            const float uScale = std::max(1e-4f, std::fabs(slot.evaluatedNodes[upperIdx].scaleX));
+            const float lScale = std::max(1e-4f, std::fabs(slot.evaluatedNodes[lowerIdx].scaleX));
+            const float L1 = l1Local * effPScale * uScale;
+            const float L2 = l2Local * effPScale * uScale * lScale;
+
+            const float dx = targetW.tx - upperW.tx;
+            const float dy = targetW.ty - upperW.ty;
+            const float rawDist = std::hypot(dx, dy);
+            const float minD = std::fabs(L1 - L2) + 1e-4f;
+            const float maxD = std::max(minD, (L1 + L2) - 1e-4f);
+            const float d = std::clamp(rawDist, minD, maxD);
+
+            const float targetAngle = (rawDist > 1e-5f) ? std::atan2(dy, dx) : 0.0f;
+            const float cosAlpha = std::clamp((L1 * L1 + d * d - L2 * L2) / (2.0f * L1 * d), -1.0f, 1.0f);
+            const float cosBeta = std::clamp((L1 * L1 + L2 * L2 - d * d) / (2.0f * L1 * L2), -1.0f, 1.0f);
+            const float alpha = std::acos(cosAlpha);
+            const float beta = std::acos(cosBeta);
+
+            const float bendSign = ((c.flags & 8u) != 0u) ? -1.0f : 1.0f;
+            const float parentWorldRot = std::atan2(upperParentW.m10, upperParentW.m00);
+            const float desiredUpperLocal = WrapAngleRad((targetAngle - bendSign * alpha) - parentWorldRot - lowerBaseAngle);
+            const float desiredLowerLocal = WrapAngleRad(lowerBaseAngle + bendSign * (kMotionPi - beta));
+
+            slot.evaluatedNodes[upperIdx].rotationRad =
+                LerpAngleRad(slot.evaluatedNodes[upperIdx].rotationRad, desiredUpperLocal, strength);
+            slot.evaluatedNodes[lowerIdx].rotationRad =
+                LerpAngleRad(slot.evaluatedNodes[lowerIdx].rotationRad, desiredLowerLocal, strength);
+            continue;
+        }
+
+        const std::uint32_t ownerIdx = ResolveLocalNodeIdx(c.ownerNodeIdx, abNodeOff, nodeCount);
+        if (ownerIdx == kMotionInvalidIndex || ownerIdx == targetIdx) {
+            continue;
+        }
+        const std::uint32_t ownerParentIdx = abNodes[ownerIdx].parentNodeIdx;
+        const MotionMat2D ownerParentW = (ownerParentIdx < nodeCount && ownerParentIdx != ownerIdx)
+            ? ComputeNodeWorldMat2D(abNodes, slot.evaluatedNodes, ownerParentIdx)
+            : MotionMat2D{};
+        const MotionMat2D ownerW = ComputeNodeWorldMat2D(abNodes, slot.evaluatedNodes, ownerIdx);
+        const MotionMat2D targetW = ComputeNodeWorldMat2D(abNodes, slot.evaluatedNodes, targetIdx);
+
+        if (c.kind == MotionConstraintKind::LookAt) {
+            const float dx = targetW.tx - ownerW.tx;
+            const float dy = targetW.ty - ownerW.ty;
+            if (std::hypot(dx, dy) > 1e-5f) {
+                const float aimWorldRot = std::atan2(dy, dx);
+                const float parentWorldRot = std::atan2(ownerParentW.m10, ownerParentW.m00);
+                const float offsetRad = ((c.flags & 1u) != 0u) ? abNodes[ownerIdx].rotationRad : 0.0f;
+                float desiredLocal = WrapAngleRad(aimWorldRot - parentWorldRot + offsetRad);
+                if (c.minVal < c.maxVal) {
+                    desiredLocal = std::clamp(desiredLocal, c.minVal, c.maxVal);
+                }
+                slot.evaluatedNodes[ownerIdx].rotationRad =
+                    LerpAngleRad(slot.evaluatedNodes[ownerIdx].rotationRad, desiredLocal, strength);
+            }
+        } else if (c.kind == MotionConstraintKind::Rotation) {
+            const float targetWorldRot = std::atan2(targetW.m10, targetW.m00);
+            const float parentWorldRot = std::atan2(ownerParentW.m10, ownerParentW.m00);
+            const float offsetRad = ((c.flags & 1u) != 0u) ? abNodes[ownerIdx].rotationRad : 0.0f;
+            float desiredLocal = WrapAngleRad((targetWorldRot - parentWorldRot) * c.copyFactorX + offsetRad);
+            if (c.minVal < c.maxVal) {
+                desiredLocal = std::clamp(desiredLocal, c.minVal, c.maxVal);
+            }
+            slot.evaluatedNodes[ownerIdx].rotationRad =
+                LerpAngleRad(slot.evaluatedNodes[ownerIdx].rotationRad, desiredLocal, strength);
+        } else if (c.kind == MotionConstraintKind::Translation) {
+            const bool copyX = ((c.flags & 6u) == 0u) || ((c.flags & 2u) != 0u);
+            const bool copyY = ((c.flags & 6u) == 0u) || ((c.flags & 4u) != 0u);
+            const float offX = ((c.flags & 1u) != 0u) ? abNodes[ownerIdx].x : 0.0f;
+            const float offY = ((c.flags & 1u) != 0u) ? abNodes[ownerIdx].y : 0.0f;
+            const float dstWx = copyX ? (targetW.tx * c.copyFactorX + offX) : ownerW.tx;
+            const float dstWy = copyY ? (targetW.ty * c.copyFactorY + offY) : ownerW.ty;
+            MotionMat2D invParent{};
+            if (InvertMat2D(ownerParentW, invParent)) {
+                const float lx = invParent.m00 * dstWx + invParent.m01 * dstWy + invParent.tx;
+                const float ly = invParent.m10 * dstWx + invParent.m11 * dstWy + invParent.ty;
+                slot.evaluatedNodes[ownerIdx].x += (lx - slot.evaluatedNodes[ownerIdx].x) * strength;
+                slot.evaluatedNodes[ownerIdx].y += (ly - slot.evaluatedNodes[ownerIdx].y) * strength;
+            }
+        } else if (c.kind == MotionConstraintKind::Scale) {
+            const bool copyX = ((c.flags & 6u) == 0u) || ((c.flags & 2u) != 0u);
+            const bool copyY = ((c.flags & 6u) == 0u) || ((c.flags & 4u) != 0u);
+            const float tSx = std::hypot(targetW.m00, targetW.m10) * c.copyFactorX;
+            const float tSy = std::hypot(targetW.m01, targetW.m11) * c.copyFactorY;
+            if (copyX) {
+                slot.evaluatedNodes[ownerIdx].scaleX += (tSx - slot.evaluatedNodes[ownerIdx].scaleX) * strength;
+            }
+            if (copyY) {
+                slot.evaluatedNodes[ownerIdx].scaleY += (tSy - slot.evaluatedNodes[ownerIdx].scaleY) * strength;
+            }
+        } else if (c.kind == MotionConstraintKind::Distance) {
+            const float dx = ownerW.tx - targetW.tx;
+            const float dy = ownerW.ty - targetW.ty;
+            const float dist = std::hypot(dx, dy);
+            float desiredDist = dist;
+            if (c.minVal > 0.0f && dist < c.minVal) desiredDist = c.minVal;
+            if (c.maxVal > 0.0f && dist > c.maxVal) desiredDist = c.maxVal;
+            if (std::fabs(desiredDist - dist) > 1e-4f) {
+                const float nx = (dist > 1e-5f) ? (dx / dist) : 1.0f;
+                const float ny = (dist > 1e-5f) ? (dy / dist) : 0.0f;
+                const float dstWx = targetW.tx + nx * desiredDist;
+                const float dstWy = targetW.ty + ny * desiredDist;
+                MotionMat2D invParent{};
+                if (InvertMat2D(ownerParentW, invParent)) {
+                    const float lx = invParent.m00 * dstWx + invParent.m01 * dstWy + invParent.tx;
+                    const float ly = invParent.m10 * dstWx + invParent.m11 * dstWy + invParent.ty;
+                    slot.evaluatedNodes[ownerIdx].x += (lx - slot.evaluatedNodes[ownerIdx].x) * strength;
+                    slot.evaluatedNodes[ownerIdx].y += (ly - slot.evaluatedNodes[ownerIdx].y) * strength;
+                }
+            }
+        }
+    }
+}
+
 void UnifiedMotionRuntime::ResetEvaluatedNodesToRestPose(InstanceSlot& slot) {
     slot.evaluatedNodes.clear();
     if (!slot.doc || !slot.doc->Valid()) {
@@ -454,13 +918,20 @@ void UnifiedMotionRuntime::ResetEvaluatedNodesToRestPose(InstanceSlot& slot) {
         pose.opacity = nd.opacity;
         pose.hidden = (nd.hidden != 0u);
     }
+    if (slot.nodePosOverrides.size() != nodes.size()) {
+        slot.nodePosOverrides.resize(nodes.size());
+    }
 }
 
 void UnifiedMotionRuntime::ApplySamplesToEvaluatedNodes(
     InstanceSlot& slot,
     const std::vector<MotionPropertySample>& samples) {
     ResetEvaluatedNodesToRestPose(slot);
-    if (samples.empty() || slot.evaluatedNodes.empty() || !slot.doc || !slot.doc->Valid()) {
+    if (slot.evaluatedNodes.empty() || !slot.doc || !slot.doc->Valid()) {
+        return;
+    }
+    if (samples.empty()) {
+        ApplyNodeOverridesAndSolveConstraints(slot);
         return;
     }
     const MotionDocumentView& doc = slot.doc->View();
@@ -541,6 +1012,7 @@ void UnifiedMotionRuntime::ApplySamplesToEvaluatedNodes(
                 break;
         }
     }
+    ApplyNodeOverridesAndSolveConstraints(slot);
 }
 
 bool UnifiedMotionRuntime::SwapDocument(
@@ -580,6 +1052,7 @@ bool UnifiedMotionRuntime::SwapDocument(
     slot->doc = std::move(newDoc);
     InitStateMachineRuntime(*slot);
     ResetEvaluatedNodesToRestPose(*slot);
+    ApplyNodeOverridesAndSolveConstraints(*slot);
 
     const MotionDocumentView& newV = slot->doc->View();
     if (slot->stateMachineIdx < newV.stateMachines.size()) {

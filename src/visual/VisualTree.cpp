@@ -2787,6 +2787,34 @@ bool VisualWorld::SetMotionSpeed(VisualNodeId id, float speed) {
         speed);
 }
 
+bool VisualWorld::SetMotionNodeTarget(VisualNodeId id, std::string_view nodeName, float x, float y) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const bool ok = motionRuntime_->SetNodePositionOverrideByName(
+        motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen},
+        nodeName, x, y);
+    if (ok) {
+        MarkDirty(id, VisualDirty_Visual);
+    }
+    return ok;
+}
+
+bool VisualWorld::ClearMotionNodeTarget(VisualNodeId id, std::string_view nodeName) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const bool ok = motionRuntime_->ClearNodePositionOverrideByName(
+        motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen},
+        nodeName);
+    if (ok) {
+        MarkDirty(id, VisualDirty_Visual);
+    }
+    return ok;
+}
+
 bool VisualWorld::GetMotionNaturalSize(VisualNodeId id, float& outWidth, float& outHeight) const noexcept {
     outWidth = 0.0f;
     outHeight = 0.0f;
