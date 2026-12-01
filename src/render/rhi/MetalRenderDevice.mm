@@ -187,6 +187,8 @@ struct PsoKey {
     std::uint8_t blendMode = 0u;
     bool hasPerspective3D = false;
     std::uint32_t sampleCount = 1u;
+    bool hasStencilAttachment = false;
+    bool disableColorWrite = false;
 
     bool operator==(const PsoKey& o) const noexcept {
         return pipeline == o.pipeline &&
@@ -194,7 +196,9 @@ struct PsoKey {
                colorFormat == o.colorFormat &&
                blendMode == o.blendMode &&
                hasPerspective3D == o.hasPerspective3D &&
-               sampleCount == o.sampleCount;
+               sampleCount == o.sampleCount &&
+               hasStencilAttachment == o.hasStencilAttachment &&
+               disableColorWrite == o.disableColorWrite;
     }
 };
 
@@ -206,6 +210,8 @@ struct PsoKeyHash {
         h = h * 1315423911u ^ static_cast<std::size_t>(k.blendMode);
         h = h * 1315423911u ^ static_cast<std::size_t>(k.hasPerspective3D ? 1u : 0u);
         h = h * 1315423911u ^ static_cast<std::size_t>(k.sampleCount);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.hasStencilAttachment ? 1u : 0u);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.disableColorWrite ? 2u : 0u);
         return h;
     }
 };
@@ -356,6 +362,7 @@ public:
         caps_.supportsAstc = true;
 #endif
         caps_.supportsCustomShaders = true;
+        caps_.supportsGpuVectorStencil = true;
         caps_.requiresGrayscaleSdfText = false;
         caps_.maxFramesInFlight = kFrameSlotCount;
         caps_.maxTextureSize = std::clamp(config.maxTextureSize, 1024u, 16384u);
@@ -387,6 +394,7 @@ public:
         RingSlotState& slot = slots_[activeSlot_];
         slot.vertexCursor = 0u;
         slot.clipWCursorFloats = 0u;
+        slot.dynIndexCursor = 0u;
         slot.retiredBuffers.clear();
         pendingPresentDrawable_ = nil;
 
@@ -452,6 +460,33 @@ public:
     }
 
     void UnmapClipW() {}
+
+    std::uint16_t* MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        outIndexOffset = 0u;
+        if (!initialized_ || indexCount == 0u) return nullptr;
+        RingSlotState& slot = slots_[activeSlot_];
+        const std::size_t alignedOff = (slot.dynIndexCursor + 3u) & ~std::size_t{3u};
+        const std::size_t alignedCount = (indexCount + 3u) & ~std::size_t{3u};
+        const std::size_t neededBytes = (alignedOff + alignedCount) * sizeof(std::uint16_t);
+        if (neededBytes > slot.dynIndexCapacity) {
+            const std::size_t newCap = std::max(neededBytes, std::max<std::size_t>(16u * 1024u, slot.dynIndexCapacity * 2u));
+            id<MTLBuffer> newBuf = [device_ newBufferWithLength:newCap options:MTLResourceStorageModeShared];
+            if (!newBuf) return nullptr;
+            if (slot.dynIndexMappedPtr && slot.dynIndexCursor > 0u) {
+                std::memcpy([newBuf contents], slot.dynIndexMappedPtr, slot.dynIndexCursor * sizeof(std::uint16_t));
+            }
+            if (slot.dynIndexBuffer) slot.retiredBuffers.push_back(slot.dynIndexBuffer);
+            slot.dynIndexBuffer = newBuf;
+            slot.dynIndexCapacity = newCap;
+            slot.dynIndexMappedPtr = [newBuf contents];
+        }
+        slot.dynIndexCursor = alignedOff + alignedCount;
+        outIndexOffset = alignedOff;
+        return static_cast<std::uint16_t*>(slot.dynIndexMappedPtr) + alignedOff;
+    }
+
+    void UnmapDynamicIndices() {}
 
     void EndFrame() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -599,6 +634,18 @@ public:
         tSlot.desc.isSrgb = IsSrgbTextureFormat(desc.format);
         const TextureHandle texHandle{MakeHandleId(texIdx0 + 1u, tSlot.generation)};
 
+        id<MTLTexture> stencilTex = nil;
+        if (desc.needStencil) {
+            MTLTextureDescriptor* sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatStencil8
+                                                                                          width:desc.width
+                                                                                         height:desc.height
+                                                                                      mipmapped:NO];
+            sd.usage = MTLTextureUsageRenderTarget;
+            sd.storageMode = MTLStorageModePrivate;
+            sd.sampleCount = std::max<std::uint32_t>(1u, desc.sampleCount);
+            stencilTex = [device_ newTextureWithDescriptor:sd];
+        }
+
         const std::uint32_t rtIdx0 = AllocateRenderTargetSlotLocked();
         RenderTargetSlot& rt = renderTargets_[rtIdx0];
         rt.alive = true;
@@ -607,6 +654,7 @@ public:
         rt.pixelFormat = mtlFmt;
         rt.sampleCount = std::max<std::uint32_t>(1u, desc.sampleCount);
         rt.extTexture = nil;
+        rt.stencilTexture = stencilTex;
         rt.colorTexture = texHandle;
         return RenderTargetHandle{MakeHandleId(rtIdx0 + 1u, rt.generation)};
     }
@@ -626,6 +674,7 @@ public:
             RenderTargetSlot& slot = renderTargets_[idx0];
             if (!slot.alive || slot.generation != ExtractGeneration(rt.id)) return;
             slot.extTexture = nil;
+            slot.stencilTexture = nil;
             texToDestroy = slot.colorTexture;
             slot.colorTexture = TextureHandle::Invalid();
             slot.alive = false;
@@ -762,6 +811,12 @@ public:
         rpd.colorAttachments[0].loadAction = clear.clearColor ? MTLLoadActionClear : MTLLoadActionLoad;
         rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
         rpd.colorAttachments[0].clearColor = MTLClearColorMake(clear.color.r, clear.color.g, clear.color.b, clear.color.a);
+        if (rtSlot->stencilTexture) {
+            rpd.stencilAttachment.texture = rtSlot->stencilTexture;
+            rpd.stencilAttachment.loadAction = clear.clearStencil ? MTLLoadActionClear : MTLLoadActionLoad;
+            rpd.stencilAttachment.storeAction = MTLStoreActionStore;
+            rpd.stencilAttachment.clearStencil = 0u;
+        }
 
         activeEncoder_ = [cb renderCommandEncoderWithDescriptor:rpd];
         activeRtStack_.push_back(rt);
@@ -792,6 +847,11 @@ public:
                 rpd.colorAttachments[0].texture = targetTex;
                 rpd.colorAttachments[0].loadAction = MTLLoadActionLoad;
                 rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+                if (top->stencilTexture) {
+                    rpd.stencilAttachment.texture = top->stencilTexture;
+                    rpd.stencilAttachment.loadAction = MTLLoadActionLoad;
+                    rpd.stencilAttachment.storeAction = MTLStoreActionStore;
+                }
                 activeEncoder_ = [cb renderCommandEncoderWithDescriptor:rpd];
             }
         }
@@ -848,6 +908,11 @@ public:
                 rpd.colorAttachments[0].texture = targetTex;
                 rpd.colorAttachments[0].loadAction = MTLLoadActionLoad;
                 rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+                if (top->stencilTexture) {
+                    rpd.stencilAttachment.texture = top->stencilTexture;
+                    rpd.stencilAttachment.loadAction = MTLLoadActionLoad;
+                    rpd.stencilAttachment.storeAction = MTLStoreActionStore;
+                }
                 activeEncoder_ = [cb renderCommandEncoderWithDescriptor:rpd];
             }
         }
@@ -855,7 +920,7 @@ public:
 
     void DrawBatch(const NativeCommandContext& ctx, const RenderBatchCommand& cmd) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!initialized_ || cmd.indexCount == 0u || cmd.vertexCount == 0u) return;
+        if (!initialized_ || cmd.vertexCount == 0u || (!cmd.isTriangleList && cmd.indexCount == 0u)) return;
 
         id<MTLRenderCommandEncoder> enc = activeEncoder_;
         if (!enc && ctx.backend == BackendKind::Metal && ctx.commandList != nullptr) {
@@ -863,23 +928,33 @@ public:
         }
         if (!enc) return;
 
-        const std::size_t requiredQuads = std::max<std::size_t>(
-            (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
-            (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
-        if (!EnsureQuadIndexCapacityLocked(requiredQuads)) return;
+        if (!cmd.isTriangleList && !cmd.isIndexedDynamicMesh) {
+            const std::size_t requiredQuads = std::max<std::size_t>(
+                (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
+                (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
+            if (!EnsureQuadIndexCapacityLocked(requiredQuads)) return;
+        }
 
         MTLPixelFormat colorFmt = static_cast<MTLPixelFormat>(config_.defaultBackbufferMtlPixelFormat);
         std::uint32_t sampleCount = 1u;
+        bool hasStencilAttachment = false;
         if (!activeRtStack_.empty()) {
             if (const RenderTargetSlot* rt = FindRenderTargetLocked(activeRtStack_.back())) {
                 colorFmt = rt->pixelFormat;
                 sampleCount = rt->sampleCount;
+                hasStencilAttachment = (rt->stencilTexture != nil);
             }
         } else if (cmd.outputEncoding == OutputColorEncoding::HdrScRgb) {
             colorFmt = MTLPixelFormatRGBA16Float;
         } else if (cmd.outputEncoding == OutputColorEncoding::HdrPq10) {
             colorFmt = MTLPixelFormatRGB10A2Unorm;
         }
+
+        const bool disableColorWrite =
+            cmd.stencilMode == StencilBatchMode::FillNonZero ||
+            cmd.stencilMode == StencilBatchMode::FillEvenOdd ||
+            cmd.stencilMode == StencilBatchMode::PromoteWindingToClip ||
+            cmd.stencilMode == StencilBatchMode::ClearClipBit;
 
         PsoKey pk{};
         pk.pipeline = static_cast<std::uint8_t>(cmd.pipeline);
@@ -888,6 +963,8 @@ public:
         pk.blendMode = static_cast<std::uint8_t>(ToInternalBlendMode(cmd.blendMode));
         pk.hasPerspective3D = cmd.hasPerspective3D;
         pk.sampleCount = sampleCount;
+        pk.hasStencilAttachment = hasStencilAttachment || (cmd.stencilMode != StencilBatchMode::None);
+        pk.disableColorWrite = disableColorWrite;
         id<MTLRenderPipelineState> pso = GetOrCreatePsoLocked(pk);
         if (!pso) return;
 
@@ -990,11 +1067,40 @@ public:
         [enc setFragmentSamplerState:(s0 ? s0 : defaultSampler_) atIndex:0];
         [enc setFragmentSamplerState:(s1 ? s1 : defaultSampler_) atIndex:1];
 
-        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                        indexCount:cmd.indexCount
-                         indexType:MTLIndexTypeUInt32
-                       indexBuffer:quadIndexBuffer_
-                 indexBufferOffset:0];
+        if (pk.hasStencilAttachment) {
+            id<MTLDepthStencilState> dss = GetOrCreateDepthStencilStateLocked(cmd.stencilMode, cmd.stencilClipMask & 0xE0u);
+            if (dss) {
+                [enc setDepthStencilState:dss];
+            }
+            if (cmd.stencilMode != StencilBatchMode::None) {
+                const std::uint32_t refVal = (cmd.stencilMode == StencilBatchMode::CoverAndZeroWinding ||
+                                              cmd.stencilMode == StencilBatchMode::ClearClipBit)
+                    ? 0u
+                    : static_cast<std::uint32_t>(cmd.stencilClipMask & 0xE0u);
+                [enc setStencilReferenceValue:refVal];
+            }
+        }
+
+        if (cmd.isTriangleList) {
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                    vertexStart:0
+                    vertexCount:cmd.vertexCount];
+        } else if (cmd.isIndexedDynamicMesh) {
+            if (slot.dynIndexBuffer &&
+                (cmd.dynamicIndexOffset + cmd.indexCount) * sizeof(std::uint16_t) <= slot.dynIndexCapacity) {
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                indexCount:cmd.indexCount
+                                 indexType:MTLIndexTypeUInt16
+                               indexBuffer:slot.dynIndexBuffer
+                         indexBufferOffset:(cmd.dynamicIndexOffset * sizeof(std::uint16_t))];
+            }
+        } else {
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                            indexCount:cmd.indexCount
+                             indexType:MTLIndexTypeUInt32
+                           indexBuffer:quadIndexBuffer_
+                     indexBufferOffset:0];
+        }
         drawBatchCount_ += 1u;
     }
 
@@ -1160,6 +1266,11 @@ private:
         std::size_t clipWCursorFloats = 0u;
         void* clipWMappedPtr = nullptr;
 
+        id<MTLBuffer> dynIndexBuffer = nil;
+        std::size_t dynIndexCapacity = 0u;
+        std::size_t dynIndexCursor = 0u;
+        void* dynIndexMappedPtr = nullptr;
+
         std::vector<id<MTLBuffer>> retiredBuffers;
     };
 
@@ -1183,6 +1294,7 @@ private:
         MTLPixelFormat pixelFormat = MTLPixelFormatInvalid;
         std::uint32_t sampleCount = 1u;
         id<MTLTexture> extTexture = nil;
+        id<MTLTexture> stencilTexture = nil;
         TextureHandle colorTexture{};
     };
 
@@ -1327,9 +1439,13 @@ private:
         rpd.fragmentFunction = psFunc;
         rpd.vertexDescriptor = vd;
         rpd.rasterSampleCount = std::max<std::uint32_t>(1u, key.sampleCount);
+        if (key.hasStencilAttachment) {
+            rpd.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+        }
 
         MTLRenderPipelineColorAttachmentDescriptor* ca = rpd.colorAttachments[0];
         ca.pixelFormat = key.colorFormat;
+        ca.writeMask = key.disableColorWrite ? MTLColorWriteMaskNone : MTLColorWriteMaskAll;
         if (key.blendMode == static_cast<std::uint8_t>(InternalBlendMode::Opaque)) {
             ca.blendingEnabled = NO;
         } else {
@@ -1369,6 +1485,104 @@ private:
         id<MTLRenderPipelineState> pso = [device_ newRenderPipelineStateWithDescriptor:rpd error:&err];
         if (pso) psoCache_[key] = pso;
         return pso;
+    }
+
+    [[nodiscard]] id<MTLDepthStencilState> GetOrCreateDepthStencilStateLocked(
+        StencilBatchMode mode,
+        std::uint8_t clipMaskRaw) {
+        const std::uint8_t clipMask = static_cast<std::uint8_t>(clipMaskRaw & 0xE0u);
+        const std::uint16_t dsKey = static_cast<std::uint16_t>((static_cast<std::uint16_t>(mode) << 8u) | clipMask);
+        if (auto it = depthStencilCache_.find(dsKey); it != depthStencilCache_.end()) {
+            return it->second;
+        }
+        MTLDepthStencilDescriptor* dsd = [[MTLDepthStencilDescriptor alloc] init];
+        dsd.depthCompareFunction = MTLCompareFunctionAlways;
+        dsd.depthWriteEnabled = NO;
+        if (mode != StencilBatchMode::None) {
+            constexpr std::uint32_t kWindMask = 0x1Fu;
+            MTLStencilDescriptor* front = [[MTLStencilDescriptor alloc] init];
+            MTLStencilDescriptor* back = [[MTLStencilDescriptor alloc] init];
+            front.stencilFailureOperation = MTLStencilOperationKeep;
+            front.depthFailureOperation = MTLStencilOperationKeep;
+            front.depthStencilPassOperation = MTLStencilOperationKeep;
+            front.stencilCompareFunction = MTLCompareFunctionAlways;
+            back.stencilFailureOperation = MTLStencilOperationKeep;
+            back.depthFailureOperation = MTLStencilOperationKeep;
+            back.depthStencilPassOperation = MTLStencilOperationKeep;
+            back.stencilCompareFunction = MTLCompareFunctionAlways;
+            switch (mode) {
+                case StencilBatchMode::FillNonZero:
+                    front.readMask = clipMask;
+                    front.writeMask = kWindMask;
+                    front.stencilCompareFunction = (clipMask != 0u) ? MTLCompareFunctionEqual : MTLCompareFunctionAlways;
+                    front.depthStencilPassOperation = MTLStencilOperationIncrementWrap;
+                    back.readMask = clipMask;
+                    back.writeMask = kWindMask;
+                    back.stencilCompareFunction = front.stencilCompareFunction;
+                    back.depthStencilPassOperation = MTLStencilOperationDecrementWrap;
+                    break;
+                case StencilBatchMode::FillEvenOdd:
+                    front.readMask = clipMask;
+                    front.writeMask = 0x01u;
+                    front.stencilCompareFunction = (clipMask != 0u) ? MTLCompareFunctionEqual : MTLCompareFunctionAlways;
+                    front.depthStencilPassOperation = MTLStencilOperationInvert;
+                    back.readMask = front.readMask;
+                    back.writeMask = front.writeMask;
+                    back.stencilCompareFunction = front.stencilCompareFunction;
+                    back.depthStencilPassOperation = front.depthStencilPassOperation;
+                    break;
+                case StencilBatchMode::CoverAndZeroWinding:
+                    front.readMask = kWindMask;
+                    front.writeMask = kWindMask;
+                    front.stencilCompareFunction = MTLCompareFunctionNotEqual;
+                    front.depthStencilPassOperation = MTLStencilOperationZero;
+                    back.readMask = front.readMask;
+                    back.writeMask = front.writeMask;
+                    back.stencilCompareFunction = front.stencilCompareFunction;
+                    back.depthStencilPassOperation = front.depthStencilPassOperation;
+                    break;
+                case StencilBatchMode::PromoteWindingToClip:
+                    front.readMask = kWindMask;
+                    front.writeMask = clipMask | kWindMask;
+                    front.stencilCompareFunction = MTLCompareFunctionNotEqual;
+                    front.depthStencilPassOperation = MTLStencilOperationReplace;
+                    back.readMask = front.readMask;
+                    back.writeMask = front.writeMask;
+                    back.stencilCompareFunction = front.stencilCompareFunction;
+                    back.depthStencilPassOperation = front.depthStencilPassOperation;
+                    break;
+                case StencilBatchMode::ClearClipBit:
+                    front.readMask = 0x00u;
+                    front.writeMask = clipMask;
+                    front.stencilCompareFunction = MTLCompareFunctionAlways;
+                    front.stencilFailureOperation = MTLStencilOperationZero;
+                    front.depthFailureOperation = MTLStencilOperationZero;
+                    front.depthStencilPassOperation = MTLStencilOperationZero;
+                    back.readMask = front.readMask;
+                    back.writeMask = front.writeMask;
+                    back.stencilCompareFunction = front.stencilCompareFunction;
+                    back.stencilFailureOperation = front.stencilFailureOperation;
+                    back.depthFailureOperation = front.depthFailureOperation;
+                    back.depthStencilPassOperation = front.depthStencilPassOperation;
+                    break;
+                case StencilBatchMode::TestClipOnly:
+                    front.readMask = clipMask;
+                    front.writeMask = 0x00u;
+                    front.stencilCompareFunction = (clipMask != 0u) ? MTLCompareFunctionEqual : MTLCompareFunctionAlways;
+                    back.readMask = front.readMask;
+                    back.writeMask = front.writeMask;
+                    back.stencilCompareFunction = front.stencilCompareFunction;
+                    break;
+                case StencilBatchMode::None:
+                default:
+                    break;
+            }
+            dsd.frontFaceStencil = front;
+            dsd.backFaceStencil = back;
+        }
+        id<MTLDepthStencilState> state = [device_ newDepthStencilStateWithDescriptor:dsd];
+        if (state) depthStencilCache_[dsKey] = state;
+        return state;
     }
 
     bool CreateTextureInternalLocked(
@@ -1503,6 +1717,7 @@ private:
         fallbackWhiteTex_ = TextureHandle::Invalid();
         customShaders_.clear();
         psoCache_.clear();
+        depthStencilCache_.clear();
         samplerCache_.clear();
         defaultSampler_ = nil;
         builtinVsFuncs_ = {};
@@ -1602,6 +1817,7 @@ private:
     std::array<id<MTLFunction>, 3> builtinVsFuncs_{};
     std::array<id<MTLFunction>, 3> builtinPsFuncs_{};
     std::unordered_map<PsoKey, id<MTLRenderPipelineState>, PsoKeyHash> psoCache_;
+    std::unordered_map<std::uint16_t, id<MTLDepthStencilState>> depthStencilCache_;
     std::unordered_map<SamplerKey, id<MTLSamplerState>, SamplerKeyHash> samplerCache_;
 
     std::array<RingSlotState, kFrameSlotCount> slots_{};
@@ -1642,6 +1858,10 @@ float* MetalRenderDevice::MapClipW(std::size_t floatCount, std::size_t& outFloat
     return impl_->MapClipW(floatCount, outFloatOffset);
 }
 void MetalRenderDevice::UnmapClipW() { impl_->UnmapClipW(); }
+std::uint16_t* MetalRenderDevice::MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+    return impl_->MapDynamicIndices(indexCount, outIndexOffset);
+}
+void MetalRenderDevice::UnmapDynamicIndices() { impl_->UnmapDynamicIndices(); }
 void MetalRenderDevice::EndFrame() { impl_->EndFrame(); }
 TextureHandle MetalRenderDevice::CreateTexture(const TextureDesc& desc, const void* initialData) {
     return impl_->CreateTexture(desc, initialData);

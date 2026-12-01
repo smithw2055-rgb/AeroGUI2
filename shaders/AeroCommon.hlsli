@@ -39,10 +39,16 @@ AeroPixelInput AeroBuildVertex(AeroVertexInput vin) {
     float cw = (vin.clipW > 1e-4) ? vin.clipW : 1.0;
     vout.svPos = float4(ndc * cw, 0.0, cw);
 
-    uint qCorner = vin.vertexId & 3u;
-    float qx = (qCorner == 1u || qCorner == 2u) ? 1.0 : 0.0;
-    float qy = (qCorner >= 2u) ? 1.0 : 0.0;
-    vout.quadNormUv = float2(qx, qy);
+    uint basePrim = vin.primFlags & 0x0007u;
+    vout.primType = (basePrim == 0u && (vin.primFlags & 0x0008u) != 0u) ? 8u : basePrim;
+    if (vout.primType == 6u) {
+        vout.quadNormUv = vin.uvOrLocal;
+    } else {
+        uint qCorner = vin.vertexId & 3u;
+        float qx = (qCorner == 1u || qCorner == 2u) ? 1.0 : 0.0;
+        float qy = (qCorner >= 2u) ? 1.0 : 0.0;
+        vout.quadNormUv = float2(qx, qy);
+    }
     vout.uvOrLocal = vin.uvOrLocal;
     vout.quadHalfSize = abs(vin.uvOrLocal);
 
@@ -52,8 +58,6 @@ AeroPixelInput AeroBuildVertex(AeroVertexInput vin) {
         float((vin.packedRgba >> 16u) & 0xFFu) / 255.0,
         float((vin.packedRgba >> 24u) & 0xFFu) / 255.0
     );
-    uint basePrim = vin.primFlags & 0x0007u;
-    vout.primType = (basePrim == 0u && (vin.primFlags & 0x0008u) != 0u) ? 8u : basePrim;
     vout.flags = ((vin.primFlags >> 16u) & 0xFFFFu) | ((vin.primFlags & 0xFFF8u) << 13u);
     return vout;
 }

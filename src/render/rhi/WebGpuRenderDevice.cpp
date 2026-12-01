@@ -294,6 +294,9 @@ struct PsoKey {
     std::uint8_t blendMode = 0u;
     bool hasPerspective3D = false;
     std::uint32_t sampleCount = 1u;
+    std::uint8_t stencilMode = 0u;
+    std::uint8_t stencilClipMask = 0u;
+    bool hasStencilAttachment = false;
 
     bool operator==(const PsoKey& o) const noexcept {
         return pipeline == o.pipeline &&
@@ -301,7 +304,10 @@ struct PsoKey {
                colorFormat == o.colorFormat &&
                blendMode == o.blendMode &&
                hasPerspective3D == o.hasPerspective3D &&
-               sampleCount == o.sampleCount;
+               sampleCount == o.sampleCount &&
+               stencilMode == o.stencilMode &&
+               stencilClipMask == o.stencilClipMask &&
+               hasStencilAttachment == o.hasStencilAttachment;
     }
 };
 
@@ -313,6 +319,9 @@ struct PsoKeyHash {
         h = h * 1315423911u ^ static_cast<std::size_t>(k.blendMode);
         h = h * 1315423911u ^ static_cast<std::size_t>(k.hasPerspective3D ? 1u : 0u);
         h = h * 1315423911u ^ static_cast<std::size_t>(k.sampleCount);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.stencilMode);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.stencilClipMask);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.hasStencilAttachment ? 1u : 0u);
         return h;
     }
 };
@@ -471,6 +480,12 @@ void PopulateEmscriptenProcTable(WebGpuProcTable& t) noexcept {
     t.RenderPassEncoderDrawIndexed = [](AeroWGPURenderPassEncoder p, std::uint32_t idxCnt, std::uint32_t instCnt, std::uint32_t firstIdx, std::int32_t baseV, std::uint32_t firstInst) {
         wgpuRenderPassEncoderDrawIndexed(static_cast<WGPURenderPassEncoder>(p), idxCnt, instCnt, firstIdx, baseV, firstInst);
     };
+    t.RenderPassEncoderDraw = [](AeroWGPURenderPassEncoder p, std::uint32_t vCnt, std::uint32_t instCnt, std::uint32_t firstV, std::uint32_t firstInst) {
+        wgpuRenderPassEncoderDraw(static_cast<WGPURenderPassEncoder>(p), vCnt, instCnt, firstV, firstInst);
+    };
+    t.RenderPassEncoderSetStencilReference = [](AeroWGPURenderPassEncoder p, std::uint32_t refVal) {
+        wgpuRenderPassEncoderSetStencilReference(static_cast<WGPURenderPassEncoder>(p), refVal);
+    };
     t.RenderPassEncoderEnd = [](AeroWGPURenderPassEncoder p) { wgpuRenderPassEncoderEnd(static_cast<WGPURenderPassEncoder>(p)); };
     t.RenderPassEncoderRelease = [](AeroWGPURenderPassEncoder p) { if (p) wgpuRenderPassEncoderRelease(static_cast<WGPURenderPassEncoder>(p)); };
     t.CommandBufferRelease = [](AeroWGPUCommandBuffer cb) { if (cb) wgpuCommandBufferRelease(static_cast<WGPUCommandBuffer>(cb)); };
@@ -598,6 +613,7 @@ public:
         caps_.supportsBc6To7 = config.supportsCompressedBc;
         caps_.supportsAstc = config.supportsCompressedAstc;
         caps_.supportsCustomShaders = true;
+        caps_.supportsGpuVectorStencil = true;
         caps_.requiresGrayscaleSdfText = false;
         caps_.maxFramesInFlight = kFrameSlotCount;
         caps_.maxTextureSize = std::clamp(config.maxTextureSize, 1024u, 8192u);
@@ -657,9 +673,13 @@ public:
         slot.clipWFloatsUsed = 0u;
         slot.pendingClipWStartFloats = 0u;
         slot.clipWMapped = false;
+        slot.dynIndicesUsed = 0u;
+        slot.pendingDynIndexStart = 0u;
+        slot.dynIndexMapped = false;
         slot.uniformBytesUsed = 0u;
         slot.vertexStaging.clear();
         slot.clipWStaging.clear();
+        slot.dynIndexStaging.clear();
         slot.uniformStaging.clear();
 
         if (!activeCommandEncoder_ && procs_.DeviceCreateCommandEncoder) {
@@ -754,6 +774,49 @@ public:
             slot.pendingClipWStartFloats = slot.clipWFloatsUsed;
         }
         slot.clipWMapped = false;
+    }
+
+    std::uint16_t* MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        outIndexOffset = 0u;
+        if (!initialized_ || indexCount == 0u) return nullptr;
+
+        FrameSlotData& slot = slots_[activeSlot_];
+        const std::size_t alignedOff = (slot.dynIndicesUsed + 3u) & ~std::size_t{3u};
+        const std::size_t alignedCount = (indexCount + 3u) & ~std::size_t{3u};
+        const std::size_t neededIndices = alignedOff + alignedCount;
+        const std::size_t neededBytes = neededIndices * sizeof(std::uint16_t);
+
+        if (neededBytes > slot.dynIndexCapacityBytes) {
+            const std::size_t newCap = std::max(neededBytes, std::max<std::size_t>(16u * 1024u, slot.dynIndexCapacityBytes * 2u));
+            if (!ResizeDynIndexBufferLocked(slot, newCap)) return nullptr;
+        }
+        if (slot.dynIndexStaging.size() < neededIndices) {
+            slot.dynIndexStaging.resize(neededIndices, 0u);
+        }
+        slot.pendingDynIndexStart = std::min(slot.pendingDynIndexStart, alignedOff);
+        slot.dynIndicesUsed = neededIndices;
+        slot.dynIndexMapped = true;
+        outIndexOffset = alignedOff;
+        return slot.dynIndexStaging.data() + alignedOff;
+    }
+
+    void UnmapDynamicIndices() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!initialized_) return;
+        FrameSlotData& slot = slots_[activeSlot_];
+        if (slot.dynIndexMapped && slot.dynIndicesUsed > slot.pendingDynIndexStart && slot.dynIndexBuffer) {
+            const std::size_t byteOff = slot.pendingDynIndexStart * sizeof(std::uint16_t);
+            const std::size_t byteSz = (slot.dynIndicesUsed - slot.pendingDynIndexStart) * sizeof(std::uint16_t);
+            procs_.QueueWriteBuffer(
+                queue_,
+                slot.dynIndexBuffer,
+                byteOff,
+                slot.dynIndexStaging.data() + slot.pendingDynIndexStart,
+                byteSz);
+            slot.pendingDynIndexStart = slot.dynIndicesUsed;
+        }
+        slot.dynIndexMapped = false;
     }
 
     void EndFrame() {
@@ -946,6 +1009,32 @@ public:
         tSlot.desc.isSrgb = IsSrgbTextureFormat(desc.format);
         const TextureHandle texHandle{MakeHandleId(texIdx0 + 1u, tSlot.generation)};
 
+        AeroWGPUTexture dsTex = nullptr;
+        AeroWGPUTextureView dsView = nullptr;
+        if (desc.needStencil) {
+            AeroWGPUTextureDescriptor dsd{};
+            dsd.label = "AeroWebGpuStencilRT";
+            dsd.usage = AeroWGPUTextureUsage_RenderAttachment;
+            dsd.size = {desc.width, desc.height, 1u};
+            dsd.format = AeroWGPUTextureFormat_Depth24PlusStencil8;
+            dsd.mipLevelCount = 1u;
+            dsd.sampleCount = std::max<std::uint32_t>(1u, desc.sampleCount);
+            dsTex = procs_.DeviceCreateTexture(device_, &dsd);
+            if (dsTex && procs_.TextureCreateView) {
+                AeroWGPUTextureViewDescriptor dsvd{};
+                dsvd.format = AeroWGPUTextureFormat_Depth24PlusStencil8;
+                dsvd.dimension = AeroWGPUTextureViewDimension_2D;
+                dsvd.mipLevelCount = 1u;
+                dsvd.arrayLayerCount = 1u;
+                dsView = procs_.TextureCreateView(dsTex, &dsvd);
+            }
+            if (!dsView && dsTex) {
+                if (procs_.TextureDestroy) procs_.TextureDestroy(dsTex);
+                if (procs_.TextureRelease) procs_.TextureRelease(dsTex);
+                dsTex = nullptr;
+            }
+        }
+
         const std::uint32_t rtIdx0 = AllocateRenderTargetSlotLocked();
         RenderTargetSlot& rt = renderTargets_[rtIdx0];
         rt.alive = true;
@@ -954,6 +1043,8 @@ public:
         rt.wgpuFormat = wgpuFmt;
         rt.sampleCount = std::max<std::uint32_t>(1u, desc.sampleCount);
         rt.extView = nullptr;
+        rt.dsTexture = dsTex;
+        rt.dsView = dsView;
         rt.colorTexture = texHandle;
         return RenderTargetHandle{MakeHandleId(rtIdx0 + 1u, rt.generation)};
     }
@@ -973,6 +1064,13 @@ public:
             RenderTargetSlot& slot = renderTargets_[idx0];
             if (!slot.alive || slot.generation != ExtractGeneration(rt.id)) return;
             slot.extView = nullptr;
+            if (slot.dsView && procs_.TextureViewRelease) procs_.TextureViewRelease(slot.dsView);
+            if (slot.dsTexture) {
+                if (procs_.TextureDestroy) procs_.TextureDestroy(slot.dsTexture);
+                if (procs_.TextureRelease) procs_.TextureRelease(slot.dsTexture);
+            }
+            slot.dsView = nullptr;
+            slot.dsTexture = nullptr;
             texToDestroy = slot.colorTexture;
             slot.colorTexture = TextureHandle::Invalid();
             slot.alive = false;
@@ -1134,10 +1232,22 @@ public:
         ca.storeOp = AeroWGPUStoreOp_Store;
         ca.clearValue = {clear.color.r, clear.color.g, clear.color.b, clear.color.a};
 
+        AeroWGPURenderPassDepthStencilAttachment dsa{};
+        if (rtSlot->dsView) {
+            dsa.view = rtSlot->dsView;
+            dsa.depthLoadOp = AeroWGPULoadOp_Clear;
+            dsa.depthStoreOp = AeroWGPUStoreOp_Discard;
+            dsa.depthClearValue = 1.0f;
+            dsa.stencilLoadOp = clear.clearStencil ? AeroWGPULoadOp_Clear : AeroWGPULoadOp_Load;
+            dsa.stencilStoreOp = AeroWGPUStoreOp_Store;
+            dsa.stencilClearValue = 0u;
+        }
+
         AeroWGPURenderPassDescriptor rpd{};
         rpd.label = rtSlot->desc.debugName;
         rpd.colorAttachmentCount = 1u;
         rpd.colorAttachments = &ca;
+        rpd.depthStencilAttachment = rtSlot->dsView ? &dsa : nullptr;
 
         activeRenderPass_ = procs_.CommandEncoderBeginRenderPass(enc, &rpd);
         activeRtStack_.push_back(rt);
@@ -1171,9 +1281,18 @@ public:
                     ca.view = view;
                     ca.loadOp = AeroWGPULoadOp_Load;
                     ca.storeOp = AeroWGPUStoreOp_Store;
+                    AeroWGPURenderPassDepthStencilAttachment dsa{};
+                    if (top->dsView) {
+                        dsa.view = top->dsView;
+                        dsa.depthLoadOp = AeroWGPULoadOp_Load;
+                        dsa.depthStoreOp = AeroWGPUStoreOp_Store;
+                        dsa.stencilLoadOp = AeroWGPULoadOp_Load;
+                        dsa.stencilStoreOp = AeroWGPUStoreOp_Store;
+                    }
                     AeroWGPURenderPassDescriptor rpd{};
                     rpd.colorAttachmentCount = 1u;
                     rpd.colorAttachments = &ca;
+                    rpd.depthStencilAttachment = top->dsView ? &dsa : nullptr;
                     activeRenderPass_ = procs_.CommandEncoderBeginRenderPass(enc, &rpd);
                 }
             }
@@ -1337,9 +1456,18 @@ public:
                     ca.view = view;
                     ca.loadOp = AeroWGPULoadOp_Load;
                     ca.storeOp = AeroWGPUStoreOp_Store;
+                    AeroWGPURenderPassDepthStencilAttachment dsa{};
+                    if (top->dsView) {
+                        dsa.view = top->dsView;
+                        dsa.depthLoadOp = AeroWGPULoadOp_Load;
+                        dsa.depthStoreOp = AeroWGPUStoreOp_Store;
+                        dsa.stencilLoadOp = AeroWGPULoadOp_Load;
+                        dsa.stencilStoreOp = AeroWGPUStoreOp_Store;
+                    }
                     AeroWGPURenderPassDescriptor rpd{};
                     rpd.colorAttachmentCount = 1u;
                     rpd.colorAttachments = &ca;
+                    rpd.depthStencilAttachment = top->dsView ? &dsa : nullptr;
                     activeRenderPass_ = procs_.CommandEncoderBeginRenderPass(enc, &rpd);
                 }
             }
@@ -1348,7 +1476,7 @@ public:
 
     void DrawBatch(const NativeCommandContext& ctx, const RenderBatchCommand& cmd) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!initialized_ || cmd.indexCount == 0u || cmd.vertexCount == 0u) return;
+        if (!initialized_ || cmd.vertexCount == 0u || (!cmd.isTriangleList && cmd.indexCount == 0u)) return;
 
         AeroWGPURenderPassEncoder pass = activeRenderPass_;
         if (!pass && ctx.backend == BackendKind::WebGPU && ctx.extraContext != nullptr) {
@@ -1356,17 +1484,21 @@ public:
         }
         if (!pass) return;
 
-        const std::size_t requiredQuads = std::max<std::size_t>(
-            (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
-            (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
-        if (!EnsureQuadIndexCapacityLocked(requiredQuads)) return;
+        if (!cmd.isTriangleList && !cmd.isIndexedDynamicMesh) {
+            const std::size_t requiredQuads = std::max<std::size_t>(
+                (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
+                (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
+            if (!EnsureQuadIndexCapacityLocked(requiredQuads)) return;
+        }
 
         std::uint32_t targetFmt = config_.defaultSwapChainFormat;
         std::uint32_t targetSamples = 1u;
+        bool targetHasStencil = false;
         if (!activeRtStack_.empty()) {
             if (const RenderTargetSlot* rt = FindRenderTargetLocked(activeRtStack_.back())) {
                 targetFmt = rt->wgpuFormat;
                 targetSamples = rt->sampleCount;
+                targetHasStencil = (rt->dsView != nullptr);
             }
         } else if (cmd.outputEncoding == OutputColorEncoding::HdrScRgb) {
             targetFmt = AeroWGPUTextureFormat_RGBA16Float;
@@ -1381,6 +1513,9 @@ public:
         pk.blendMode = static_cast<std::uint8_t>(ToInternalBlendMode(cmd.blendMode));
         pk.hasPerspective3D = cmd.hasPerspective3D;
         pk.sampleCount = targetSamples;
+        pk.stencilMode = static_cast<std::uint8_t>(cmd.stencilMode);
+        pk.stencilClipMask = static_cast<std::uint8_t>(cmd.stencilClipMask & 0xE0u);
+        pk.hasStencilAttachment = targetHasStencil || (cmd.stencilMode != StencilBatchMode::None);
         AeroWGPURenderPipeline pipeline = GetOrCreatePipelineLocked(pk);
         if (!pipeline) return;
 
@@ -1501,13 +1636,37 @@ public:
         } else {
             procs_.RenderPassEncoderSetVertexBuffer(pass, 1u, defaultClipWBuffer_, 0u, sizeof(float));
         }
-        procs_.RenderPassEncoderSetIndexBuffer(
-            pass,
-            quadIb_,
-            AeroWGPUIndexFormat_Uint32,
-            0u,
-            quadIbCapacity_ * 6u * sizeof(std::uint32_t));
-        procs_.RenderPassEncoderDrawIndexed(pass, cmd.indexCount, 1u, 0u, 0, 0u);
+        if (cmd.stencilMode != StencilBatchMode::None && procs_.RenderPassEncoderSetStencilReference) {
+            const std::uint32_t refVal = (cmd.stencilMode == StencilBatchMode::CoverAndZeroWinding ||
+                                          cmd.stencilMode == StencilBatchMode::ClearClipBit)
+                ? 0u
+                : static_cast<std::uint32_t>(cmd.stencilClipMask & 0xE0u);
+            procs_.RenderPassEncoderSetStencilReference(pass, refVal);
+        }
+        if (cmd.isTriangleList) {
+            if (procs_.RenderPassEncoderDraw) {
+                procs_.RenderPassEncoderDraw(pass, cmd.vertexCount, 1u, 0u, 0u);
+            }
+        } else if (cmd.isIndexedDynamicMesh) {
+            if (slot.dynIndexBuffer &&
+                slot.dynIndicesUsed >= cmd.dynamicIndexOffset + cmd.indexCount) {
+                procs_.RenderPassEncoderSetIndexBuffer(
+                    pass,
+                    slot.dynIndexBuffer,
+                    AeroWGPUIndexFormat_Uint16,
+                    cmd.dynamicIndexOffset * sizeof(std::uint16_t),
+                    cmd.indexCount * sizeof(std::uint16_t));
+                procs_.RenderPassEncoderDrawIndexed(pass, cmd.indexCount, 1u, 0u, 0, 0u);
+            }
+        } else {
+            procs_.RenderPassEncoderSetIndexBuffer(
+                pass,
+                quadIb_,
+                AeroWGPUIndexFormat_Uint32,
+                0u,
+                quadIbCapacity_ * 6u * sizeof(std::uint32_t));
+            procs_.RenderPassEncoderDrawIndexed(pass, cmd.indexCount, 1u, 0u, 0, 0u);
+        }
         drawBatchCount_ += 1u;
     }
 
@@ -1580,6 +1739,13 @@ private:
         std::vector<float> clipWStaging;
         bool clipWMapped = false;
 
+        AeroWGPUBuffer dynIndexBuffer = nullptr;
+        std::size_t dynIndexCapacityBytes = 0u;
+        std::size_t dynIndicesUsed = 0u;
+        std::size_t pendingDynIndexStart = 0u;
+        std::vector<std::uint16_t> dynIndexStaging;
+        bool dynIndexMapped = false;
+
         AeroWGPUBuffer uniformBuffer = nullptr;
         std::size_t uniformCapacityBytes = 0u;
         std::size_t uniformBytesUsed = 0u;
@@ -1612,6 +1778,8 @@ private:
         std::uint32_t wgpuFormat = AeroWGPUTextureFormat_Undefined;
         std::uint32_t sampleCount = 1u;
         AeroWGPUTextureView extView = nullptr;
+        AeroWGPUTexture dsTexture = nullptr;
+        AeroWGPUTextureView dsView = nullptr;
         TextureHandle colorTexture{};
     };
 
@@ -1699,6 +1867,8 @@ private:
         procs_.RenderPassEncoderSetViewport = reinterpret_cast<decltype(procs_.RenderPassEncoderSetViewport)>(loadSym("wgpuRenderPassEncoderSetViewport"));
         procs_.RenderPassEncoderSetScissorRect = reinterpret_cast<decltype(procs_.RenderPassEncoderSetScissorRect)>(loadSym("wgpuRenderPassEncoderSetScissorRect"));
         procs_.RenderPassEncoderDrawIndexed = reinterpret_cast<decltype(procs_.RenderPassEncoderDrawIndexed)>(loadSym("wgpuRenderPassEncoderDrawIndexed"));
+        procs_.RenderPassEncoderDraw = reinterpret_cast<decltype(procs_.RenderPassEncoderDraw)>(loadSym("wgpuRenderPassEncoderDraw"));
+        procs_.RenderPassEncoderSetStencilReference = reinterpret_cast<decltype(procs_.RenderPassEncoderSetStencilReference)>(loadSym("wgpuRenderPassEncoderSetStencilReference"));
         procs_.RenderPassEncoderEnd = reinterpret_cast<decltype(procs_.RenderPassEncoderEnd)>(loadSym("wgpuRenderPassEncoderEnd"));
         procs_.RenderPassEncoderRelease = reinterpret_cast<decltype(procs_.RenderPassEncoderRelease)>(loadSym("wgpuRenderPassEncoderRelease"));
         procs_.CommandBufferRelease = reinterpret_cast<decltype(procs_.CommandBufferRelease)>(loadSym("wgpuCommandBufferRelease"));
@@ -1826,6 +1996,23 @@ private:
         const std::size_t committedFloats = std::min(slot.pendingClipWStartFloats, slot.clipWStaging.size());
         if (committedFloats > 0u) {
             procs_.QueueWriteBuffer(queue_, slot.clipWBuffer, 0u, slot.clipWStaging.data(), committedFloats * kClipWStrideBytes);
+        }
+        ringGrowthCount_ += 1u;
+        return true;
+    }
+
+    bool ResizeDynIndexBufferLocked(FrameSlotData& slot, std::size_t newCapBytes) {
+        if (slot.dynIndexBuffer) {
+            slot.retiredBuffers.push_back(slot.dynIndexBuffer);
+            slot.dynIndexBuffer = nullptr;
+        }
+        AeroWGPUBufferDescriptor ibDesc{nullptr, "AeroRingDynIB_Grow", AeroWGPUBufferUsage_Index | AeroWGPUBufferUsage_CopyDst, newCapBytes, kAeroWGPUFalse};
+        slot.dynIndexBuffer = procs_.DeviceCreateBuffer(device_, &ibDesc);
+        if (!slot.dynIndexBuffer) return false;
+        slot.dynIndexCapacityBytes = newCapBytes;
+        const std::size_t committed = std::min(slot.pendingDynIndexStart, slot.dynIndexStaging.size());
+        if (committed > 0u) {
+            procs_.QueueWriteBuffer(queue_, slot.dynIndexBuffer, 0u, slot.dynIndexStaging.data(), committed * sizeof(std::uint16_t));
         }
         ringGrowthCount_ += 1u;
         return true;
@@ -2049,10 +2236,78 @@ private:
             }
         }
 
+        AeroWGPUDepthStencilState ds{};
+        const auto stMode = static_cast<StencilBatchMode>(key.stencilMode);
+        const std::uint32_t clipMask = static_cast<std::uint32_t>(key.stencilClipMask & 0xE0u);
+        bool disableColorWrite = false;
+        if (key.hasStencilAttachment) {
+            ds.format = AeroWGPUTextureFormat_Depth24PlusStencil8;
+            ds.depthWriteEnabled = kAeroWGPUFalse;
+            ds.depthCompare = AeroWGPUCompareFunction_Always;
+            ds.stencilReadMask = 0x00u;
+            ds.stencilWriteMask = 0x00u;
+            if (stMode != StencilBatchMode::None) {
+                constexpr std::uint32_t kWindMask = 0x1Fu;
+                switch (stMode) {
+                    case StencilBatchMode::FillNonZero:
+                        disableColorWrite = true;
+                        ds.stencilReadMask = clipMask;
+                        ds.stencilWriteMask = kWindMask;
+                        ds.stencilFront.compare = (clipMask != 0u) ? AeroWGPUCompareFunction_Equal : AeroWGPUCompareFunction_Always;
+                        ds.stencilFront.passOp = AeroWGPUStencilOperation_IncrementWrap;
+                        ds.stencilBack = ds.stencilFront;
+                        ds.stencilBack.passOp = AeroWGPUStencilOperation_DecrementWrap;
+                        break;
+                    case StencilBatchMode::FillEvenOdd:
+                        disableColorWrite = true;
+                        ds.stencilReadMask = clipMask;
+                        ds.stencilWriteMask = 0x01u;
+                        ds.stencilFront.compare = (clipMask != 0u) ? AeroWGPUCompareFunction_Equal : AeroWGPUCompareFunction_Always;
+                        ds.stencilFront.passOp = AeroWGPUStencilOperation_Invert;
+                        ds.stencilBack = ds.stencilFront;
+                        break;
+                    case StencilBatchMode::CoverAndZeroWinding:
+                        ds.stencilReadMask = kWindMask;
+                        ds.stencilWriteMask = kWindMask;
+                        ds.stencilFront.compare = AeroWGPUCompareFunction_NotEqual;
+                        ds.stencilFront.passOp = AeroWGPUStencilOperation_Zero;
+                        ds.stencilBack = ds.stencilFront;
+                        break;
+                    case StencilBatchMode::PromoteWindingToClip:
+                        disableColorWrite = true;
+                        ds.stencilReadMask = kWindMask;
+                        ds.stencilWriteMask = clipMask | kWindMask;
+                        ds.stencilFront.compare = AeroWGPUCompareFunction_NotEqual;
+                        ds.stencilFront.passOp = AeroWGPUStencilOperation_Replace;
+                        ds.stencilBack = ds.stencilFront;
+                        break;
+                    case StencilBatchMode::ClearClipBit:
+                        disableColorWrite = true;
+                        ds.stencilReadMask = 0x00u;
+                        ds.stencilWriteMask = clipMask;
+                        ds.stencilFront.compare = AeroWGPUCompareFunction_Always;
+                        ds.stencilFront.failOp = AeroWGPUStencilOperation_Zero;
+                        ds.stencilFront.depthFailOp = AeroWGPUStencilOperation_Zero;
+                        ds.stencilFront.passOp = AeroWGPUStencilOperation_Zero;
+                        ds.stencilBack = ds.stencilFront;
+                        break;
+                    case StencilBatchMode::TestClipOnly:
+                        ds.stencilReadMask = clipMask;
+                        ds.stencilWriteMask = 0x00u;
+                        ds.stencilFront.compare = (clipMask != 0u) ? AeroWGPUCompareFunction_Equal : AeroWGPUCompareFunction_Always;
+                        ds.stencilBack = ds.stencilFront;
+                        break;
+                    case StencilBatchMode::None:
+                    default:
+                        break;
+                }
+            }
+        }
+
         AeroWGPUColorTargetState colorTarget{};
         colorTarget.format = key.colorFormat;
         colorTarget.blend = useBlend ? &blend : nullptr;
-        colorTarget.writeMask = 0xFu;
+        colorTarget.writeMask = disableColorWrite ? 0u : 0xFu;
 
         AeroWGPUFragmentState frag{};
         frag.module = psMod;
@@ -2066,6 +2321,7 @@ private:
         rpd.vertex.entryPoint = "VSMain";
         rpd.vertex.bufferCount = 2u;
         rpd.vertex.buffers = vbLayouts;
+        rpd.depthStencil = key.hasStencilAttachment ? &ds : nullptr;
         rpd.multisample.count = std::max<std::uint32_t>(1u, key.sampleCount);
         rpd.fragment = &frag;
 
@@ -2319,6 +2575,10 @@ private:
                 if (procs_.BufferDestroy) procs_.BufferDestroy(slot.clipWBuffer);
                 if (procs_.BufferRelease) procs_.BufferRelease(slot.clipWBuffer);
             }
+            if (slot.dynIndexBuffer) {
+                if (procs_.BufferDestroy) procs_.BufferDestroy(slot.dynIndexBuffer);
+                if (procs_.BufferRelease) procs_.BufferRelease(slot.dynIndexBuffer);
+            }
             if (slot.uniformBuffer) {
                 if (procs_.BufferDestroy) procs_.BufferDestroy(slot.uniformBuffer);
                 if (procs_.BufferRelease) procs_.BufferRelease(slot.uniformBuffer);
@@ -2513,6 +2773,10 @@ float* WebGpuRenderDevice::MapClipW(std::size_t floatCount, std::size_t& outFloa
     return impl_->MapClipW(floatCount, outFloatOffset);
 }
 void WebGpuRenderDevice::UnmapClipW() { impl_->UnmapClipW(); }
+std::uint16_t* WebGpuRenderDevice::MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+    return impl_->MapDynamicIndices(indexCount, outIndexOffset);
+}
+void WebGpuRenderDevice::UnmapDynamicIndices() { impl_->UnmapDynamicIndices(); }
 void WebGpuRenderDevice::EndFrame() { impl_->EndFrame(); }
 TextureHandle WebGpuRenderDevice::CreateTexture(const TextureDesc& desc, const void* initialData) {
     return impl_->CreateTexture(desc, initialData);

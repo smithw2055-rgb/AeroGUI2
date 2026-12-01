@@ -274,6 +274,8 @@ struct RenderBatchCommand {
     std::size_t clipWFloatOffset = 0u;
     bool hasPerspective3D = false;
     bool isTriangleList = false;
+    bool isIndexedDynamicMesh = false;
+    std::size_t dynamicIndexOffset = 0u;
     StencilBatchMode stencilMode = StencilBatchMode::None;
     std::uint8_t stencilClipMask = 0u;
 
@@ -313,6 +315,12 @@ public:
     virtual void UnmapVertices() = 0;
     virtual float* MapClipW(std::size_t floatCount, std::size_t& outFloatOffset) = 0;
     virtual void UnmapClipW() = 0;
+    virtual std::uint16_t* MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+        (void)indexCount;
+        outIndexOffset = 0u;
+        return nullptr;
+    }
+    virtual void UnmapDynamicIndices() {}
     virtual void EndFrame() = 0;
 
     // 2. Texture & Offscreen RenderTarget management

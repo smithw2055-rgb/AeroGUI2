@@ -1,8 +1,15 @@
 #include "aero/visual/VisualTree.hpp"
+#include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/motion/MotionBinaryCodec.hpp"
+#include "aero/motion/RiveToMotionCompiler.hpp"
+#include "aero/foundation/IStreamProvider.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <utility>
 #include <realscript/semantic/Semantic.h>
@@ -234,6 +241,16 @@ void VisualWorld::DestroySubtreeDetached(VisualNodeId id) noexcept {
         (void)handleRegistry_->release(node->nativeHandle);
         node->nativeHandle = NativeHandle{};
     }
+    if (motionRuntime_ && node->motionInstanceIndex != 0xFFFFFFFFu && node->motionInstanceGen != 0u) {
+        motionInstanceToNode_.erase(node->motionInstanceIndex);
+        motionRuntime_->DestroyInstanceDeferred(
+            motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen});
+        node->motionInstanceIndex = 0xFFFFFFFFu;
+        node->motionInstanceGen = 0u;
+    }
+    motionBindings_.erase(id.index);
+    motionStageCameras_.erase(id.index);
+    stageLayerParallax_.erase(id.index);
     node->parent = VisualNodeId{};
     node->extras.reset();
     node->alive = false;
@@ -2492,6 +2509,681 @@ ObjectRef VisualWorld::GetConsumedDirtyBindingPropOwner(std::size_t idx) const n
     return node->scriptOwner;
 }
 
+motion::UnifiedMotionRuntime& VisualWorld::MotionRuntime() {
+    if (!motionRuntime_) {
+        motionRuntime_ = std::make_unique<motion::UnifiedMotionRuntime>();
+    }
+    return *motionRuntime_;
+}
+
+std::shared_ptr<const motion::MotionDocumentOwner> VisualWorld::ResolveMotionDocument(std::string_view assetPath) {
+    if (assetPath.empty()) {
+        return nullptr;
+    }
+    const std::string key(assetPath);
+    if (const auto it = motionDocCache_.find(key); it != motionDocCache_.end()) {
+        return it->second;
+    }
+
+    std::vector<std::uint8_t> rawBytes;
+    const std::uint8_t* dataPtr = nullptr;
+    std::size_t dataSize = 0u;
+
+    if (resourceStore_ != nullptr) {
+        if (IStreamProvider* sp = resourceStore_->StreamProvider()) {
+            if (auto stream = sp->OpenRead(assetPath)) {
+                const std::size_t sz = static_cast<std::size_t>(stream->Size());
+                if (sz > 4u && sz <= 64u * 1024u * 1024u) {
+                    if (const std::uint8_t* zc = stream->TryDataView()) {
+                        dataPtr = zc;
+                        dataSize = sz;
+                    } else {
+                        rawBytes.resize(sz);
+                        if (stream->Read(rawBytes.data(), sz) == sz) {
+                            dataPtr = rawBytes.data();
+                            dataSize = sz;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!dataPtr || dataSize == 0u) {
+        auto tryReadFile = [&](const std::filesystem::path& p) -> bool {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(p, ec)) {
+                return false;
+            }
+            std::ifstream ifs(p, std::ios::binary | std::ios::ate);
+            if (!ifs) {
+                return false;
+            }
+            const std::streamoff sz = ifs.tellg();
+            if (sz <= 4 || sz > 64 * 1024 * 1024) {
+                return false;
+            }
+            rawBytes.resize(static_cast<std::size_t>(sz));
+            ifs.seekg(0, std::ios::beg);
+            if (!ifs.read(reinterpret_cast<char*>(rawBytes.data()), sz)) {
+                rawBytes.clear();
+                return false;
+            }
+            dataPtr = rawBytes.data();
+            dataSize = rawBytes.size();
+            return true;
+        };
+
+        std::filesystem::path directPath(key);
+        bool loaded = tryReadFile(directPath);
+        if (!loaded && resourceStore_ != nullptr) {
+            const auto dirs = resourceStore_->AssetSearchDirectoriesSnapshot();
+            for (const std::string& dir : dirs) {
+                if (tryReadFile(std::filesystem::path(dir) / directPath)) {
+                    loaded = true;
+                    break;
+                }
+            }
+        }
+        (void)loaded;
+    }
+
+    if (!dataPtr || dataSize < 4u) {
+        return nullptr;
+    }
+
+    auto owner = std::make_shared<motion::MotionDocumentOwner>();
+    std::uint32_t magic = 0u;
+    std::memcpy(&magic, dataPtr, sizeof(magic));
+
+    bool ok = false;
+    if (magic == motion::kAmobMagic) {
+        ok = motion::DecodeAmobOwned(dataPtr, dataSize, *owner, nullptr);
+    } else if (dataPtr[0] == 'R' && dataPtr[1] == 'I' && dataPtr[2] == 'V' && dataPtr[3] == 'E') {
+        const motion::RiveCompileResult res = motion::CompileRiveBytesToMotion(dataPtr, dataSize, *owner);
+        ok = res.ok && owner->Valid();
+    }
+    if (!ok || !owner->Valid()) {
+        return nullptr;
+    }
+    motionDocCache_[key] = owner;
+    return owner;
+}
+
+bool VisualWorld::SetMotionDocument(
+    VisualNodeId id,
+    std::shared_ptr<const motion::MotionDocumentOwner> doc,
+    std::string_view artboardName,
+    std::string_view stateMachineName) {
+    VisualNode* node = GetNode(id);
+    if (!node || !doc || !doc->Valid()) {
+        return false;
+    }
+    if (node->kind != VisualKind::MotionScene) {
+        node->kind = VisualKind::MotionScene;
+    }
+
+    const motion::MotionDocumentView& v = doc->View();
+    if (v.artboards.empty()) {
+        return false;
+    }
+
+    std::uint32_t abIdx = 0u;
+    if (!artboardName.empty()) {
+        const std::uint64_t wantHash = motion::HashMotionName64(artboardName);
+        for (std::uint32_t i = 0u; i < v.artboards.size(); ++i) {
+            if (v.artboards[i].name.nameHash64 == wantHash && v.ResolveString(v.artboards[i].name) == artboardName) {
+                abIdx = i;
+                break;
+            }
+        }
+    }
+
+    const motion::MotionArtboardDef& ab = v.artboards[abIdx];
+    std::uint32_t smIdx = ab.defaultStateMachineIdx;
+    if (!stateMachineName.empty()) {
+        const std::uint64_t wantSmHash = motion::HashMotionName64(stateMachineName);
+        const std::uint32_t smBegin = ab.stateMachinesRange.offset;
+        const std::uint32_t smEnd = std::min<std::uint32_t>(
+            smBegin + ab.stateMachinesRange.count,
+            static_cast<std::uint32_t>(v.stateMachines.size()));
+        for (std::uint32_t i = smBegin; i < smEnd; ++i) {
+            if (v.stateMachines[i].name.nameHash64 == wantSmHash &&
+                v.ResolveString(v.stateMachines[i].name) == stateMachineName) {
+                smIdx = i;
+                break;
+            }
+        }
+    }
+
+    auto& rt = MotionRuntime();
+    if (node->motionInstanceIndex != 0xFFFFFFFFu && node->motionInstanceGen != 0u) {
+        motionInstanceToNode_.erase(node->motionInstanceIndex);
+        rt.DestroyInstanceDeferred(
+            motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen});
+    }
+    const motion::MotionInstanceHandle h = rt.CreateInstance(std::move(doc), abIdx, smIdx);
+    if (!h.IsValid()) {
+        node->motionInstanceIndex = 0xFFFFFFFFu;
+        node->motionInstanceGen = 0u;
+        return false;
+    }
+    node->motionInstanceIndex = h.index;
+    node->motionInstanceGen = h.generation;
+    motionInstanceToNode_[h.index] = id;
+
+    VisualMotionBinding& bind = motionBindings_[id.index];
+    bind.artboardName = std::string(artboardName);
+    bind.stateMachineName = std::string(stateMachineName);
+
+    MarkDirty(id, static_cast<VisualDirtyFlags>(VisualDirty_Layout | VisualDirty_Visual));
+    return true;
+}
+
+bool VisualWorld::SetMotionSource(
+    VisualNodeId id,
+    std::string_view assetPath,
+    std::string_view artboardName,
+    std::string_view stateMachineName) {
+    VisualNode* node = GetNode(id);
+    if (!node) {
+        return false;
+    }
+    auto doc = ResolveMotionDocument(assetPath);
+    if (!doc) {
+        return false;
+    }
+    VisualMotionBinding& bind = motionBindings_[id.index];
+    bind.source = std::string(assetPath);
+    return SetMotionDocument(id, std::move(doc), artboardName, stateMachineName);
+}
+
+bool VisualWorld::SetMotionStretch(
+    VisualNodeId id,
+    Stretch stretch,
+    StretchDirection dir,
+    std::uint32_t tintRgba) {
+    VisualNode* node = GetNode(id);
+    if (!node) {
+        return false;
+    }
+    VisualMotionBinding& bind = motionBindings_[id.index];
+    bind.stretch = stretch;
+    bind.stretchDir = dir;
+    bind.tintRgba = tintRgba;
+    MarkDirty(id, static_cast<VisualDirtyFlags>(VisualDirty_Layout | VisualDirty_Visual));
+    return true;
+}
+
+bool VisualWorld::SetMotionBool(VisualNodeId id, std::string_view inputName, bool value) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    if (!motionRuntime_->SetInputBoolByName(h, inputName, value)) {
+        return false;
+    }
+    MarkDirty(id, VisualDirty_Visual);
+    return true;
+}
+
+bool VisualWorld::SetMotionNumber(VisualNodeId id, std::string_view inputName, float value) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    if (!motionRuntime_->SetInputFloatByName(h, inputName, value)) {
+        return false;
+    }
+    MarkDirty(id, VisualDirty_Visual);
+    return true;
+}
+
+bool VisualWorld::FireMotionTrigger(VisualNodeId id, std::string_view triggerName) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    if (!motionRuntime_->FireTriggerByName(h, triggerName)) {
+        return false;
+    }
+    MarkDirty(id, VisualDirty_Visual);
+    return true;
+}
+
+bool VisualWorld::PlayMotionClip(VisualNodeId id, std::uint32_t clipIdx, float startTimeSec) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    if (!motionRuntime_->PlayClip(h, clipIdx, startTimeSec)) {
+        return false;
+    }
+    MarkDirty(id, VisualDirty_Visual);
+    return true;
+}
+
+bool VisualWorld::SetMotionPaused(VisualNodeId id, bool paused) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    return motionRuntime_->SetPaused(
+        motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen},
+        paused);
+}
+
+bool VisualWorld::SetMotionSpeed(VisualNodeId id, float speed) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    return motionRuntime_->SetSpeed(
+        motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen},
+        speed);
+}
+
+bool VisualWorld::SetMotionNodeTarget(VisualNodeId id, std::string_view nodeName, float x, float y) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const bool ok = motionRuntime_->SetNodePositionOverrideByName(
+        motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen},
+        nodeName, x, y);
+    if (ok) {
+        MarkDirty(id, VisualDirty_Visual);
+    }
+    return ok;
+}
+
+bool VisualWorld::ClearMotionNodeTarget(VisualNodeId id, std::string_view nodeName) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const bool ok = motionRuntime_->ClearNodePositionOverrideByName(
+        motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen},
+        nodeName);
+    if (ok) {
+        MarkDirty(id, VisualDirty_Visual);
+    }
+    return ok;
+}
+
+bool VisualWorld::GetMotionNaturalSize(VisualNodeId id, float& outWidth, float& outHeight) const noexcept {
+    outWidth = 0.0f;
+    outHeight = 0.0f;
+    const VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    const motion::MotionDocumentView* doc = motionRuntime_->GetDocumentView(h);
+    const std::uint32_t abIdx = motionRuntime_->GetArtboardIndex(h);
+    if (!doc || abIdx >= doc->artboards.size()) {
+        return false;
+    }
+    outWidth = doc->artboards[abIdx].width;
+    outHeight = doc->artboards[abIdx].height;
+    return outWidth > 0.0f && outHeight > 0.0f;
+}
+
+bool VisualWorld::GetMotionNodeTransform(
+    VisualNodeId id,
+    std::string_view nodeName,
+    float& outX,
+    float& outY,
+    float& outRotRad,
+    float& outSx,
+    float& outSy) const noexcept {
+    const VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    std::uint32_t localIdx = motion::kMotionInvalidIndex;
+    if (!motionRuntime_->GetNodeIndexByName(h, nodeName, localIdx)) {
+        return false;
+    }
+    return motionRuntime_->GetEvaluatedWorldTransform(h, localIdx, outX, outY, outRotRad, outSx, outSy);
+}
+
+const VisualMotionBinding* VisualWorld::GetMotionBinding(VisualNodeId id) const noexcept {
+    const auto it = motionBindings_.find(id.index);
+    return (it != motionBindings_.end()) ? &it->second : nullptr;
+}
+
+std::size_t VisualWorld::PumpMotionEvents() {
+    if (!motionRuntime_) {
+        return 0u;
+    }
+    const std::size_t cnt = motionRuntime_->EventCount();
+    if (cnt == 0u) {
+        return 0u;
+    }
+    const motion::MotionFiredEvent* evs = motionRuntime_->EventsData();
+    std::size_t pumped = 0u;
+    for (std::size_t i = 0u; i < cnt; ++i) {
+        const motion::MotionFiredEvent& src = evs[i];
+        VisualMotionEvent out{};
+        if (const auto it = motionInstanceToNode_.find(src.source.index); it != motionInstanceToNode_.end()) {
+            const VisualNode* n = GetNode(it->second);
+            if (n && n->motionInstanceIndex == src.source.index && n->motionInstanceGen == src.source.generation) {
+                out.nodeId = it->second;
+            }
+        }
+        out.eventId = src.eventId;
+        out.intArg = src.intArg;
+        out.floatArg = src.floatArg;
+        out.name = std::string(motionRuntime_->ResolveEventString(src.source, src.name));
+        out.stringArg = std::string(motionRuntime_->ResolveEventString(src.source, src.stringArg));
+        if (motionEventCallback_) {
+            motionEventCallback_(out);
+        }
+        pendingMotionEvents_.push_back(std::move(out));
+        ++pumped;
+    }
+    motionRuntime_->ClearEvents();
+    return pumped;
+}
+
+std::size_t VisualWorld::BeginConsumeMotionEvents() {
+    consumedMotionEvents_.clear();
+    if (!pendingMotionEvents_.empty()) {
+        consumedMotionEvents_.swap(pendingMotionEvents_);
+    }
+    return consumedMotionEvents_.size();
+}
+
+const VisualMotionEvent* VisualWorld::GetConsumedMotionEvent(std::size_t idx) const noexcept {
+    return (idx < consumedMotionEvents_.size()) ? &consumedMotionEvents_[idx] : nullptr;
+}
+
+ObjectRef VisualWorld::GetConsumedMotionEventOwner(std::size_t idx) const noexcept {
+    if (idx >= consumedMotionEvents_.size()) {
+        return ObjectRef{};
+    }
+    const VisualNode* node = GetNode(consumedMotionEvents_[idx].nodeId);
+    return (node && node->hasScriptOwner) ? node->scriptOwner : ObjectRef{};
+}
+
+bool VisualWorld::SetStageCamera(VisualNodeId stageId, float camX, float camY, float zoom, float rotDeg) {
+    VisualNode* node = GetNode(stageId);
+    if (!node) {
+        return false;
+    }
+    if (node->kind != VisualKind::MotionStage) {
+        node->kind = VisualKind::MotionStage;
+    }
+    VisualMotionStageCamera& cam = motionStageCameras_[stageId.index];
+    const float safeX = std::isfinite(camX) ? camX : 0.0f;
+    const float safeY = std::isfinite(camY) ? camY : 0.0f;
+    const float safeZoom = (std::isfinite(zoom) && zoom > 1e-3f) ? std::clamp(zoom, 0.01f, 64.0f) : 1.0f;
+    const float safeRot = std::isfinite(rotDeg) ? rotDeg : 0.0f;
+    if (std::fabs(cam.cameraX - safeX) <= 1e-6f &&
+        std::fabs(cam.cameraY - safeY) <= 1e-6f &&
+        std::fabs(cam.zoom - safeZoom) <= 1e-6f &&
+        std::fabs(cam.rotationDeg - safeRot) <= 1e-6f) {
+        return true;
+    }
+    cam.cameraX = safeX;
+    cam.cameraY = safeY;
+    cam.zoom = safeZoom;
+    cam.rotationDeg = safeRot;
+    MarkDirty(stageId, static_cast<VisualDirtyFlags>(VisualDirty_Transform | VisualDirty_Visual));
+    return true;
+}
+
+bool VisualWorld::SetStageLayerParallax(VisualNodeId childId, float parallaxX, float parallaxY) {
+    VisualNode* node = GetNode(childId);
+    if (!node) {
+        return false;
+    }
+    const float px = std::isfinite(parallaxX) ? parallaxX : 1.0f;
+    const float py = std::isfinite(parallaxY) ? parallaxY : 1.0f;
+    stageLayerParallax_[childId.index] = {px, py};
+    MarkDirty(childId, static_cast<VisualDirtyFlags>(VisualDirty_Transform | VisualDirty_Visual));
+    return true;
+}
+
+std::pair<float, float> VisualWorld::GetStageLayerParallax(VisualNodeId childId) const noexcept {
+    const auto it = stageLayerParallax_.find(childId.index);
+    return (it != stageLayerParallax_.end()) ? it->second : std::pair<float, float>{1.0f, 1.0f};
+}
+
+Matrix2D VisualWorld::ComputeStageCameraMatrix(
+    VisualNodeId stageId,
+    float parallaxX,
+    float parallaxY) const noexcept {
+    const VisualNode* node = GetNode(stageId);
+    const auto it = motionStageCameras_.find(stageId.index);
+    if (!node || it == motionStageCameras_.end()) {
+        return Matrix2D::Identity();
+    }
+    const VisualMotionStageCamera& cam = it->second;
+    const float pivX = node->layout.layoutRect.width * cam.pivotNormX;
+    const float pivY = node->layout.layoutRect.height * cam.pivotNormY;
+    const float rad = -cam.rotationDeg * (3.14159265358979323846f / 180.0f);
+    const float c = std::cos(rad) * cam.zoom;
+    const float s = std::sin(rad) * cam.zoom;
+    const float cx = cam.cameraX * parallaxX;
+    const float cy = cam.cameraY * parallaxY;
+    // Maps world (wx, wy) -> stage-local screen (sx, sy):
+    // p' = R(-rot) * S(zoom) * (p - cam) + pivot
+    const float tx = pivX - (c * cx - s * cy);
+    const float ty = pivY - (s * cx + c * cy);
+    return Matrix2D{c, -s, s, c, tx, ty};
+}
+
+Point VisualWorld::StageWorldToScreen(VisualNodeId stageId, Point worldPt) const noexcept {
+    const VisualNode* node = GetNode(stageId);
+    if (!node) {
+        return worldPt;
+    }
+    const Matrix2D camM = ComputeStageCameraMatrix(stageId, 1.0f, 1.0f);
+    const Matrix2D total = Matrix2D::Multiply(node->layout.worldTransform, camM);
+    return total.TransformPoint(worldPt);
+}
+
+Point VisualWorld::StageScreenToWorld(VisualNodeId stageId, Point screenPt) const noexcept {
+    const VisualNode* node = GetNode(stageId);
+    if (!node) {
+        return screenPt;
+    }
+    const Matrix2D camM = ComputeStageCameraMatrix(stageId, 1.0f, 1.0f);
+    const Matrix2D total = Matrix2D::Multiply(node->layout.worldTransform, camM);
+    Matrix2D inv{};
+    if (!total.TryInvert(inv)) {
+        return screenPt;
+    }
+    return inv.TransformPoint(screenPt);
+}
+
+namespace {
+
+[[nodiscard]] Matrix2D ComputeMotionArtboardToWorldMatrix(
+    const VisualWorld& world,
+    const VisualNode& node) noexcept {
+    const auto* rt = world.MotionRuntimeIfCreated();
+    if (!rt || node.motionInstanceIndex == 0xFFFFFFFFu) {
+        return node.layout.worldTransform;
+    }
+    float natW = 0.0f, natH = 0.0f;
+    if (!world.GetMotionNaturalSize(node.id, natW, natH) || natW <= 0.0f || natH <= 0.0f) {
+        return node.layout.worldTransform;
+    }
+    const Rect& lr = node.layout.layoutRect;
+    const float rw = (lr.width > 1e-3f) ? lr.width : natW;
+    const float rh = (lr.height > 1e-3f) ? lr.height : natH;
+    const VisualMotionBinding* bind = world.GetMotionBinding(node.id);
+    const Stretch st = bind ? bind->stretch : Stretch::Uniform;
+    float sx = rw / natW;
+    float sy = rh / natH;
+    float ox = lr.x;
+    float oy = lr.y;
+    if (st == Stretch::None) {
+        sx = 1.0f;
+        sy = 1.0f;
+        ox = lr.x + (rw - natW) * 0.5f;
+        oy = lr.y + (rh - natH) * 0.5f;
+    } else if (st == Stretch::Uniform) {
+        const float s = std::min(sx, sy);
+        sx = s;
+        sy = s;
+        ox = lr.x + (rw - natW * s) * 0.5f;
+        oy = lr.y + (rh - natH * s) * 0.5f;
+    } else if (st == Stretch::UniformToFill) {
+        const float s = std::max(sx, sy);
+        sx = s;
+        sy = s;
+        ox = lr.x + (rw - natW * s) * 0.5f;
+        oy = lr.y + (rh - natH * s) * 0.5f;
+    }
+    const Matrix2D abToNode{sx, 0.0f, 0.0f, sy, ox, oy};
+    return Matrix2D::Multiply(node.layout.worldTransform, abToNode);
+}
+
+} // namespace
+
+std::size_t VisualWorld::QueryMotionOverlaps(
+    VisualNodeId stageOrRootId,
+    std::uint16_t layerMask,
+    std::uint8_t roleA,
+    std::uint8_t roleB,
+    std::vector<VisualMotionOverlapHit>& outHits) const {
+    outHits.clear();
+    if (!motionRuntime_) {
+        return 0u;
+    }
+    const VisualNodeId startId = stageOrRootId.IsValid() ? stageOrRootId : rootId_;
+    if (!startId.IsValid()) {
+        return 0u;
+    }
+
+    struct TaggedCollider {
+        VisualNodeId nodeId{};
+        motion::MotionWorldCollider col{};
+    };
+    std::vector<TaggedCollider> listA;
+    std::vector<TaggedCollider> listB;
+    std::vector<motion::MotionWorldCollider> scratch;
+    std::vector<VisualNodeId> stack;
+    stack.push_back(startId);
+
+    while (!stack.empty()) {
+        const VisualNodeId nid = stack.back();
+        stack.pop_back();
+        const VisualNode* n = GetNode(nid);
+        if (!n || n->layout.visibility != Visibility::Visible) {
+            continue;
+        }
+        if (n->kind == VisualKind::MotionScene &&
+            n->motionInstanceIndex != 0xFFFFFFFFu &&
+            n->motionInstanceGen != 0u) {
+            const Matrix2D abWorld = ComputeMotionArtboardToWorldMatrix(*this, *n);
+            scratch.clear();
+            motionRuntime_->CollectWorldColliders(
+                motion::MotionInstanceHandle{n->motionInstanceIndex, n->motionInstanceGen},
+                abWorld.m00, abWorld.m01, abWorld.m10, abWorld.m11, abWorld.tx, abWorld.ty,
+                scratch);
+            for (const auto& c : scratch) {
+                if ((c.layerMask & layerMask) == 0u) {
+                    continue;
+                }
+                if (roleA == 0xFFu || c.role == roleA) {
+                    listA.push_back(TaggedCollider{nid, c});
+                }
+                if (roleB == 0xFFu || c.role == roleB) {
+                    listB.push_back(TaggedCollider{nid, c});
+                }
+            }
+        }
+        for (const VisualNodeId cid : n->children) {
+            stack.push_back(cid);
+        }
+    }
+
+    const bool sameRole = (roleA == roleB);
+    for (std::size_t i = 0u; i < listA.size(); ++i) {
+        const std::size_t jStart = sameRole ? (i + 1u) : 0u;
+        for (std::size_t j = jStart; j < listB.size(); ++j) {
+            if (listA[i].nodeId == listB[j].nodeId) {
+                continue; // Do not self-collide colliders on the same actor
+            }
+            float cx = 0.0f, cy = 0.0f, pen = 0.0f;
+            if (motion::UnifiedMotionRuntime::TestColliderOverlap(listA[i].col, listB[j].col, cx, cy, pen)) {
+                VisualMotionOverlapHit hit{};
+                hit.nodeA = listA[i].nodeId;
+                hit.nodeB = listB[j].nodeId;
+                hit.colliderIdxA = listA[i].col.colliderIdx;
+                hit.colliderIdxB = listB[j].col.colliderIdx;
+                hit.nameA = std::string(listA[i].col.name);
+                hit.nameB = std::string(listB[j].col.name);
+                hit.contactX = cx;
+                hit.contactY = cy;
+                hit.penetration = pen;
+                outHits.push_back(std::move(hit));
+            }
+        }
+    }
+    return outHits.size();
+}
+
+std::size_t VisualWorld::QueryMotionOverlapsCached(
+    VisualNodeId stageOrRootId,
+    std::uint16_t layerMask,
+    std::uint8_t roleA,
+    std::uint8_t roleB) {
+    return QueryMotionOverlaps(stageOrRootId, layerMask, roleA, roleB, lastMotionOverlapHits_);
+}
+
+const VisualMotionOverlapHit* VisualWorld::GetCachedMotionOverlap(std::size_t idx) const noexcept {
+    return (idx < lastMotionOverlapHits_.size()) ? &lastMotionOverlapHits_[idx] : nullptr;
+}
+
+ObjectRef VisualWorld::GetCachedMotionOverlapOwnerA(std::size_t idx) const noexcept {
+    if (idx >= lastMotionOverlapHits_.size()) return ObjectRef{};
+    const VisualNode* n = GetNode(lastMotionOverlapHits_[idx].nodeA);
+    return (n && n->hasScriptOwner) ? n->scriptOwner : ObjectRef{};
+}
+
+ObjectRef VisualWorld::GetCachedMotionOverlapOwnerB(std::size_t idx) const noexcept {
+    if (idx >= lastMotionOverlapHits_.size()) return ObjectRef{};
+    const VisualNode* n = GetNode(lastMotionOverlapHits_[idx].nodeB);
+    return (n && n->hasScriptOwner) ? n->scriptOwner : ObjectRef{};
+}
+
+bool VisualWorld::QueryMotionPointHit(
+    VisualNodeId motionNodeId,
+    Point worldPt,
+    std::uint16_t layerMask,
+    std::string& outColliderName) const {
+    outColliderName.clear();
+    const VisualNode* n = GetNode(motionNodeId);
+    if (!n || !motionRuntime_ || n->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const Matrix2D abWorld = ComputeMotionArtboardToWorldMatrix(*this, *n);
+    std::vector<motion::MotionWorldCollider> cols;
+    motionRuntime_->CollectWorldColliders(
+        motion::MotionInstanceHandle{n->motionInstanceIndex, n->motionInstanceGen},
+        abWorld.m00, abWorld.m01, abWorld.m10, abWorld.m11, abWorld.tx, abWorld.ty,
+        cols);
+    for (const auto& c : cols) {
+        if ((c.layerMask & layerMask) == 0u) continue;
+        if (motion::UnifiedMotionRuntime::TestPointInCollider(c, worldPt.x, worldPt.y)) {
+            outColliderName = std::string(c.name);
+            return true;
+        }
+    }
+    return false;
+}
+
 void VisualWorld::ClearDirtyFlags() noexcept {
     if (!structureDirty_ && !dirtyNodes_.empty() && dirtyNodes_.size() * 2u < nodes_.size()) {
         for (VisualNodeId id : dirtyNodes_) {
@@ -2547,6 +3239,17 @@ void VisualWorld::Clear() noexcept {
     liveObjectBoxCount_ = 0u;
     canvasDrawNodes_.clear();
     ecsBindings_.clear();
+    if (motionRuntime_) {
+        motionRuntime_.reset();
+    }
+    motionBindings_.clear();
+    motionInstanceToNode_.clear();
+    motionDocCache_.clear();
+    motionStageCameras_.clear();
+    stageLayerParallax_.clear();
+    pendingMotionEvents_.clear();
+    consumedMotionEvents_.clear();
+    lastMotionOverlapHits_.clear();
     for (auto& bucket : measureDepthBuckets_) {
         bucket.clear();
     }

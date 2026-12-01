@@ -153,11 +153,15 @@ inline constexpr VkFormat VK_FORMAT_ASTC_6x6_UNORM_BLOCK = 165;
 inline constexpr VkFormat VK_FORMAT_ASTC_6x6_SRGB_BLOCK = 166;
 inline constexpr VkFormat VK_FORMAT_ASTC_8x8_UNORM_BLOCK = 171;
 inline constexpr VkFormat VK_FORMAT_ASTC_8x8_SRGB_BLOCK = 172;
+inline constexpr VkFormat VK_FORMAT_S8_UINT = 127;
+inline constexpr VkFormat VK_FORMAT_D24_UNORM_S8_UINT = 129;
+inline constexpr VkFormat VK_FORMAT_D32_SFLOAT_S8_UINT = 130;
 
 // VkImageLayout
 inline constexpr VkImageLayout VK_IMAGE_LAYOUT_UNDEFINED = 0;
 inline constexpr VkImageLayout VK_IMAGE_LAYOUT_GENERAL = 1;
 inline constexpr VkImageLayout VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL = 2;
+inline constexpr VkImageLayout VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL = 3;
 inline constexpr VkImageLayout VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL = 5;
 inline constexpr VkImageLayout VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL = 6;
 inline constexpr VkImageLayout VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 7;
@@ -189,13 +193,19 @@ inline constexpr VkFlags VK_IMAGE_USAGE_TRANSFER_SRC_BIT = 0x00000001u;
 inline constexpr VkFlags VK_IMAGE_USAGE_TRANSFER_DST_BIT = 0x00000002u;
 inline constexpr VkFlags VK_IMAGE_USAGE_SAMPLED_BIT = 0x00000004u;
 inline constexpr VkFlags VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT = 0x00000010u;
+inline constexpr VkFlags VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT = 0x00000020u;
 inline constexpr VkFlags VK_IMAGE_ASPECT_COLOR_BIT = 0x00000001u;
+inline constexpr VkFlags VK_IMAGE_ASPECT_DEPTH_BIT = 0x00000002u;
+inline constexpr VkFlags VK_IMAGE_ASPECT_STENCIL_BIT = 0x00000004u;
 
 inline constexpr std::uint32_t VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT = 0x00000001u;
 inline constexpr std::uint32_t VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT = 0x00000080u;
+inline constexpr std::uint32_t VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT = 0x00000200u;
 inline constexpr std::uint32_t VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT = 0x00001000u;
 
 inline constexpr VkFlags VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT = 0x00000001u;
+inline constexpr VkFlags VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT = 0x00000100u;
+inline constexpr VkFlags VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT = 0x00000200u;
 inline constexpr VkFlags VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT = 0x00000400u;
 inline constexpr VkFlags VK_PIPELINE_STAGE_TRANSFER_BIT = 0x00001000u;
 inline constexpr VkFlags VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT = 0x00002000u;
@@ -205,6 +215,8 @@ inline constexpr VkFlags VK_PIPELINE_STAGE_ALL_COMMANDS_BIT = 0x00010000u;
 
 inline constexpr VkFlags VK_ACCESS_COLOR_ATTACHMENT_READ_BIT = 0x00000080u;
 inline constexpr VkFlags VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT = 0x00000100u;
+inline constexpr VkFlags VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT = 0x00000200u;
+inline constexpr VkFlags VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT = 0x00000400u;
 inline constexpr VkFlags VK_ACCESS_TRANSFER_READ_BIT = 0x00000800u;
 inline constexpr VkFlags VK_ACCESS_TRANSFER_WRITE_BIT = 0x00001000u;
 inline constexpr VkFlags VK_ACCESS_SHADER_READ_BIT = 0x00000020u;
@@ -232,6 +244,18 @@ inline constexpr std::uint32_t VK_BLEND_FACTOR_DST_COLOR = 4u;
 inline constexpr std::uint32_t VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR = 3u;
 inline constexpr std::uint32_t VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA = 7u;
 inline constexpr std::uint32_t VK_BLEND_OP_ADD = 0u;
+
+inline constexpr std::uint32_t VK_COMPARE_OP_NEVER = 0u;
+inline constexpr std::uint32_t VK_COMPARE_OP_EQUAL = 2u;
+inline constexpr std::uint32_t VK_COMPARE_OP_NOT_EQUAL = 5u;
+inline constexpr std::uint32_t VK_COMPARE_OP_ALWAYS = 7u;
+
+inline constexpr std::uint32_t VK_STENCIL_OP_KEEP = 0u;
+inline constexpr std::uint32_t VK_STENCIL_OP_ZERO = 1u;
+inline constexpr std::uint32_t VK_STENCIL_OP_REPLACE = 2u;
+inline constexpr std::uint32_t VK_STENCIL_OP_INVERT = 5u;
+inline constexpr std::uint32_t VK_STENCIL_OP_INCREMENT_AND_WRAP = 6u;
+inline constexpr std::uint32_t VK_STENCIL_OP_DECREMENT_AND_WRAP = 7u;
 
 inline constexpr std::uint32_t VK_FILTER_NEAREST = 0u;
 inline constexpr std::uint32_t VK_FILTER_LINEAR = 1u;
@@ -1259,6 +1283,7 @@ using PFN_vkCmdSetScissor = void (AERO_VKAPI*)(VkCommandBuffer, std::uint32_t, s
 using PFN_vkCmdBindDescriptorSets = void (AERO_VKAPI*)(VkCommandBuffer, std::uint32_t, VkPipelineLayout, std::uint32_t, std::uint32_t, const VkDescriptorSet*, std::uint32_t, const std::uint32_t*);
 using PFN_vkCmdBindIndexBuffer = void (AERO_VKAPI*)(VkCommandBuffer, VkBuffer, VkDeviceSize, std::uint32_t);
 using PFN_vkCmdBindVertexBuffers = void (AERO_VKAPI*)(VkCommandBuffer, std::uint32_t, std::uint32_t, const VkBuffer*, const VkDeviceSize*);
+using PFN_vkCmdDraw = void (AERO_VKAPI*)(VkCommandBuffer, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t);
 using PFN_vkCmdDrawIndexed = void (AERO_VKAPI*)(VkCommandBuffer, std::uint32_t, std::uint32_t, std::uint32_t, std::int32_t, std::uint32_t);
 using PFN_vkCmdCopyBuffer = void (AERO_VKAPI*)(VkCommandBuffer, VkBuffer, VkBuffer, std::uint32_t, const VkBufferCopy*);
 using PFN_vkCmdCopyBufferToImage = void (AERO_VKAPI*)(VkCommandBuffer, VkBuffer, VkImage, VkImageLayout, std::uint32_t, const VkBufferImageCopy*);

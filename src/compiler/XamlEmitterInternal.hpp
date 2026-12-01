@@ -542,6 +542,11 @@ private:
     std::string_view riveVar,
     std::ostringstream& out,
     int indent);
+    void EmitMotionInput(
+    const XamlNode& node,
+    std::string_view motionVar,
+    std::ostringstream& out,
+    int indent);
     void EmitInputBindings(
     const XamlNode& ibNode,
     std::string_view ownerVar,

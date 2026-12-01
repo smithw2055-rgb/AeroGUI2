@@ -500,8 +500,8 @@ void TestUnifiedSamplesDllAndViewerDualModes() {
     std::string catErr;
     Require(aero::AeroAppHost::ListSamplesInAssemblyDll(dstSamplesDll, catalog, &catErr),
         "ListSamplesInAssemblyDll failed: " + catErr);
-    Require(catalog.size() == 28u,
-        "Expected 28 packaged samples (23 legacy + 5 V3) in aerogui_samples.dll, got " +
+    Require(catalog.size() == 29u,
+        "Expected 29 packaged samples (24 top-level incl. MotionGameDemo + 5 V3) in aerogui_samples.dll, got " +
             std::to_string(catalog.size()));
 
     const fs::path savedCwd = fs::current_path(ec);

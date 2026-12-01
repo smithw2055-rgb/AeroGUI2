@@ -129,6 +129,9 @@ public class Panel : FrameworkElement {
     public Panel() : base(VisualKind.Box) {
         SyncInteractiveFlags();
     }
+    protected Panel(VisualKind kind) : base(kind) {
+        SyncInteractiveFlags();
+    }
     public override string GetTypeName() { return "Panel"; }
 
     protected override bool IsSelfHitTestSolid() {

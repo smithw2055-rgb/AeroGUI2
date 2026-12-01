@@ -1,4 +1,5 @@
 #include "aero/app/AeroAppHost.hpp"
+#include "aero/visual/UnifiedMotionRuntime.hpp"
 #include "aero/app/AppBootstrap.hpp"
 
 #include <algorithm>
@@ -2469,8 +2470,20 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
         ranFlushThisFrame = true;
     }
 
-    // 6. VisualAnimationEngine tick + async UI tasks
+    // 6. VisualAnimationEngine + UnifiedMotionRuntime tick + async UI tasks
     const std::size_t uiTasksStepped = domains_.stepAllUiTasks(interpreter_.get(), aotContext_.get());
+    bool motionStillActive = false;
+    if (auto* motionRt = world_.MotionRuntimeIfCreated()) {
+        if (motionRt->HasActiveMotion()) {
+            (void)motionRt->StepDeterministic(dt, nullptr);
+            if (world_.PumpMotionEvents() > 0u) {
+                pendingScriptSync_ = true;
+            }
+            desktopHost_.NotifyDirtyObjects();
+        }
+        motionRt->FlushDeferredDestroys();
+        motionStillActive = motionRt->HasActiveMotion();
+    }
     if (animEngine_.HasActiveAnimations()) {
         if (animEngine_.Tick(dt, world_)) {
             desktopHost_.NotifyDirtyLayout();
@@ -2483,7 +2496,7 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
             FlushBindings();
             ranFlushThisFrame = true;
         }
-        const bool stillActive = animEngine_.HasActiveAnimations();
+        const bool stillActive = animEngine_.HasActiveAnimations() || motionStillActive;
         desktopHost_.SetActiveAnimations(stillActive);
         if (!stillActive) {
             pendingScriptSync_ = true;
@@ -2496,7 +2509,7 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
             desktopHost_.NotifyDirtyLayout();
         }
     } else {
-        desktopHost_.SetActiveAnimations(false);
+        desktopHost_.SetActiveAnimations(motionStillActive);
         if (uiTasksStepped > 0u || pendingScriptSync_ || scriptWakeRequested_) {
             logTrace("FlushBindings");
             FlushBindings();
@@ -2940,10 +2953,12 @@ std::uint64_t AeroAppHost::RunWindowedLoop(std::uint64_t maxFrames) {
                 scheduledWaitMs = static_cast<std::int32_t>(std::clamp<long long>(remMs, 1, 60000));
             }
         }
+        const bool motionActiveForIdle =
+            world_.MotionRuntimeIfCreated() != nullptr && world_.MotionRuntimeIfCreated()->HasActiveMotion();
         const bool idleAllowed =
             desktopHost_.CanSleepIdle() && !static_cast<bool>(simTickCallback_) &&
             !wakeBeforePump && !renderWakeBeforePump &&
-            !scheduledWakeDue && !animEngine_.HasActiveAnimations();
+            !scheduledWakeDue && !animEngine_.HasActiveAnimations() && !motionActiveForIdle;
         if (idleAllowed) {
             hasLastActiveTick = false;
             if (!scheduledWakeAt_.has_value()) {

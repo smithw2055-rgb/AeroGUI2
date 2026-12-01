@@ -135,6 +135,8 @@ public enum VisualKind {
     Image = 2,
     Vector = 3,
     CanvasDraw = 4,
+    MotionScene = 5,
+    MotionStage = 6,
 }
 
 public enum LayoutMode {
@@ -488,6 +490,8 @@ public static class EnumConvert {
             case VisualKind.Image: return 2;
             case VisualKind.Vector: return 3;
             case VisualKind.CanvasDraw: return 4;
+            case VisualKind.MotionScene: return 5;
+            case VisualKind.MotionStage: return 6;
         }
         return 0;
     }

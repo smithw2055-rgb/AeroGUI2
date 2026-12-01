@@ -286,6 +286,9 @@ struct PsoKey {
     std::uint32_t sampleCount = 1u;
     bool useLegacyRenderPass = false;
     std::uint64_t externalRenderPass = 0u;
+    std::uint8_t stencilMode = 0u;
+    std::uint8_t stencilClipMask = 0u;
+    bool hasStencilAttachment = false;
 
     bool operator==(const PsoKey& o) const noexcept {
         return pipeline == o.pipeline &&
@@ -295,7 +298,10 @@ struct PsoKey {
                hasPerspective3D == o.hasPerspective3D &&
                sampleCount == o.sampleCount &&
                useLegacyRenderPass == o.useLegacyRenderPass &&
-               externalRenderPass == o.externalRenderPass;
+               externalRenderPass == o.externalRenderPass &&
+               stencilMode == o.stencilMode &&
+               stencilClipMask == o.stencilClipMask &&
+               hasStencilAttachment == o.hasStencilAttachment;
     }
 };
 
@@ -309,6 +315,9 @@ struct PsoKeyHash {
         h = h * 1315423911u ^ static_cast<std::size_t>(k.sampleCount);
         h = h * 1315423911u ^ static_cast<std::size_t>(k.useLegacyRenderPass ? 1u : 0u);
         h = h * 1315423911u ^ std::hash<std::uint64_t>{}(k.externalRenderPass);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.stencilMode);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.stencilClipMask);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.hasStencilAttachment ? 1u : 0u);
         return h;
     }
 };
@@ -340,9 +349,13 @@ struct RenderPassKey {
     VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
     std::uint32_t sampleCount = 1u;
     bool clearOnLoad = true;
+    bool hasStencil = false;
+    bool clearStencil = false;
 
     bool operator==(const RenderPassKey& o) const noexcept {
-        return format == o.format && sampleCount == o.sampleCount && clearOnLoad == o.clearOnLoad;
+        return format == o.format && sampleCount == o.sampleCount &&
+               clearOnLoad == o.clearOnLoad && hasStencil == o.hasStencil &&
+               clearStencil == o.clearStencil;
     }
 };
 
@@ -350,7 +363,9 @@ struct RenderPassKeyHash {
     std::size_t operator()(const RenderPassKey& k) const noexcept {
         return static_cast<std::size_t>(k.format) * 1315423911u ^
                (static_cast<std::size_t>(k.sampleCount) << 4u) ^
-               static_cast<std::size_t>(k.clearOnLoad ? 1u : 0u);
+               static_cast<std::size_t>(k.clearOnLoad ? 1u : 0u) ^
+               (static_cast<std::size_t>(k.hasStencil ? 1u : 0u) << 1u) ^
+               (static_cast<std::size_t>(k.clearStencil ? 1u : 0u) << 2u);
     }
 };
 
@@ -568,8 +583,10 @@ public:
         }
         slot.vertexSlices.clear();
         slot.clipWSlices.clear();
+        slot.dynamicIndexSlices.clear();
         slot.virtualVertexCursor = 0u;
         slot.virtualClipWCursorFloats = 0u;
+        slot.virtualDynamicIndexCursor = 0u;
 
         for (VkDescriptorPool dp : slot.descPools) {
             if (dp && pfnResetDescriptorPool_) {
@@ -656,6 +673,37 @@ public:
     }
 
     void UnmapClipW() {}
+
+    std::uint16_t* MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        outIndexOffset = 0u;
+        if (!initialized_ || indexCount == 0u) {
+            return nullptr;
+        }
+        FrameSlotData& slot = slots_[activeSlot_];
+        const std::size_t byteCount = indexCount * sizeof(std::uint16_t);
+        const std::size_t alignedBytes = (byteCount + 15u) & ~std::size_t{15u};
+        const std::size_t virtualStart = (slot.virtualDynamicIndexCursor * sizeof(std::uint16_t) + 15u) & ~std::size_t{15u};
+
+        std::size_t pageIdx = 0u;
+        std::size_t pageOffset = 0u;
+        if (!AllocateSlotRingMemoryLocked(slot, alignedBytes, 16u, pageIdx, pageOffset)) {
+            return nullptr;
+        }
+
+        MappedSlice slice{};
+        slice.virtualStart = virtualStart;
+        slice.sizeBytes = alignedBytes;
+        slice.pageIdx = pageIdx;
+        slice.pageOffset = pageOffset;
+        slot.dynamicIndexSlices.push_back(slice);
+
+        outIndexOffset = virtualStart / sizeof(std::uint16_t);
+        slot.virtualDynamicIndexCursor = (virtualStart + alignedBytes) / sizeof(std::uint16_t);
+        return reinterpret_cast<std::uint16_t*>(slot.pages[pageIdx].cpuPtr + pageOffset);
+    }
+
+    void UnmapDynamicIndices() {}
 
     void EndFrameWithSemaphores(
         std::uint64_t waitSemaphore,
@@ -880,6 +928,36 @@ public:
             rt.extLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             rt.committedExtLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             rt.colorTexture = TextureHandle::Invalid();
+            rt.dsImage = VK_NULL_HANDLE;
+            rt.dsMemory = VK_NULL_HANDLE;
+            rt.dsView = VK_NULL_HANDLE;
+            if (desc.needStencil && stencilVkFormat_ != VK_FORMAT_UNDEFINED) {
+                VkImage dsImage = VK_NULL_HANDLE;
+                VkDeviceMemory dsMemory = VK_NULL_HANDLE;
+                VkImageView dsView = VK_NULL_HANDLE;
+                if (CreateImageAndMemoryLocked(
+                        desc.width, desc.height, 1u, stencilVkFormat_, 0u,
+                        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, dsImage, dsMemory)) {
+                    VkImageViewCreateInfo ivci{};
+                    ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                    ivci.image = dsImage;
+                    ivci.viewType = 1u;
+                    ivci.format = stencilVkFormat_;
+                    ivci.subresourceRange.aspectMask = (stencilVkFormat_ == VK_FORMAT_S8_UINT)
+                        ? VK_IMAGE_ASPECT_STENCIL_BIT
+                        : (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+                    ivci.subresourceRange.levelCount = 1u;
+                    ivci.subresourceRange.layerCount = 1u;
+                    if (pfnCreateImageView_(device_, &ivci, nullptr, &dsView) == VK_SUCCESS && dsView != VK_NULL_HANDLE) {
+                        rt.dsImage = dsImage;
+                        rt.dsMemory = dsMemory;
+                        rt.dsView = dsView;
+                    } else {
+                        pfnDestroyImage_(device_, dsImage, nullptr);
+                        pfnFreeMemory_(device_, dsMemory, nullptr);
+                    }
+                }
+            }
             rt.framebuffers.clear();
             return RenderTargetHandle{MakeHandleId(rtIdx0 + 1u, rt.generation)};
         }
@@ -930,6 +1008,35 @@ public:
         tSlot.desc.isSrgb = IsSrgbTextureFormat(desc.format);
         const TextureHandle texHandle{MakeHandleId(texIdx0 + 1u, tSlot.generation)};
 
+        VkImage dsImage = VK_NULL_HANDLE;
+        VkDeviceMemory dsMemory = VK_NULL_HANDLE;
+        VkImageView dsView = VK_NULL_HANDLE;
+        if (desc.needStencil && stencilVkFormat_ != VK_FORMAT_UNDEFINED) {
+            if (CreateImageAndMemoryLocked(
+                    desc.width, desc.height, 1u, stencilVkFormat_, 0u,
+                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, dsImage, dsMemory)) {
+                VkImageViewCreateInfo ivci{};
+                ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                ivci.image = dsImage;
+                ivci.viewType = 1u; // 2D
+                ivci.format = stencilVkFormat_;
+                ivci.subresourceRange.aspectMask = (stencilVkFormat_ == VK_FORMAT_S8_UINT)
+                    ? VK_IMAGE_ASPECT_STENCIL_BIT
+                    : (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+                ivci.subresourceRange.baseMipLevel = 0u;
+                ivci.subresourceRange.levelCount = 1u;
+                ivci.subresourceRange.baseArrayLayer = 0u;
+                ivci.subresourceRange.layerCount = 1u;
+                if (pfnCreateImageView_(device_, &ivci, nullptr, &dsView) != VK_SUCCESS || dsView == VK_NULL_HANDLE) {
+                    pfnDestroyImage_(device_, dsImage, nullptr);
+                    pfnFreeMemory_(device_, dsMemory, nullptr);
+                    dsImage = VK_NULL_HANDLE;
+                    dsMemory = VK_NULL_HANDLE;
+                    dsView = VK_NULL_HANDLE;
+                }
+            }
+        }
+
         const std::uint32_t rtIdx0 = AllocateRenderTargetSlotLocked();
         RenderTargetSlot& rt = renderTargets_[rtIdx0];
         rt.alive = true;
@@ -941,6 +1048,9 @@ public:
         rt.extView = VK_NULL_HANDLE;
         rt.extLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         rt.committedExtLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        rt.dsImage = dsImage;
+        rt.dsMemory = dsMemory;
+        rt.dsView = dsView;
         rt.colorTexture = texHandle;
         rt.framebuffers.clear();
         return RenderTargetHandle{MakeHandleId(rtIdx0 + 1u, rt.generation)};
@@ -974,6 +1084,17 @@ public:
             if (slot.extView != VK_NULL_HANDLE) {
                 QueuePendingHandleReleaseLocked(slot.extView, 0u, 0u, 0u);
                 slot.extView = VK_NULL_HANDLE;
+            }
+            if (slot.dsImage != VK_NULL_HANDLE || slot.dsMemory != VK_NULL_HANDLE || slot.dsView != VK_NULL_HANDLE) {
+                PendingRelease pr{};
+                pr.image = slot.dsImage;
+                pr.memory = slot.dsMemory;
+                pr.view1 = slot.dsView;
+                pr.retireFrame = currentFrameNumber_ + kFrameSlotCount;
+                pendingReleases_.push_back(pr);
+                slot.dsImage = VK_NULL_HANDLE;
+                slot.dsMemory = VK_NULL_HANDLE;
+                slot.dsView = VK_NULL_HANDLE;
             }
             slot.extImage = VK_NULL_HANDLE;
             texToDestroy = slot.colorTexture;
@@ -1160,10 +1281,11 @@ public:
         entry.sampleCount = rtSlot->sampleCount;
         entry.image = rtImg;
         entry.view = rtView;
+        entry.dsView = rtSlot->dsView;
         entry.isExternalBackbuffer = rtSlot->isExternalBackbuffer;
         activePassStack_.push_back(entry);
 
-        BeginPassOnEntryLocked(cb, *rtSlot, entry, clear.clearColor, clear.color);
+        BeginPassOnEntryLocked(cb, *rtSlot, entry, clear.clearColor, clear.color, clear.clearStencil);
     }
 
     void EndOffscreenPass(
@@ -1407,7 +1529,7 @@ public:
 
     void DrawBatch(const NativeCommandContext& ctx, const RenderBatchCommand& cmd) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!initialized_ || cmd.indexCount == 0u || cmd.vertexCount == 0u) {
+        if (!initialized_ || cmd.vertexCount == 0u || (!cmd.isTriangleList && cmd.indexCount == 0u)) {
             return;
         }
         VkCommandBuffer cb = ResolveCommandBufferLocked(ctx);
@@ -1415,11 +1537,13 @@ public:
             return;
         }
 
-        const std::size_t requiredQuads = std::max<std::size_t>(
-            (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
-            (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
-        if (!EnsureQuadIndexCapacityLocked(requiredQuads)) {
-            return;
+        if (!cmd.isTriangleList && !cmd.isIndexedDynamicMesh) {
+            const std::size_t requiredQuads = std::max<std::size_t>(
+                (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
+                (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
+            if (!EnsureQuadIndexCapacityLocked(requiredQuads)) {
+                return;
+            }
         }
 
         FrameSlotData& slot = slots_[activeSlot_];
@@ -1505,6 +1629,10 @@ public:
         pk.sampleCount = activeSamples;
         pk.useLegacyRenderPass = usingExternalRp ? true : !useDynamicRendering_;
         pk.externalRenderPass = usingExternalRp ? config_.externalRenderPass : 0u;
+        pk.stencilMode = static_cast<std::uint8_t>(cmd.stencilMode);
+        pk.stencilClipMask = static_cast<std::uint8_t>(cmd.stencilClipMask & 0xE0u);
+        pk.hasStencilAttachment = (!activePassStack_.empty() && activePassStack_.back().dsView != VK_NULL_HANDLE) ||
+                                  (cmd.stencilMode != StencilBatchMode::None);
 
         VkPipeline pso = GetOrCreatePsoLocked(pk);
         if (pso == VK_NULL_HANDLE) {
@@ -1604,8 +1732,21 @@ public:
         const VkBuffer vbs[2]{vb0, vb1};
         const VkDeviceSize vOffs[2]{vb0Off, vb1Off};
         pfnCmdBindVertexBuffers_(cb, 0u, 2u, vbs, vOffs);
-        pfnCmdBindIndexBuffer_(cb, quadIb_, 0u, 1u); // VK_INDEX_TYPE_UINT32
-        pfnCmdDrawIndexed_(cb, cmd.indexCount, 1u, 0u, 0, 0u);
+        if (cmd.isTriangleList) {
+            if (pfnCmdDraw_) {
+                pfnCmdDraw_(cb, cmd.vertexCount, 1u, 0u, 0u);
+            }
+        } else if (cmd.isIndexedDynamicMesh) {
+            VkBuffer dynIb = VK_NULL_HANDLE;
+            VkDeviceSize dynIbOff = 0u;
+            if (ResolveDynamicIndexSliceLocked(slot, cmd.dynamicIndexOffset, dynIb, dynIbOff)) {
+                pfnCmdBindIndexBuffer_(cb, dynIb, dynIbOff, 0u); // VK_INDEX_TYPE_UINT16
+                pfnCmdDrawIndexed_(cb, cmd.indexCount, 1u, 0u, 0, 0u);
+            }
+        } else {
+            pfnCmdBindIndexBuffer_(cb, quadIb_, 0u, 1u); // VK_INDEX_TYPE_UINT32
+            pfnCmdDrawIndexed_(cb, cmd.indexCount, 1u, 0u, 0, 0u);
+        }
         drawBatchCount_ += 1u;
     }
 
@@ -1979,8 +2120,10 @@ private:
         std::size_t descPoolCursor = 0u;
         std::vector<MappedSlice> vertexSlices;
         std::vector<MappedSlice> clipWSlices;
+        std::vector<MappedSlice> dynamicIndexSlices;
         std::size_t virtualVertexCursor = 0u;
         std::size_t virtualClipWCursorFloats = 0u;
+        std::size_t virtualDynamicIndexCursor = 0u;
     };
 
     struct PendingRelease {
@@ -2053,6 +2196,9 @@ private:
         VkImageView extView = VK_NULL_HANDLE;
         VkImageLayout extLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         VkImageLayout committedExtLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkImage dsImage = VK_NULL_HANDLE;
+        VkDeviceMemory dsMemory = VK_NULL_HANDLE;
+        VkImageView dsView = VK_NULL_HANDLE;
         TextureHandle colorTexture{};
         std::unordered_map<VkRenderPass, VkFramebuffer> framebuffers;
     };
@@ -2076,6 +2222,7 @@ private:
         std::uint32_t sampleCount = 1u;
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        VkImageView dsView = VK_NULL_HANDLE;
         bool isExternalBackbuffer = false;
     };
 
@@ -2500,6 +2647,7 @@ private:
         pfnCmdBindDescriptorSets_ = GetDevProc<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets");
         pfnCmdBindIndexBuffer_ = GetDevProc<PFN_vkCmdBindIndexBuffer>("vkCmdBindIndexBuffer");
         pfnCmdBindVertexBuffers_ = GetDevProc<PFN_vkCmdBindVertexBuffers>("vkCmdBindVertexBuffers");
+        pfnCmdDraw_ = GetDevProc<PFN_vkCmdDraw>("vkCmdDraw");
         pfnCmdDrawIndexed_ = GetDevProc<PFN_vkCmdDrawIndexed>("vkCmdDrawIndexed");
         pfnCmdCopyBuffer_ = GetDevProc<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
         pfnCmdCopyBufferToImage_ = GetDevProc<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage");
@@ -2879,7 +3027,7 @@ private:
         outPage = UploadPage{};
         if (!CreateBufferAndMemoryLocked(
                 capacityBytes,
-                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 outPage.buffer,
                 outPage.memory)) {
@@ -3473,41 +3621,64 @@ private:
     [[nodiscard]] VkRenderPass GetOrCreateLegacyRenderPassLocked(
         VkFormat format,
         std::uint32_t sampleCount,
-        bool clearOnLoad) {
-        RenderPassKey key{format, std::max<std::uint32_t>(1u, sampleCount), clearOnLoad};
+        bool clearOnLoad,
+        bool hasStencil = false,
+        bool clearStencil = false) {
+        RenderPassKey key{format, std::max<std::uint32_t>(1u, sampleCount), clearOnLoad, hasStencil, clearStencil};
         if (auto it = renderPassCache_.find(key); it != renderPassCache_.end()) {
             return it->second;
         }
 
-        VkAttachmentDescription att{};
-        att.format = format;
-        att.samples = key.sampleCount;
-        att.loadOp = clearOnLoad ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-        att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        att.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        att.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkAttachmentDescription atts[2]{};
+        atts[0].format = format;
+        atts[0].samples = key.sampleCount;
+        atts[0].loadOp = clearOnLoad ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        atts[0].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        atts[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
         VkAttachmentReference colorRef{};
         colorRef.attachment = 0u;
         colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
+        VkAttachmentReference dsRef{};
+        dsRef.attachment = 1u;
+        dsRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+        std::uint32_t attCount = 1u;
+        if (hasStencil && stencilVkFormat_ != VK_FORMAT_UNDEFINED) {
+            atts[1].format = stencilVkFormat_;
+            atts[1].samples = key.sampleCount;
+            atts[1].loadOp = 2u; // DONT_CARE
+            atts[1].storeOp = 1u; // DONT_CARE
+            atts[1].stencilLoadOp = clearStencil ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+            atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+            atts[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            atts[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            attCount = 2u;
+        }
+
         VkSubpassDescription subpass{};
         subpass.pipelineBindPoint = 0u;
         subpass.colorAttachmentCount = 1u;
         subpass.pColorAttachments = &colorRef;
+        subpass.pDepthStencilAttachment = (attCount == 2u) ? &dsRef : nullptr;
 
         VkSubpassDependency dep{};
         dep.srcSubpass = VK_SUBPASS_EXTERNAL;
         dep.dstSubpass = 0u;
-        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           (attCount == 2u ? (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT) : 0u);
+        dep.dstStageMask = dep.srcStageMask;
+        dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            (attCount == 2u ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0u);
+        dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            (attCount == 2u ? (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT) : 0u);
 
         VkRenderPassCreateInfo rpci{};
         rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-        rpci.attachmentCount = 1u;
-        rpci.pAttachments = &att;
+        rpci.attachmentCount = attCount;
+        rpci.pAttachments = atts;
         rpci.subpassCount = 1u;
         rpci.pSubpasses = &subpass;
         rpci.dependencyCount = 1u;
@@ -3525,16 +3696,18 @@ private:
         RenderTargetSlot& rtSlot,
         VkRenderPass rp,
         VkImageView view,
+        VkImageView dsView,
         std::uint32_t width,
         std::uint32_t height) {
         if (auto it = rtSlot.framebuffers.find(rp); it != rtSlot.framebuffers.end()) {
             return it->second;
         }
+        const VkImageView views[2]{view, dsView};
         VkFramebufferCreateInfo fbci{};
         fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
         fbci.renderPass = rp;
-        fbci.attachmentCount = 1u;
-        fbci.pAttachments = &view;
+        fbci.attachmentCount = (dsView != VK_NULL_HANDLE) ? 2u : 1u;
+        fbci.pAttachments = views;
         fbci.width = width;
         fbci.height = height;
         fbci.layers = 1u;
@@ -3551,7 +3724,9 @@ private:
         RenderTargetSlot& rtSlot,
         const ActivePassEntry& entry,
         bool clearColor,
-        const Color& color) {
+        const Color& color,
+        bool clearStencil = false) {
+        const bool hasStencil = (entry.dsView != VK_NULL_HANDLE && stencilVkFormat_ != VK_FORMAT_UNDEFINED);
         if (useDynamicRendering_) {
             VkRenderingAttachmentInfo colorAtt{};
             colorAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -3564,32 +3739,51 @@ private:
             colorAtt.clearValue.color.float32[2] = color.b;
             colorAtt.clearValue.color.float32[3] = color.a;
 
+            VkRenderingAttachmentInfo stencilAtt{};
+            if (hasStencil) {
+                stencilAtt.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                stencilAtt.imageView = entry.dsView;
+                stencilAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                stencilAtt.loadOp = clearStencil ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+                stencilAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                stencilAtt.clearValue.depthStencil = {1.0f, 0u};
+            }
+
             VkRenderingInfo ri{};
             ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
             ri.renderArea = {{0, 0}, {entry.width, entry.height}};
             ri.layerCount = 1u;
             ri.colorAttachmentCount = 1u;
             ri.pColorAttachments = &colorAtt;
+            if (hasStencil) {
+                ri.pStencilAttachment = &stencilAtt;
+                if (stencilVkFormat_ != VK_FORMAT_S8_UINT) {
+                    ri.pDepthAttachment = &stencilAtt;
+                }
+            }
             pfnCmdBeginRendering_(cb, &ri);
         } else {
-            const VkRenderPass rp = GetOrCreateLegacyRenderPassLocked(entry.format, entry.sampleCount, clearColor);
+            const VkRenderPass rp = GetOrCreateLegacyRenderPassLocked(
+                entry.format, entry.sampleCount, clearColor, hasStencil, clearStencil);
             if (rp == VK_NULL_HANDLE) return;
-            const VkFramebuffer fb = GetOrCreateFramebufferLocked(rtSlot, rp, entry.view, entry.width, entry.height);
+            const VkFramebuffer fb = GetOrCreateFramebufferLocked(
+                rtSlot, rp, entry.view, hasStencil ? entry.dsView : VK_NULL_HANDLE, entry.width, entry.height);
             if (fb == VK_NULL_HANDLE) return;
 
-            VkClearValue clearVal{};
-            clearVal.color.float32[0] = color.r;
-            clearVal.color.float32[1] = color.g;
-            clearVal.color.float32[2] = color.b;
-            clearVal.color.float32[3] = color.a;
+            VkClearValue clearVals[2]{};
+            clearVals[0].color.float32[0] = color.r;
+            clearVals[0].color.float32[1] = color.g;
+            clearVals[0].color.float32[2] = color.b;
+            clearVals[0].color.float32[3] = color.a;
+            clearVals[1].depthStencil = {1.0f, 0u};
 
             VkRenderPassBeginInfo rpbi{};
             rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
             rpbi.renderPass = rp;
             rpbi.framebuffer = fb;
             rpbi.renderArea = {{0, 0}, {entry.width, entry.height}};
-            rpbi.clearValueCount = clearColor ? 1u : 0u;
-            rpbi.pClearValues = clearColor ? &clearVal : nullptr;
+            rpbi.clearValueCount = hasStencil ? 2u : (clearColor ? 1u : 0u);
+            rpbi.pClearValues = (rpbi.clearValueCount > 0u) ? clearVals : nullptr;
             pfnCmdBeginRenderPass_(cb, &rpbi, 0u);
         }
         const VkViewport vp{0.0f, 0.0f, static_cast<float>(entry.width), static_cast<float>(entry.height), 0.0f, 1.0f};
@@ -3727,9 +3921,77 @@ private:
 
         VkPipelineDepthStencilStateCreateInfo ds{};
         ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+        const auto stMode = static_cast<StencilBatchMode>(key.stencilMode);
+        const std::uint32_t clipMask = static_cast<std::uint32_t>(key.stencilClipMask & 0xE0u);
+        bool disableColorWrite = false;
+        if (stMode != StencilBatchMode::None) {
+            constexpr std::uint32_t kWindMask = 0x1Fu;
+            ds.stencilTestEnable = VK_TRUE;
+            ds.front.failOp = VK_STENCIL_OP_KEEP;
+            ds.front.depthFailOp = VK_STENCIL_OP_KEEP;
+            ds.front.passOp = VK_STENCIL_OP_KEEP;
+            ds.front.compareOp = VK_COMPARE_OP_ALWAYS;
+            ds.front.reference = clipMask;
+            ds.back = ds.front;
+            switch (stMode) {
+                case StencilBatchMode::FillNonZero:
+                    disableColorWrite = true;
+                    ds.front.compareMask = clipMask;
+                    ds.front.writeMask = kWindMask;
+                    ds.front.compareOp = (clipMask != 0u) ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_ALWAYS;
+                    ds.front.passOp = VK_STENCIL_OP_INCREMENT_AND_WRAP;
+                    ds.back = ds.front;
+                    ds.back.passOp = VK_STENCIL_OP_DECREMENT_AND_WRAP;
+                    break;
+                case StencilBatchMode::FillEvenOdd:
+                    disableColorWrite = true;
+                    ds.front.compareMask = clipMask;
+                    ds.front.writeMask = 0x01u;
+                    ds.front.compareOp = (clipMask != 0u) ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_ALWAYS;
+                    ds.front.passOp = VK_STENCIL_OP_INVERT;
+                    ds.back = ds.front;
+                    break;
+                case StencilBatchMode::CoverAndZeroWinding:
+                    ds.front.compareMask = kWindMask;
+                    ds.front.writeMask = kWindMask;
+                    ds.front.reference = 0u;
+                    ds.front.compareOp = VK_COMPARE_OP_NOT_EQUAL;
+                    ds.front.passOp = VK_STENCIL_OP_ZERO;
+                    ds.back = ds.front;
+                    break;
+                case StencilBatchMode::PromoteWindingToClip:
+                    disableColorWrite = true;
+                    ds.front.compareMask = kWindMask;
+                    ds.front.writeMask = clipMask | kWindMask;
+                    ds.front.compareOp = VK_COMPARE_OP_NOT_EQUAL;
+                    ds.front.passOp = VK_STENCIL_OP_REPLACE;
+                    ds.back = ds.front;
+                    break;
+                case StencilBatchMode::ClearClipBit:
+                    disableColorWrite = true;
+                    ds.front.compareMask = 0x00u;
+                    ds.front.writeMask = clipMask;
+                    ds.front.reference = 0u;
+                    ds.front.compareOp = VK_COMPARE_OP_ALWAYS;
+                    ds.front.failOp = VK_STENCIL_OP_ZERO;
+                    ds.front.depthFailOp = VK_STENCIL_OP_ZERO;
+                    ds.front.passOp = VK_STENCIL_OP_ZERO;
+                    ds.back = ds.front;
+                    break;
+                case StencilBatchMode::TestClipOnly:
+                    ds.front.compareMask = clipMask;
+                    ds.front.writeMask = 0x00u;
+                    ds.front.compareOp = (clipMask != 0u) ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_ALWAYS;
+                    ds.back = ds.front;
+                    break;
+                case StencilBatchMode::None:
+                default:
+                    break;
+            }
+        }
 
         VkPipelineColorBlendAttachmentState cba{};
-        cba.colorWriteMask = 0xFu;
+        cba.colorWriteMask = disableColorWrite ? 0u : 0xFu;
         if (key.blendMode == static_cast<std::uint8_t>(InternalBlendMode::Opaque)) {
             cba.blendEnable = VK_FALSE;
         } else {
@@ -3779,6 +4041,12 @@ private:
         dynRendInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
         dynRendInfo.colorAttachmentCount = 1u;
         dynRendInfo.pColorAttachmentFormats = &key.vkFormat;
+        if (key.hasStencilAttachment && stencilVkFormat_ != VK_FORMAT_UNDEFINED) {
+            dynRendInfo.stencilAttachmentFormat = stencilVkFormat_;
+            if (stencilVkFormat_ != VK_FORMAT_S8_UINT) {
+                dynRendInfo.depthAttachmentFormat = stencilVkFormat_;
+            }
+        }
 
         VkRenderPass rp = VK_NULL_HANDLE;
         std::uint32_t subpass = 0u;
@@ -3786,7 +4054,7 @@ private:
             rp = key.externalRenderPass;
             subpass = config_.externalSubpass;
         } else if (key.useLegacyRenderPass) {
-            rp = GetOrCreateLegacyRenderPassLocked(key.vkFormat, key.sampleCount, true);
+            rp = GetOrCreateLegacyRenderPassLocked(key.vkFormat, key.sampleCount, true, key.hasStencilAttachment, false);
             if (rp == VK_NULL_HANDLE) return VK_NULL_HANDLE;
         }
 
@@ -3952,6 +4220,23 @@ private:
         return false;
     }
 
+    bool ResolveDynamicIndexSliceLocked(
+        const FrameSlotData& slot,
+        std::size_t indexOffset,
+        VkBuffer& outBuf,
+        VkDeviceSize& outOff) const noexcept {
+        const std::size_t virtualOffset = indexOffset * sizeof(std::uint16_t);
+        for (const auto& s : slot.dynamicIndexSlices) {
+            if (virtualOffset >= s.virtualStart && virtualOffset < s.virtualStart + s.sizeBytes) {
+                const UploadPage& p = slot.pages[s.pageIdx];
+                outBuf = p.buffer;
+                outOff = static_cast<VkDeviceSize>(s.pageOffset + (virtualOffset - s.virtualStart));
+                return true;
+            }
+        }
+        return false;
+    }
+
     void PopulateCapsLocked() {
         auto formatSampled = [&](VkFormat fmt) -> bool {
             if (!pfnGetPhysicalDeviceFormatProperties_) return false;
@@ -3980,7 +4265,24 @@ private:
         caps_.supportsBc4To5 = formatSampled(VK_FORMAT_BC4_UNORM_BLOCK) && formatSampled(VK_FORMAT_BC5_UNORM_BLOCK);
         caps_.supportsBc6To7 = formatSampled(VK_FORMAT_BC6H_UFLOAT_BLOCK) && formatSampled(VK_FORMAT_BC7_UNORM_BLOCK);
         caps_.supportsAstc = formatSampled(VK_FORMAT_ASTC_4x4_UNORM_BLOCK);
+        auto formatDepthStencil = [&](VkFormat fmt) -> bool {
+            if (!pfnGetPhysicalDeviceFormatProperties_) return false;
+            VkFormatProperties fp{};
+            pfnGetPhysicalDeviceFormatProperties_(physicalDevice_, fmt, &fp);
+            return (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0u;
+        };
+        if (formatDepthStencil(VK_FORMAT_D24_UNORM_S8_UINT)) {
+            stencilVkFormat_ = VK_FORMAT_D24_UNORM_S8_UINT;
+        } else if (formatDepthStencil(VK_FORMAT_D32_SFLOAT_S8_UINT)) {
+            stencilVkFormat_ = VK_FORMAT_D32_SFLOAT_S8_UINT;
+        } else if (formatDepthStencil(VK_FORMAT_S8_UINT)) {
+            stencilVkFormat_ = VK_FORMAT_S8_UINT;
+        } else {
+            stencilVkFormat_ = VK_FORMAT_UNDEFINED;
+        }
+
         caps_.supportsCustomShaders = true;
+        caps_.supportsGpuVectorStencil = (stencilVkFormat_ != VK_FORMAT_UNDEFINED);
         caps_.requiresGrayscaleSdfText = false;
         caps_.maxFramesInFlight = kFrameSlotCount;
         const std::uint32_t hwMaxTex = (physProps_.limits.maxImageDimension2D > 0u)
@@ -4427,6 +4729,7 @@ private:
     PFN_vkCmdBindDescriptorSets pfnCmdBindDescriptorSets_ = nullptr;
     PFN_vkCmdBindIndexBuffer pfnCmdBindIndexBuffer_ = nullptr;
     PFN_vkCmdBindVertexBuffers pfnCmdBindVertexBuffers_ = nullptr;
+    PFN_vkCmdDraw pfnCmdDraw_ = nullptr;
     PFN_vkCmdDrawIndexed pfnCmdDrawIndexed_ = nullptr;
     PFN_vkCmdCopyBuffer pfnCmdCopyBuffer_ = nullptr;
     PFN_vkCmdCopyBufferToImage pfnCmdCopyBufferToImage_ = nullptr;
@@ -4452,6 +4755,7 @@ private:
     VkBuffer quadIb_ = VK_NULL_HANDLE;
     VkDeviceMemory quadIbMemory_ = VK_NULL_HANDLE;
     std::size_t quadIbCapacity_ = 0u;
+    VkFormat stencilVkFormat_ = VK_FORMAT_UNDEFINED;
 
     std::array<VkShaderModule, 3> builtinVsModules_{};
     std::array<VkShaderModule, 3> builtinPsModules_{};
@@ -4508,6 +4812,10 @@ float* VulkanRenderDevice::MapClipW(std::size_t floatCount, std::size_t& outFloa
     return impl_->MapClipW(floatCount, outFloatOffset);
 }
 void VulkanRenderDevice::UnmapClipW() { impl_->UnmapClipW(); }
+std::uint16_t* VulkanRenderDevice::MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+    return impl_->MapDynamicIndices(indexCount, outIndexOffset);
+}
+void VulkanRenderDevice::UnmapDynamicIndices() { impl_->UnmapDynamicIndices(); }
 void VulkanRenderDevice::EndFrame() { impl_->EndFrameWithSemaphores(0u, 0u, 0u); }
 void VulkanRenderDevice::EndFrameWithSemaphores(
     std::uint64_t waitSemaphore,

@@ -895,7 +895,7 @@ bool IsXamlEventAttribute(std::string_view prop) {
         "KeyDown", "KeyUp", "MouseDown", "MouseUp", "MouseEnter", "MouseLeave",
         "MouseLeftButtonDown", "MouseLeftButtonUp", "MouseRightButtonDown",
         "MouseRightButtonUp", "MouseMove", "RequestNavigate", "Expanded",
-        "Collapsed", "Opened", "Closed", "DragDelta", "PasswordChanged"
+        "Collapsed", "Opened", "Closed", "DragDelta", "PasswordChanged", "MotionEvent"
     };
     return kEvents.count(prop) > 0;
 }
@@ -930,7 +930,10 @@ bool IsXamlDirectUIProperty(std::string_view prop) {
         "Password", "PasswordChar",
         "LineHeight", "CharacterSpacing", "MaxLines",
         "IsDirectionReversed", "IsTabStop", "TabIndex", "ViewportSize", "MaxDropDownHeight",
-        "FontStyle", "IsItemsHost", "FlowDirection", "ItemWidth", "ItemHeight", "Cursor"
+        "FontStyle", "IsItemsHost", "FlowDirection", "ItemWidth", "ItemHeight", "Cursor",
+        "Artboard", "StateMachine", "IsPaused", "Speed",
+        "TargetNode", "FollowRotation", "FollowScale", "OffsetX", "OffsetY",
+        "CameraX", "CameraY", "CameraZoom", "CameraRotation"
     };
     return kProps.count(prop) > 0;
 }
@@ -971,7 +974,7 @@ bool IsXamlPanelType(std::string_view typeName) {
     static const std::unordered_set<std::string_view> kPanels = {
         "Panel", "Grid", "StackPanel", "VirtualizingStackPanel", "VirtualizingUniformGrid",
         "VirtualizingWrapGrid", "TabPanel", "ToolBarPanel", "DockPanel", "WrapPanel",
-        "ToolBarOverflowPanel", "UniformGrid", "Canvas"
+        "ToolBarOverflowPanel", "UniformGrid", "Canvas", "MotionStage"
     };
     if (kPanels.count(typeName) > 0) return true;
     if (gActiveSemanticSchema != nullptr) {
@@ -1089,7 +1092,8 @@ bool IsXamlKnownUIElementType(std::string_view typeName) {
         "UIElement", "FrameworkElement", "Decorator", "Border", "BoxShadow",
         "Viewbox", "LayoutScaler", "TextBlock", "Image", "ContentPresenter",
         "ScrollContentPresenter", "Track", "TickBar", "Popup", "CustomDrawElement",
-        "GridViewHeaderRowPresenter", "GridViewRowPresenter"
+        "GridViewHeaderRowPresenter", "GridViewRowPresenter",
+        "MotionView", "MotionInput", "MotionSlot"
     };
     if (kOtherUi.count(typeName) > 0) return true;
     if (gActiveSemanticSchema != nullptr) {
@@ -1186,10 +1190,11 @@ bool IsXamlDirectUIPropertyFor(std::string_view targetType, std::string_view pro
     }
     if (prop == "Stretch") {
         return targetType == "Viewbox" || targetType == "LayoutScaler" ||
-               targetType == "Image" || IsXamlShapeType(targetType);
+               targetType == "Image" || targetType == "MotionView" || IsXamlShapeType(targetType);
     }
     if (prop == "StretchDirection") {
-        return targetType == "Viewbox" || targetType == "LayoutScaler" || targetType == "Image";
+        return targetType == "Viewbox" || targetType == "LayoutScaler" ||
+               targetType == "Image" || targetType == "MotionView";
     }
     if (prop == "Text" || prop == "TextWrapping" || prop == "TextAlignment" || prop == "MaxLines") {
         return targetType == "TextBlock" || targetType == "TextBox";
@@ -1206,7 +1211,17 @@ bool IsXamlDirectUIPropertyFor(std::string_view targetType, std::string_view pro
     }
     if (prop == "Password" || prop == "PasswordChar") return targetType == "PasswordBox";
     if (prop == "Source") {
-        return targetType == "Image";
+        return targetType == "Image" || targetType == "MotionView";
+    }
+    if (prop == "Artboard" || prop == "StateMachine" || prop == "IsPaused" || prop == "Speed") {
+        return targetType == "MotionView";
+    }
+    if (prop == "TargetNode" || prop == "FollowRotation" || prop == "FollowScale" ||
+        prop == "OffsetX" || prop == "OffsetY") {
+        return targetType == "MotionSlot";
+    }
+    if (prop == "CameraX" || prop == "CameraY" || prop == "CameraZoom" || prop == "CameraRotation") {
+        return targetType == "MotionStage";
     }
     if (prop == "Data") return targetType == "Path";
     if (prop == "Fill") {

@@ -985,6 +985,41 @@ void RenderFramePacketBuilder::BuildInto(
     }
 
     flushMainGroupsToPacket();
+    // Emit side-channel indexed DynamicMesh draws (bypasses 4KB 168-vert quad page limit)
+    for (const DynamicMeshIndexedDraw& dm : tree.DynamicMeshDraws()) {
+        if (dm.vertices.empty() || dm.indices.size() < 3u) {
+            continue;
+        }
+        const std::uint32_t firstVert = static_cast<std::uint32_t>(packet->vertices.size());
+        const std::uint32_t firstIdx = static_cast<std::uint32_t>(packet->dynamicMeshIndices.size());
+        packet->vertices.insert(packet->vertices.end(), dm.vertices.begin(), dm.vertices.end());
+        packet->dynamicMeshIndices.insert(packet->dynamicMeshIndices.end(), dm.indices.begin(), dm.indices.end());
+
+        RenderBatchRecord rec{};
+        rec.pipeline = RenderPipelineKind::UberUi;
+        rec.firstVertex = firstVert;
+        rec.vertexCount = static_cast<std::uint32_t>(dm.vertices.size());
+        rec.isIndexedDynamicMesh = true;
+        rec.firstIndex = firstIdx;
+        rec.indexCount = static_cast<std::uint32_t>(dm.indices.size());
+        rec.imageSlotId = dm.imageSlotId;
+        rec.blendMode = dm.blendMode;
+        rec.scissorActive = dm.scissorActive;
+        if (dm.scissorActive) {
+            const float sx0 = std::max(0.0f, dm.scissorRect.x * effDpiScale);
+            const float sy0 = std::max(0.0f, dm.scissorRect.y * effDpiScale);
+            const float sx1 = std::max(sx0, (dm.scissorRect.x + dm.scissorRect.width) * effDpiScale);
+            const float sy1 = std::max(sy0, (dm.scissorRect.y + dm.scissorRect.height) * effDpiScale);
+            rec.scissorRectPx = RectU32{
+                static_cast<std::uint32_t>(std::floor(sx0)),
+                static_cast<std::uint32_t>(std::floor(sy0)),
+                static_cast<std::uint32_t>(std::ceil(sx1 - sx0)),
+                static_cast<std::uint32_t>(std::ceil(sy1 - sy0))};
+        }
+        const std::uint32_t batchIdx = static_cast<std::uint32_t>(packet->mainBatches.size());
+        packet->mainBatches.push_back(rec);
+        packet->mainPassItems.push_back(MainPassDrawItem{MainPassOpKind::DrawBatch, batchIdx});
+    }
     emitTopLevelPassesUpTo(0xFFFFFFFFu, true);
 
     for (std::size_t passIdx = 0u; passIdx < numPasses; ++passIdx) {

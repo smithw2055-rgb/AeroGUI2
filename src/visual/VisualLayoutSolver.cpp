@@ -311,6 +311,26 @@ void ComputeViewboxScale(
                 out);
             return out;
         }
+        case VisualKind::MotionScene: {
+            float natW = 0.0f;
+            float natH = 0.0f;
+            if (!world.GetMotionNaturalSize(node.id, natW, natH)) {
+                return Size{0.0f, 0.0f};
+            }
+            const VisualMotionBinding* bind = world.GetMotionBinding(node.id);
+            const Stretch stretch = bind ? bind->stretch : Stretch::Uniform;
+            const StretchDirection stretchDir = bind ? bind->stretchDir : StretchDirection::Both;
+            Size out{};
+            (void)ResolveStretchedExtent(
+                natW,
+                natH,
+                innerAvailW,
+                innerAvailH,
+                stretch,
+                stretchDir,
+                out);
+            return out;
+        }
         case VisualKind::Vector: {
             if (node.Vector().shapeKind == VectorShapeKind::SvgPath && !node.Vector().pathOrParams.empty()) {
                 const VisualVectorData& vec = node.Vector();
@@ -2323,9 +2343,18 @@ void UpdateWorldTransformsRecursive(
     }
     node->dirtyFlags = static_cast<std::uint8_t>(node->dirtyFlags & ~VisualDirty_Transform);
 
+    const bool isMotionStage = (node->kind == VisualKind::MotionStage);
     for (VisualNodeId cid : node->children) {
+        Matrix2D childParent2D = world2D;
+        if (isMotionStage) {
+            const auto [px, py] = world.GetStageLayerParallax(cid);
+            const Matrix2D camM = world.ComputeStageCameraMatrix(id, px, py);
+            if (!camM.IsIdentity()) {
+                childParent2D = Matrix2D::Multiply(world2D, camM);
+            }
+        }
         UpdateWorldTransformsRecursive(
-            world, cid, world2D, nextModel3D, nextCamDist, nextHas3D, viewportWidth, viewportHeight);
+            world, cid, childParent2D, nextModel3D, nextCamDist, nextHas3D, viewportWidth, viewportHeight);
     }
 }
 
@@ -2542,6 +2571,13 @@ void VisualWorld::UpdateLayout(float viewportWidth, float viewportHeight) {
             if (nid != rootId_ && node->parent.IsValid()) {
                 if (const VisualNode* p = GetNode(node->parent)) {
                     pWorld2D = p->layout.worldTransform;
+                    if (p->kind == VisualKind::MotionStage) {
+                        const auto [px, py] = GetStageLayerParallax(nid);
+                        const Matrix2D camM = ComputeStageCameraMatrix(p->id, px, py);
+                        if (!camM.IsIdentity()) {
+                            pWorld2D = Matrix2D::Multiply(pWorld2D, camM);
+                        }
+                    }
                     pModel3D = p->ModelMatrix3D();
                     pCamDist = p->EffectiveCamDist();
                     pHas3D = p->layout.hasPerspective3D;

@@ -55,6 +55,7 @@ enum AeroWGPUTextureFormat : std::uint32_t {
     AeroWGPUTextureFormat_BGRA8UnormSrgb = 0x00000018u,
     AeroWGPUTextureFormat_RGB10A2Unorm = 0x0000001Au,
     AeroWGPUTextureFormat_RGBA16Float = 0x00000024u,
+    AeroWGPUTextureFormat_Depth24PlusStencil8 = 0x00000029u,
     AeroWGPUTextureFormat_BC1RGBAUnorm = 0x0000002Cu,
     AeroWGPUTextureFormat_BC1RGBAUnormSrgb = 0x0000002Du,
     AeroWGPUTextureFormat_BC2RGBAUnorm = 0x0000002Eu,
@@ -382,6 +383,56 @@ struct AeroWGPUMultisampleState {
     AeroWGPUBool alphaToCoverageEnabled = kAeroWGPUFalse;
 };
 
+enum AeroWGPUCompareFunction : std::uint32_t {
+    AeroWGPUCompareFunction_Undefined = 0x00000000u,
+    AeroWGPUCompareFunction_Never = 0x00000001u,
+    AeroWGPUCompareFunction_Equal = 0x00000003u,
+    AeroWGPUCompareFunction_NotEqual = 0x00000006u,
+    AeroWGPUCompareFunction_Always = 0x00000008u,
+};
+
+enum AeroWGPUStencilOperation : std::uint32_t {
+    AeroWGPUStencilOperation_Keep = 0x00000000u,
+    AeroWGPUStencilOperation_Zero = 0x00000001u,
+    AeroWGPUStencilOperation_Replace = 0x00000002u,
+    AeroWGPUStencilOperation_Invert = 0x00000003u,
+    AeroWGPUStencilOperation_IncrementWrap = 0x00000006u,
+    AeroWGPUStencilOperation_DecrementWrap = 0x00000007u,
+};
+
+struct AeroWGPUStencilFaceState {
+    std::uint32_t compare = AeroWGPUCompareFunction_Always;
+    std::uint32_t failOp = AeroWGPUStencilOperation_Keep;
+    std::uint32_t depthFailOp = AeroWGPUStencilOperation_Keep;
+    std::uint32_t passOp = AeroWGPUStencilOperation_Keep;
+};
+
+struct AeroWGPUDepthStencilState {
+    const AeroWGPUChainedStruct* nextInChain = nullptr;
+    std::uint32_t format = AeroWGPUTextureFormat_Depth24PlusStencil8;
+    AeroWGPUBool depthWriteEnabled = kAeroWGPUFalse;
+    std::uint32_t depthCompare = AeroWGPUCompareFunction_Always;
+    AeroWGPUStencilFaceState stencilFront{};
+    AeroWGPUStencilFaceState stencilBack{};
+    std::uint32_t stencilReadMask = 0xFFFFFFFFu;
+    std::uint32_t stencilWriteMask = 0xFFFFFFFFu;
+    std::int32_t depthBias = 0;
+    float depthBiasSlopeScale = 0.0f;
+    float depthBiasClamp = 0.0f;
+};
+
+struct AeroWGPURenderPassDepthStencilAttachment {
+    AeroWGPUTextureView view = nullptr;
+    std::uint32_t depthLoadOp = AeroWGPULoadOp_Clear;
+    std::uint32_t depthStoreOp = AeroWGPUStoreOp_Discard;
+    float depthClearValue = 1.0f;
+    AeroWGPUBool depthReadOnly = kAeroWGPUFalse;
+    std::uint32_t stencilLoadOp = AeroWGPULoadOp_Load;
+    std::uint32_t stencilStoreOp = AeroWGPUStoreOp_Store;
+    std::uint32_t stencilClearValue = 0u;
+    AeroWGPUBool stencilReadOnly = kAeroWGPUFalse;
+};
+
 struct AeroWGPURenderPipelineDescriptor {
     const AeroWGPUChainedStruct* nextInChain = nullptr;
     const char* label = nullptr;
@@ -595,6 +646,17 @@ struct WebGpuProcTable {
         std::uint32_t width,
         std::uint32_t height,
         std::vector<std::uint8_t>& outRgba8) = nullptr;
+
+    // Optional non-indexed draw & stencil reference for GPU vector stencil batches
+    void (*RenderPassEncoderDraw)(
+        AeroWGPURenderPassEncoder pass,
+        std::uint32_t vertexCount,
+        std::uint32_t instanceCount,
+        std::uint32_t firstVertex,
+        std::uint32_t firstInstance) = nullptr;
+    void (*RenderPassEncoderSetStencilReference)(
+        AeroWGPURenderPassEncoder pass,
+        std::uint32_t reference) = nullptr;
 };
 
 struct WebGpuRenderDeviceConfig {
@@ -636,6 +698,8 @@ public:
     void UnmapVertices() override;
     float* MapClipW(std::size_t floatCount, std::size_t& outFloatOffset) override;
     void UnmapClipW() override;
+    std::uint16_t* MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) override;
+    void UnmapDynamicIndices() override;
     void EndFrame() override;
 
     TextureHandle CreateTexture(const TextureDesc& desc, const void* initialData = nullptr) override;

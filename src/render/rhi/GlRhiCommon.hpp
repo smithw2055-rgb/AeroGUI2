@@ -56,6 +56,7 @@ inline constexpr AeroGLenum kGlElementArrayBuffer = 0x8893u;
 inline constexpr AeroGLenum kGlDynamicDraw = 0x88E8u;
 inline constexpr AeroGLenum kGlStaticDraw = 0x88E4u;
 inline constexpr AeroGLenum kGlTriangles = 0x0004u;
+inline constexpr AeroGLenum kGlUnsignedShort = 0x1403u;
 inline constexpr AeroGLenum kGlUnsignedInt = 0x1405u;
 inline constexpr AeroGLenum kGlUnsignedByte = 0x1401u;
 inline constexpr AeroGLenum kGlFloat = 0x1406u;
@@ -427,7 +428,8 @@ public:
         for (std::uint32_t s = 0u; s < kFrameSlotCount; ++s) {
             gl_.GenBuffers(1, &ringVbos_[s]);
             gl_.GenBuffers(1, &clipWRingVbos_[s]);
-            if (ringVbos_[s] == 0u || clipWRingVbos_[s] == 0u) {
+            gl_.GenBuffers(1, &dynIdxRingEbos_[s]);
+            if (ringVbos_[s] == 0u || clipWRingVbos_[s] == 0u || dynIdxRingEbos_[s] == 0u) {
                 diagnostics_ = "glGenBuffers failed for UploadRing slot.";
                 RestoreGlState(gl_, savedInit);
                 ShutdownLocked();
@@ -497,12 +499,16 @@ public:
         RingSlotState& slot = slots_[activeSlot_];
         slot.vertexCursorBytes = 0u;
         slot.clipWCursorFloats = 0u;
+        slot.dynIdxCursorCount = 0u;
         slot.pendingVertMapBytes = 0u;
         slot.pendingVertMapOffset = 0u;
         slot.pendingClipWMapFloats = 0u;
         slot.pendingClipWMapOffset = 0u;
+        slot.pendingDynIdxMapCount = 0u;
+        slot.pendingDynIdxMapOffset = 0u;
         slot.vertexMapped = false;
         slot.clipWMapped = false;
+        slot.dynIdxMapped = false;
         drawBatchCount_ = 0u;
     }
 
@@ -630,6 +636,65 @@ public:
             RestoreGlState(gl_, saved);
         }
         slot.pendingClipWMapFloats = 0u;
+    }
+
+    std::uint16_t* MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        outIndexOffset = 0u;
+        if (!initialized_ || indexCount == 0u) {
+            return nullptr;
+        }
+        RingSlotState& slot = slots_[activeSlot_];
+        const std::size_t needed = slot.dynIdxCursorCount + indexCount;
+        if (needed > slot.dynIdxStaging.size()) {
+            std::size_t nextSize = std::max<std::size_t>(4096u, slot.dynIdxStaging.size() * 2u);
+            while (nextSize < needed) {
+                nextSize *= 2u;
+            }
+            slot.dynIdxStaging.resize(nextSize, 0u);
+        }
+        outIndexOffset = slot.dynIdxCursorCount;
+        slot.pendingDynIdxMapOffset = outIndexOffset;
+        slot.pendingDynIdxMapCount = indexCount;
+        slot.dynIdxMapped = true;
+        slot.dynIdxCursorCount += indexCount;
+        return slot.dynIdxStaging.data() + outIndexOffset;
+    }
+
+    void UnmapDynamicIndices() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!initialized_) {
+            return;
+        }
+        RingSlotState& slot = slots_[activeSlot_];
+        if (!slot.dynIdxMapped) {
+            return;
+        }
+        slot.dynIdxMapped = false;
+        if (slot.pendingDynIdxMapCount == 0u) {
+            return;
+        }
+        const SavedGlState saved = saveAndRestoreState_ ? CaptureGlState(gl_, false) : SavedGlState{};
+        gl_.BindBuffer(kGlElementArrayBuffer, dynIdxRingEbos_[activeSlot_]);
+        const std::size_t neededBytes = slot.dynIdxStaging.size() * sizeof(std::uint16_t);
+        if (neededBytes > slot.dynIdxRingEboBytes) {
+            gl_.BufferData(
+                kGlElementArrayBuffer,
+                static_cast<AeroGLsizeiptr>(neededBytes),
+                slot.dynIdxStaging.data(),
+                kGlDynamicDraw);
+            slot.dynIdxRingEboBytes = neededBytes;
+        } else {
+            gl_.BufferSubData(
+                kGlElementArrayBuffer,
+                static_cast<AeroGLintptr>(slot.pendingDynIdxMapOffset * sizeof(std::uint16_t)),
+                static_cast<AeroGLsizeiptr>(slot.pendingDynIdxMapCount * sizeof(std::uint16_t)),
+                slot.dynIdxStaging.data() + slot.pendingDynIdxMapOffset);
+        }
+        if (saveAndRestoreState_) {
+            RestoreGlState(gl_, saved);
+        }
+        slot.pendingDynIdxMapCount = 0u;
     }
 
     void EndFrame() {
@@ -1182,7 +1247,7 @@ public:
         if (cmd.isTriangleList && !gl_.DrawArrays) {
             return;
         }
-        if (!cmd.isTriangleList) {
+        if (!cmd.isTriangleList && !cmd.isIndexedDynamicMesh) {
             const std::size_t requiredQuads = (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u;
             if (!EnsureQuadIndexCapacityLocked(std::max<std::size_t>(requiredQuads, (cmd.vertexCount + 3u) / 4u))) {
                 return;
@@ -1274,7 +1339,11 @@ public:
             gl_.Disable(kGlScissorTest);
         }
 
-        BindBatchVertexAttributesLocked(cmd.vertexByteOffset, cmd.hasPerspective3D, cmd.clipWFloatOffset);
+        BindBatchVertexAttributesLocked(
+            cmd.vertexByteOffset,
+            cmd.hasPerspective3D,
+            cmd.clipWFloatOffset,
+            cmd.isIndexedDynamicMesh ? dynIdxRingEbos_[activeSlot_] : quadEbo_);
 
         const float dpiScale = std::clamp(
             (std::isfinite(cmd.dpiScale) && cmd.dpiScale > 0.0f) ? cmd.dpiScale : 1.0f,
@@ -1414,7 +1483,13 @@ public:
         }
 
         if (validDraw) {
-            if (cmd.isTriangleList) {
+            if (cmd.isIndexedDynamicMesh) {
+                gl_.DrawElements(
+                    kGlTriangles,
+                    static_cast<AeroGLsizei>(cmd.indexCount),
+                    kGlUnsignedShort,
+                    reinterpret_cast<const void*>(cmd.dynamicIndexOffset * sizeof(std::uint16_t)));
+            } else if (cmd.isTriangleList) {
                 gl_.DrawArrays(kGlTriangles, 0, static_cast<AeroGLsizei>(cmd.vertexCount));
             } else {
                 gl_.DrawElements(
@@ -1511,16 +1586,22 @@ private:
     struct RingSlotState {
         std::vector<std::uint8_t> vertexStaging;
         std::vector<float> clipWStaging;
+        std::vector<std::uint16_t> dynIdxStaging;
         std::size_t ringVboBytes = 0u;
         std::size_t clipWRingVboBytes = 0u;
+        std::size_t dynIdxRingEboBytes = 0u;
         std::size_t vertexCursorBytes = 0u;
         std::size_t clipWCursorFloats = 0u;
+        std::size_t dynIdxCursorCount = 0u;
         std::size_t pendingVertMapOffset = 0u;
         std::size_t pendingVertMapBytes = 0u;
         std::size_t pendingClipWMapOffset = 0u;
         std::size_t pendingClipWMapFloats = 0u;
+        std::size_t pendingDynIdxMapOffset = 0u;
+        std::size_t pendingDynIdxMapCount = 0u;
         bool vertexMapped = false;
         bool clipWMapped = false;
+        bool dynIdxMapped = false;
     };
 
     struct TextureSlot {
@@ -1611,6 +1692,12 @@ private:
                 }
             }
             for (AeroGLuint& b : clipWRingVbos_) {
+                if (b != 0u) {
+                    gl_.DeleteBuffers(1, &b);
+                    b = 0u;
+                }
+            }
+            for (AeroGLuint& b : dynIdxRingEbos_) {
                 if (b != 0u) {
                     gl_.DeleteBuffers(1, &b);
                     b = 0u;
@@ -1746,10 +1833,11 @@ private:
     void BindBatchVertexAttributesLocked(
         std::size_t vertexByteOffset,
         bool hasPerspective3D,
-        std::size_t clipWFloatOffset) noexcept {
+        std::size_t clipWFloatOffset,
+        AeroGLuint eboToBind = 0u) noexcept {
         gl_.BindVertexArray(vao_);
         gl_.BindBuffer(kGlArrayBuffer, ringVbos_[activeSlot_]);
-        gl_.BindBuffer(kGlElementArrayBuffer, quadEbo_);
+        gl_.BindBuffer(kGlElementArrayBuffer, (eboToBind != 0u) ? eboToBind : quadEbo_);
 
         constexpr auto kStride = static_cast<AeroGLsizei>(kVertexStrideBytes);
         gl_.EnableVertexAttribArray(0u);
@@ -2386,6 +2474,7 @@ private:
     AeroGLuint copyReadFbo_ = 0u;
     std::array<AeroGLuint, kFrameSlotCount> ringVbos_{0u, 0u, 0u};
     std::array<AeroGLuint, kFrameSlotCount> clipWRingVbos_{0u, 0u, 0u};
+    std::array<AeroGLuint, kFrameSlotCount> dynIdxRingEbos_{0u, 0u, 0u};
     std::array<RingSlotState, kFrameSlotCount> slots_{};
 
     std::vector<TextureSlot> textures_;

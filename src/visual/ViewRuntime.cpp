@@ -2363,12 +2363,21 @@ private:
         }
         baseVertexByteOffset_ = 0u;
         baseClipWFloatOffset_ = 0u;
+        baseDynamicIndexOffset_ = 0u;
+        hasDynamicIndexUpload_ = false;
         if (!pkt.vertices.empty()) {
             const std::size_t bytes = pkt.vertices.size() * sizeof(AeroVertex);
             if (void* dst = device_->MapVertices(bytes, baseVertexByteOffset_)) {
                 std::memcpy(dst, pkt.vertices.data(), bytes);
             }
             device_->UnmapVertices();
+        }
+        if (!pkt.dynamicMeshIndices.empty()) {
+            if (std::uint16_t* dstIdx = device_->MapDynamicIndices(pkt.dynamicMeshIndices.size(), baseDynamicIndexOffset_)) {
+                std::memcpy(dstIdx, pkt.dynamicMeshIndices.data(), pkt.dynamicMeshIndices.size() * sizeof(std::uint16_t));
+                hasDynamicIndexUpload_ = true;
+            }
+            device_->UnmapDynamicIndices();
         }
         if (!pkt.clipW.empty()) {
             if (float* dstW = device_->MapClipW(pkt.clipW.size(), baseClipWFloatOffset_)) {
@@ -2604,9 +2613,13 @@ private:
         cmd.vertexByteOffset = baseVertexByteOffset_ + static_cast<std::size_t>(batch.firstVertex) * sizeof(AeroVertex);
         cmd.vertexCount = batch.vertexCount;
         cmd.isTriangleList = batch.isTriangleList;
+        cmd.isIndexedDynamicMesh = batch.isIndexedDynamicMesh && hasDynamicIndexUpload_;
+        cmd.dynamicIndexOffset = cmd.isIndexedDynamicMesh ? (baseDynamicIndexOffset_ + batch.firstIndex) : 0u;
         cmd.stencilMode = batch.stencilMode;
         cmd.stencilClipMask = batch.stencilClipMask;
-        cmd.indexCount = batch.isTriangleList ? batch.vertexCount : ((batch.vertexCount / 4u) * 6u);
+        cmd.indexCount = batch.isIndexedDynamicMesh
+            ? batch.indexCount
+            : (batch.isTriangleList ? batch.vertexCount : ((batch.vertexCount / 4u) * 6u));
         cmd.hasPerspective3D = batch.hasPerspective3D;
         cmd.clipWFloatOffset = (batch.hasPerspective3D && batch.firstClipW != RenderBatchRecord::kNoClipW)
             ? (baseClipWFloatOffset_ + batch.firstClipW)
@@ -2791,6 +2804,8 @@ private:
     std::uint64_t uploadedPacketSequence_ = 0u;
     std::size_t baseVertexByteOffset_ = 0u;
     std::size_t baseClipWFloatOffset_ = 0u;
+    std::size_t baseDynamicIndexOffset_ = 0u;
+    bool hasDynamicIndexUpload_ = false;
 
     TextureHandle uiAtlasTex_{};
     TextureHandle fallbackWhiteTex_{};

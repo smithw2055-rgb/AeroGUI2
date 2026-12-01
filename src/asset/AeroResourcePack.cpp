@@ -140,6 +140,9 @@ AeroResKind InferResourceKindFromExtension(std::string_view path) noexcept {
     if (str::EqualsIgnoreCase(ext, ".riv")) {
         return AeroResKind::Rive;
     }
+    if (str::EqualsIgnoreCase(ext, ".amob")) {
+        return AeroResKind::Motion;
+    }
     if (str::EqualsIgnoreCase(ext, ".wav") ||
         str::EqualsIgnoreCase(ext, ".mp3") ||
         str::EqualsIgnoreCase(ext, ".ogg") ||
@@ -728,6 +731,7 @@ std::size_t AeroResourcePackBuilder::PopulateScopedDirectory(
         if (assetKind == AeroResKind::Font ||
             assetKind == AeroResKind::Image ||
             assetKind == AeroResKind::Rive ||
+            assetKind == AeroResKind::Motion ||
             assetKind == AeroResKind::Audio ||
             isMediaRaw) {
             std::error_code szEc;

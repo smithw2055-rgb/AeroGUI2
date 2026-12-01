@@ -582,6 +582,109 @@ bool RegisterVisualHostBindings(
         });
     ok &= BindMemberVoid(env, "Visual_ClearRiveInputs", world, &VisualWorld::ClearRiveInputs);
     ok &= BindMemberVoid(env, "Visual_SetRiveInput", world, &VisualWorld::SetRiveInput);
+    ok &= BindTyped(env, "Visual_SetMotionSource",
+        [&world](VisualNodeId n, std::string_view path, std::string_view artboard, std::string_view sm) -> bool {
+            return world.SetMotionSource(n, path, artboard, sm);
+        });
+    ok &= BindMemberVoid(env, "Visual_SetMotionStretch", world, &VisualWorld::SetMotionStretch);
+    ok &= BindMemberVoid(env, "Visual_SetMotionBool", world, &VisualWorld::SetMotionBool);
+    ok &= BindMemberVoid(env, "Visual_SetMotionNumber", world, &VisualWorld::SetMotionNumber);
+    ok &= BindMemberVoid(env, "Visual_FireMotionTrigger", world, &VisualWorld::FireMotionTrigger);
+    ok &= BindTyped(env, "Visual_PlayMotionClip",
+        [&world](VisualNodeId n, std::int64_t clipIdx, float startTimeSec) {
+            if (clipIdx >= 0) {
+                (void)world.PlayMotionClip(n, static_cast<std::uint32_t>(clipIdx), startTimeSec);
+            }
+        });
+    ok &= BindMemberVoid(env, "Visual_SetMotionPaused", world, &VisualWorld::SetMotionPaused);
+    ok &= BindMemberVoid(env, "Visual_SetMotionSpeed", world, &VisualWorld::SetMotionSpeed);
+    ok &= BindMemberVoid(env, "Visual_SetMotionNodeTarget", world, &VisualWorld::SetMotionNodeTarget);
+    ok &= BindMemberVoid(env, "Visual_ClearMotionNodeTarget", world, &VisualWorld::ClearMotionNodeTarget);
+    ok &= BindTyped(env, "Visual_GetMotionNodeTransform",
+        [&world](VisualNodeId n, std::string_view nodeName, std::int64_t comp) -> float {
+            float x = 0.0f, y = 0.0f, rotRad = 0.0f, sx = 1.0f, sy = 1.0f;
+            if (!world.GetMotionNodeTransform(n, nodeName, x, y, rotRad, sx, sy)) {
+                return (comp == 3 || comp == 4) ? 1.0f : 0.0f;
+            }
+            switch (comp) {
+                case 0: return x;
+                case 1: return y;
+                case 2: return rotRad * 57.2957795f;
+                case 3: return sx;
+                case 4: return sy;
+                default: return 0.0f;
+            }
+        });
+    ok &= BindTyped(env, "Visual_BeginConsumeMotionEvents", [&world]() -> std::int64_t {
+        return static_cast<std::int64_t>(world.BeginConsumeMotionEvents());
+    });
+    ok &= BindTyped(env, "Visual_GetMotionEventOwner", [&world](std::int64_t idx) -> ObjectRef {
+        return (idx >= 0) ? world.GetConsumedMotionEventOwner(static_cast<std::size_t>(idx)) : ObjectRef{};
+    });
+    ok &= BindTyped(env, "Visual_GetMotionEventId", [&world](std::int64_t idx) -> std::int64_t {
+        const auto* ev = (idx >= 0) ? world.GetConsumedMotionEvent(static_cast<std::size_t>(idx)) : nullptr;
+        return ev ? static_cast<std::int64_t>(ev->eventId) : 0;
+    });
+    ok &= BindTyped(env, "Visual_GetMotionEventName", [&world](std::int64_t idx) -> std::string {
+        const auto* ev = (idx >= 0) ? world.GetConsumedMotionEvent(static_cast<std::size_t>(idx)) : nullptr;
+        return ev ? ev->name : std::string{};
+    });
+    ok &= BindTyped(env, "Visual_GetMotionEventInt", [&world](std::int64_t idx) -> std::int64_t {
+        const auto* ev = (idx >= 0) ? world.GetConsumedMotionEvent(static_cast<std::size_t>(idx)) : nullptr;
+        return ev ? static_cast<std::int64_t>(ev->intArg) : 0;
+    });
+    ok &= BindTyped(env, "Visual_GetMotionEventFloat", [&world](std::int64_t idx) -> float {
+        const auto* ev = (idx >= 0) ? world.GetConsumedMotionEvent(static_cast<std::size_t>(idx)) : nullptr;
+        return ev ? ev->floatArg : 0.0f;
+    });
+    ok &= BindTyped(env, "Visual_GetMotionEventString", [&world](std::int64_t idx) -> std::string {
+        const auto* ev = (idx >= 0) ? world.GetConsumedMotionEvent(static_cast<std::size_t>(idx)) : nullptr;
+        return ev ? ev->stringArg : std::string{};
+    });
+    ok &= BindTyped(env, "Visual_QueryMotionOverlaps",
+        [&world](VisualNodeId stageId, std::int64_t layerMask, std::int64_t roleA, std::int64_t roleB) -> std::int64_t {
+            const auto mask16 = static_cast<std::uint16_t>(layerMask & 0xFFFF);
+            const auto rA = static_cast<std::uint8_t>(roleA & 0xFF);
+            const auto rB = static_cast<std::uint8_t>(roleB & 0xFF);
+            return static_cast<std::int64_t>(world.QueryMotionOverlapsCached(stageId, mask16, rA, rB));
+        });
+    ok &= BindTyped(env, "Visual_GetMotionOverlapOwnerA", [&world](std::int64_t idx) -> ObjectRef {
+        return (idx >= 0) ? world.GetCachedMotionOverlapOwnerA(static_cast<std::size_t>(idx)) : ObjectRef{};
+    });
+    ok &= BindTyped(env, "Visual_GetMotionOverlapOwnerB", [&world](std::int64_t idx) -> ObjectRef {
+        return (idx >= 0) ? world.GetCachedMotionOverlapOwnerB(static_cast<std::size_t>(idx)) : ObjectRef{};
+    });
+    ok &= BindTyped(env, "Visual_GetMotionOverlapNameA", [&world](std::int64_t idx) -> std::string {
+        const auto* h = (idx >= 0) ? world.GetCachedMotionOverlap(static_cast<std::size_t>(idx)) : nullptr;
+        return h ? h->nameA : std::string{};
+    });
+    ok &= BindTyped(env, "Visual_GetMotionOverlapNameB", [&world](std::int64_t idx) -> std::string {
+        const auto* h = (idx >= 0) ? world.GetCachedMotionOverlap(static_cast<std::size_t>(idx)) : nullptr;
+        return h ? h->nameB : std::string{};
+    });
+    ok &= BindTyped(env, "Visual_GetMotionOverlapContact", [&world](std::int64_t idx, std::int64_t axis) -> float {
+        const auto* h = (idx >= 0) ? world.GetCachedMotionOverlap(static_cast<std::size_t>(idx)) : nullptr;
+        if (!h) return 0.0f;
+        if (axis == 0) return h->contactX;
+        if (axis == 1) return h->contactY;
+        return h->penetration;
+    });
+    ok &= BindTyped(env, "Visual_QueryMotionPointHit",
+        [&world](VisualNodeId motionNodeId, float wx, float wy, std::int64_t layerMask) -> std::string {
+            std::string hitName;
+            (void)world.QueryMotionPointHit(motionNodeId, Point{wx, wy}, static_cast<std::uint16_t>(layerMask & 0xFFFF), hitName);
+            return hitName;
+        });
+    ok &= BindMemberVoid(env, "Visual_SetStageCamera", world, &VisualWorld::SetStageCamera);
+    ok &= BindMemberVoid(env, "Visual_SetStageLayerParallax", world, &VisualWorld::SetStageLayerParallax);
+    ok &= BindTyped(env, "Visual_StageScreenToWorld", [&world](VisualNodeId stageId, float sx, float sy, std::int64_t axis) -> float {
+        const Point wp = world.StageScreenToWorld(stageId, Point{sx, sy});
+        return (axis == 0) ? wp.x : wp.y;
+    });
+    ok &= BindTyped(env, "Visual_StageWorldToScreen", [&world](VisualNodeId stageId, float wx, float wy, std::int64_t axis) -> float {
+        const Point sp = world.StageWorldToScreen(stageId, Point{wx, wy});
+        return (axis == 0) ? sp.x : sp.y;
+    });
     ok &= BindMemberVoid(env, "Visual_SetImageViewbox", world, &VisualWorld::SetImageViewbox);
     ok &= BindMemberVoid(env, "Visual_SetImageViewport", world, &VisualWorld::SetImageViewport);
     ok &= BindMemberVoid(env, "Visual_SetVisualBrushSource", world, &VisualWorld::SetVisualBrushSource);

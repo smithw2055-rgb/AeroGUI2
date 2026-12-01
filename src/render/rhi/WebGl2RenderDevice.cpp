@@ -217,6 +217,14 @@ void WebGl2RenderDevice::UnmapClipW() {
     impl_->UnmapClipW();
 }
 
+std::uint16_t* WebGl2RenderDevice::MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+    return impl_->MapDynamicIndices(indexCount, outIndexOffset);
+}
+
+void WebGl2RenderDevice::UnmapDynamicIndices() {
+    impl_->UnmapDynamicIndices();
+}
+
 void WebGl2RenderDevice::EndFrame() {
     impl_->EndFrame();
 }

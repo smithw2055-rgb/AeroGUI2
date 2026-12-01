@@ -39,6 +39,7 @@ constexpr std::size_t kVertexStrideBytes = sizeof(AeroVertex); // 24 bytes
 constexpr std::size_t kClipWStrideBytes = sizeof(float);       // 4 bytes
 constexpr std::uint32_t kInvalidDescSlot = 0xFFFFFFFFu;
 constexpr std::uint32_t kMaxRtvDescriptors = 512u;
+constexpr std::uint32_t kMaxDsvDescriptors = 256u;
 constexpr std::uint32_t kMaxCpuSrvDescriptors = 2048u;
 
 template <typename T>
@@ -401,6 +402,8 @@ struct PsoKey {
     std::uint8_t blendMode = 0u;
     bool hasPerspective3D = false;
     std::uint32_t sampleCount = 1u;
+    std::uint8_t stencilMode = 0u;
+    std::uint8_t stencilClipMask = 0u;
 
     bool operator==(const PsoKey& other) const noexcept {
         return pipeline == other.pipeline &&
@@ -408,7 +411,9 @@ struct PsoKey {
                rtvFormat == other.rtvFormat &&
                blendMode == other.blendMode &&
                hasPerspective3D == other.hasPerspective3D &&
-               sampleCount == other.sampleCount;
+               sampleCount == other.sampleCount &&
+               stencilMode == other.stencilMode &&
+               stencilClipMask == other.stencilClipMask;
     }
 };
 
@@ -420,6 +425,8 @@ struct PsoKeyHash {
         h = h * 1315423911u ^ static_cast<std::size_t>(k.blendMode);
         h = h * 1315423911u ^ static_cast<std::size_t>(k.hasPerspective3D ? 1u : 0u);
         h = h * 1315423911u ^ static_cast<std::size_t>(k.sampleCount);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.stencilMode);
+        h = h * 1315423911u ^ static_cast<std::size_t>(k.stencilClipMask);
         return h;
     }
 };
@@ -686,6 +693,7 @@ public:
         caps_.supportsBc6To7 = true;
         caps_.supportsAstc = false;
         caps_.supportsCustomShaders = true;
+        caps_.supportsGpuVectorStencil = true;
         caps_.requiresGrayscaleSdfText = false;
         caps_.maxFramesInFlight = kFrameSlotCount;
         caps_.maxTextureSize = std::min<std::uint32_t>(
@@ -796,8 +804,10 @@ public:
         }
         slot.vertexSlices.clear();
         slot.clipWSlices.clear();
+        slot.dynamicIndexSlices.clear();
         slot.virtualVertexCursor = 0u;
         slot.virtualClipWCursorFloats = 0u;
+        slot.virtualDynamicIndexCursor = 0u;
         slot.srvRingCursor = 0u;
         InvalidatePassStateCacheLocked();
 
@@ -872,6 +882,37 @@ public:
     }
 
     void UnmapClipW() {}
+
+    std::uint16_t* MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        outIndexOffset = 0u;
+        if (!initialized_ || indexCount == 0u) {
+            return nullptr;
+        }
+        FrameSlotData& slot = slots_[activeSlot_];
+        const std::size_t byteCount = indexCount * sizeof(std::uint16_t);
+        const std::size_t alignedBytes = (byteCount + 15u) & ~std::size_t{15u};
+        const std::size_t virtualStart = (slot.virtualDynamicIndexCursor * sizeof(std::uint16_t) + 15u) & ~std::size_t{15u};
+
+        std::size_t pageIdx = 0u;
+        std::size_t pageOffset = 0u;
+        if (!AllocateSlotRingMemoryLocked(slot, alignedBytes, 16u, pageIdx, pageOffset)) {
+            return nullptr;
+        }
+
+        MappedSlice slice{};
+        slice.virtualStart = virtualStart;
+        slice.sizeBytes = alignedBytes;
+        slice.pageIdx = pageIdx;
+        slice.pageOffset = pageOffset;
+        slot.dynamicIndexSlices.push_back(slice);
+
+        outIndexOffset = virtualStart / sizeof(std::uint16_t);
+        slot.virtualDynamicIndexCursor = (virtualStart + alignedBytes) / sizeof(std::uint16_t);
+        return reinterpret_cast<std::uint16_t*>(slot.pages[pageIdx].cpuPtr + pageOffset);
+    }
+
+    void UnmapDynamicIndices() {}
 
     void EndFrame() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1102,6 +1143,44 @@ public:
             rt.extResource = extRes;
             rt.extState = D3D12_RESOURCE_STATE_PRESENT;
             rt.colorTexture = TextureHandle::Invalid();
+            rt.dsvSlot = kInvalidDescSlot;
+            rt.depthStencilResource = nullptr;
+            if (desc.needStencil && dsvHeap_) {
+                const std::uint32_t dsvSlot = AllocateDsvSlotLocked();
+                if (dsvSlot != kInvalidDescSlot) {
+                    D3D12_HEAP_PROPERTIES defHeap{};
+                    defHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+                    D3D12_RESOURCE_DESC dsd{};
+                    dsd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                    dsd.Width = desc.width;
+                    dsd.Height = desc.height;
+                    dsd.DepthOrArraySize = 1u;
+                    dsd.MipLevels = 1u;
+                    dsd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                    dsd.SampleDesc.Count = rt.sampleCount;
+                    dsd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+                    dsd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+                    D3D12_CLEAR_VALUE dsClear{};
+                    dsClear.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                    dsClear.DepthStencil.Depth = 1.0f;
+                    dsClear.DepthStencil.Stencil = 0u;
+                    ID3D12Resource* dsRes = nullptr;
+                    if (SUCCEEDED(device_->CreateCommittedResource(
+                            &defHeap, D3D12_HEAP_FLAG_NONE, &dsd, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                            &dsClear, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&dsRes))) && dsRes) {
+                        D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
+                        dsvDesc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                        dsvDesc.ViewDimension = (rt.sampleCount > 1u)
+                            ? D3D12_DSV_DIMENSION_TEXTURE2DMS
+                            : D3D12_DSV_DIMENSION_TEXTURE2D;
+                        device_->CreateDepthStencilView(dsRes, &dsvDesc, GetDsvCpuHandle(dsvSlot));
+                        rt.depthStencilResource = dsRes;
+                        rt.dsvSlot = dsvSlot;
+                    } else {
+                        FreeDsvSlotLocked(dsvSlot);
+                    }
+                }
+            }
             return RenderTargetHandle{MakeHandleId(rtIdx0 + 1u, rt.generation)};
         }
 
@@ -1212,9 +1291,54 @@ public:
         rt.dxgiFormat = dxgiFmt;
         rt.sampleCount = std::max<std::uint32_t>(1u, desc.sampleCount);
         rt.rtvSlot = rtvSlot;
+        rt.dsvSlot = kInvalidDescSlot;
+        rt.depthStencilResource = nullptr;
         rt.extResource = nullptr;
         rt.colorTexture = texHandle;
         rt.hasOptimizedClearColor = true;
+        if (desc.needStencil && dsvHeap_) {
+            const std::uint32_t dsvSlot = AllocateDsvSlotLocked();
+            if (dsvSlot != kInvalidDescSlot) {
+                D3D12_RESOURCE_DESC dsd{};
+                dsd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                dsd.Alignment = 0u;
+                dsd.Width = desc.width;
+                dsd.Height = desc.height;
+                dsd.DepthOrArraySize = 1u;
+                dsd.MipLevels = 1u;
+                dsd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                dsd.SampleDesc.Count = rt.sampleCount;
+                dsd.SampleDesc.Quality = 0u;
+                dsd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+                dsd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+
+                D3D12_CLEAR_VALUE dsClear{};
+                dsClear.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                dsClear.DepthStencil.Depth = 1.0f;
+                dsClear.DepthStencil.Stencil = 0u;
+
+                ID3D12Resource* dsRes = nullptr;
+                if (SUCCEEDED(device_->CreateCommittedResource(
+                        &defHeap,
+                        D3D12_HEAP_FLAG_NONE,
+                        &dsd,
+                        D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                        &dsClear,
+                        __uuidof(ID3D12Resource),
+                        reinterpret_cast<void**>(&dsRes))) && dsRes) {
+                    D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
+                    dsvDesc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                    dsvDesc.ViewDimension = (rt.sampleCount > 1u)
+                        ? D3D12_DSV_DIMENSION_TEXTURE2DMS
+                        : D3D12_DSV_DIMENSION_TEXTURE2D;
+                    device_->CreateDepthStencilView(dsRes, &dsvDesc, GetDsvCpuHandle(dsvSlot));
+                    rt.dsvSlot = dsvSlot;
+                    rt.depthStencilResource = dsRes;
+                } else {
+                    FreeDsvSlotLocked(dsvSlot);
+                }
+            }
+        }
         return RenderTargetHandle{MakeHandleId(rtIdx0 + 1u, rt.generation)};
     }
 
@@ -1245,11 +1369,15 @@ public:
                 kInvalidDescSlot,
                 slot.rtvSlot,
                 kInvalidDescSlot,
-                kInvalidDescSlot);
+                kInvalidDescSlot,
+                slot.depthStencilResource,
+                slot.dsvSlot);
 
             texToDestroy = slot.colorTexture;
             slot.extResource = nullptr;
+            slot.depthStencilResource = nullptr;
             slot.rtvSlot = kInvalidDescSlot;
+            slot.dsvSlot = kInvalidDescSlot;
             slot.colorTexture = TextureHandle::Invalid();
             slot.alive = false;
             slot.isExternalBackbuffer = false;
@@ -1440,7 +1568,12 @@ public:
 
         TransitionRenderTargetLocked(cl, *rtSlot, D3D12_RESOURCE_STATE_RENDER_TARGET);
         const D3D12_CPU_DESCRIPTOR_HANDLE rtvCpu = GetRtvCpuHandle(rtSlot->rtvSlot);
-        cl->OMSetRenderTargets(1u, &rtvCpu, FALSE, nullptr);
+        D3D12_CPU_DESCRIPTOR_HANDLE dsvCpu{};
+        const bool hasDsv = (rtSlot->dsvSlot != kInvalidDescSlot);
+        if (hasDsv) {
+            dsvCpu = GetDsvCpuHandle(rtSlot->dsvSlot);
+        }
+        cl->OMSetRenderTargets(1u, &rtvCpu, FALSE, hasDsv ? &dsvCpu : nullptr);
 
         const D3D12_VIEWPORT vp{
             0.0f,
@@ -1472,6 +1605,9 @@ public:
             } else {
                 ClearRenderTargetWithOpaqueQuadLocked(cl, *rtSlot, clear.color);
             }
+        }
+        if (hasDsv && (clear.clearStencil || clear.clearColor)) {
+            cl->ClearDepthStencilView(dsvCpu, D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0u, 0u, nullptr);
         }
         InvalidatePassStateCacheLocked();
         cachedPass_.cmdList = cl;
@@ -1663,7 +1799,7 @@ public:
 
     void DrawBatch(const NativeCommandContext& ctx, const RenderBatchCommand& cmd) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!initialized_ || cmd.indexCount == 0u || cmd.vertexCount == 0u) {
+        if (!initialized_ || cmd.vertexCount == 0u || (!cmd.isTriangleList && cmd.indexCount == 0u)) {
             return;
         }
         ID3D12GraphicsCommandList* cl = ResolveCommandListLocked(ctx);
@@ -1676,11 +1812,13 @@ public:
         }
         FlushPendingUploadsLocked(cl);
 
-        const std::size_t requiredQuads = std::max<std::size_t>(
-            (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
-            (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
-        if (!EnsureQuadIndexCapacityLocked(requiredQuads, cl)) {
-            return;
+        if (!cmd.isTriangleList && !cmd.isIndexedDynamicMesh) {
+            const std::size_t requiredQuads = std::max<std::size_t>(
+                (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u,
+                (static_cast<std::size_t>(cmd.vertexCount) + 3u) / 4u);
+            if (!EnsureQuadIndexCapacityLocked(requiredQuads, cl)) {
+                return;
+            }
         }
 
         FrameSlotData& slot = slots_[activeSlot_];
@@ -1718,6 +1856,8 @@ public:
         pk.blendMode = static_cast<std::uint8_t>(ToInternalBlendMode(cmd.blendMode));
         pk.hasPerspective3D = cmd.hasPerspective3D;
         pk.sampleCount = activeSamples;
+        pk.stencilMode = static_cast<std::uint8_t>(cmd.stencilMode);
+        pk.stencilClipMask = static_cast<std::uint8_t>(cmd.stencilClipMask & 0xE0u);
 
         ID3D12PipelineState* pso = GetOrCreatePsoLocked(pk);
         if (!pso) {
@@ -1850,7 +1990,25 @@ public:
             cachedPass_.sc = sc;
         }
 
-        BindCommonGraphicsStateLocked(cl, pso);
+        D3D12_INDEX_BUFFER_VIEW dynIbv{};
+        if (cmd.isIndexedDynamicMesh) {
+            if (!ResolveDynamicIndexSliceLocked(
+                    slot,
+                    cmd.dynamicIndexOffset,
+                    static_cast<std::size_t>(cmd.indexCount) * sizeof(std::uint16_t),
+                    dynIbv)) {
+                return;
+            }
+        }
+
+        BindCommonGraphicsStateLocked(cl, pso, !cmd.isIndexedDynamicMesh);
+        if (cmd.isIndexedDynamicMesh) {
+            cl->IASetIndexBuffer(&dynIbv);
+            if (cachedPass_.cmdList == cl) {
+                cachedPass_.boundIbGpuAddr = dynIbv.BufferLocation;
+                cachedPass_.boundIbSizeBytes = dynIbv.SizeInBytes;
+            }
+        }
         cl->IASetVertexBuffers(0u, 2u, vbvs);
         if (cachedPass_.boundB0Addr != b0Addr) {
             cl->SetGraphicsRootConstantBufferView(0u, b0Addr);
@@ -1865,7 +2023,18 @@ public:
             return;
         }
 
-        cl->DrawIndexedInstanced(cmd.indexCount, 1u, 0u, 0, 0u);
+        if (cmd.stencilMode != StencilBatchMode::None) {
+            const UINT refVal = (cmd.stencilMode == StencilBatchMode::CoverAndZeroWinding ||
+                                 cmd.stencilMode == StencilBatchMode::ClearClipBit)
+                ? 0u
+                : static_cast<UINT>(cmd.stencilClipMask & 0xE0u);
+            cl->OMSetStencilRef(refVal);
+        }
+        if (cmd.isTriangleList) {
+            cl->DrawInstanced(cmd.vertexCount, 1u, 0u, 0u);
+        } else {
+            cl->DrawIndexedInstanced(cmd.indexCount, 1u, 0u, 0, 0u);
+        }
         drawBatchCount_ += 1u;
 
         RestoreHostStateIfNeededLocked(cl, activeRtStack_.empty());
@@ -2270,18 +2439,22 @@ private:
         std::vector<OverflowSrvHeap> overflowSrvHeaps;
         std::vector<MappedSlice> vertexSlices;
         std::vector<MappedSlice> clipWSlices;
+        std::vector<MappedSlice> dynamicIndexSlices;
         std::size_t virtualVertexCursor = 0u;
         std::size_t virtualClipWCursorFloats = 0u;
+        std::size_t virtualDynamicIndexCursor = 0u;
         std::uint32_t srvRingCursor = 0u;
     };
 
     struct PendingRelease {
         ID3D12Resource* resource = nullptr;
+        ID3D12Resource* extraResource = nullptr;
         ID3D12PipelineState* pso = nullptr;
         ID3D12DescriptorHeap* heap = nullptr;
         std::uint32_t cpuSrvSlot = kInvalidDescSlot;
         std::uint32_t cpuSrvSlot2 = kInvalidDescSlot;
         std::uint32_t rtvSlot = kInvalidDescSlot;
+        std::uint32_t dsvSlot = kInvalidDescSlot;
         std::uint32_t extDescSlot = kInvalidDescSlot;
         std::uint32_t extDescSlot2 = kInvalidDescSlot;
         std::uint64_t retireFence = 0u;
@@ -2349,6 +2522,8 @@ private:
         DXGI_FORMAT dxgiFormat = DXGI_FORMAT_UNKNOWN;
         std::uint32_t sampleCount = 1u;
         std::uint32_t rtvSlot = kInvalidDescSlot;
+        std::uint32_t dsvSlot = kInvalidDescSlot;
+        ID3D12Resource* depthStencilResource = nullptr;
         ID3D12Resource* extResource = nullptr;
         D3D12_RESOURCE_STATES extState = D3D12_RESOURCE_STATE_PRESENT;
         TextureHandle colorTexture{};
@@ -2499,9 +2674,11 @@ private:
         quadIbCapacity_ = 0u;
         SafeRelease(rootSignature_);
         SafeRelease(rtvHeap_);
+        SafeRelease(dsvHeap_);
         SafeRelease(cpuSrvHeap_);
         SafeRelease(shaderVisibleSrvHeap_);
         rtvFreeList_.clear();
+        dsvFreeList_.clear();
         cpuSrvFreeList_.clear();
         activeRtStack_.clear();
 
@@ -2548,6 +2725,7 @@ private:
 
     bool CreateDescriptorHeapsLocked() {
         rtvIncSize_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        dsvIncSize_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
         srvIncSize_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
         D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
@@ -2562,6 +2740,18 @@ private:
         rtvFreeList_.resize(kMaxRtvDescriptors);
         for (std::uint32_t i = 0u; i < kMaxRtvDescriptors; ++i) {
             rtvFreeList_[i] = kMaxRtvDescriptors - 1u - i;
+        }
+
+        D3D12_DESCRIPTOR_HEAP_DESC dsvDesc{};
+        dsvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+        dsvDesc.NumDescriptors = kMaxDsvDescriptors;
+        dsvDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+        if (SUCCEEDED(device_->CreateDescriptorHeap(&dsvDesc, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&dsvHeap_))) && dsvHeap_) {
+            dsvHeapStart_ = dsvHeap_->GetCPUDescriptorHandleForHeapStart();
+            dsvFreeList_.resize(kMaxDsvDescriptors);
+            for (std::uint32_t i = 0u; i < kMaxDsvDescriptors; ++i) {
+                dsvFreeList_[i] = kMaxDsvDescriptors - 1u - i;
+            }
         }
 
         D3D12_DESCRIPTOR_HEAP_DESC cpuSrvDesc{};
@@ -3448,8 +3638,77 @@ private:
         pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
         pd.DepthStencilState.StencilEnable = FALSE;
 
+        const auto stMode = static_cast<StencilBatchMode>(key.stencilMode);
+        const UINT8 clipMask = static_cast<UINT8>(key.stencilClipMask & 0xE0u);
+        bool disableColorWrite = false;
+        if (stMode != StencilBatchMode::None) {
+            constexpr UINT8 kWindMask = 0x1Fu;
+            pd.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
+            pd.DepthStencilState.StencilEnable = TRUE;
+            pd.DepthStencilState.FrontFace.StencilFailOp = D3D12_STENCIL_OP_KEEP;
+            pd.DepthStencilState.FrontFace.StencilDepthFailOp = D3D12_STENCIL_OP_KEEP;
+            pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_KEEP;
+            pd.DepthStencilState.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+            pd.DepthStencilState.BackFace = pd.DepthStencilState.FrontFace;
+            switch (stMode) {
+                case StencilBatchMode::FillNonZero:
+                    disableColorWrite = true;
+                    pd.DepthStencilState.StencilReadMask = clipMask;
+                    pd.DepthStencilState.StencilWriteMask = kWindMask;
+                    pd.DepthStencilState.FrontFace.StencilFunc = (clipMask != 0u) ? D3D12_COMPARISON_FUNC_EQUAL : D3D12_COMPARISON_FUNC_ALWAYS;
+                    pd.DepthStencilState.BackFace.StencilFunc = pd.DepthStencilState.FrontFace.StencilFunc;
+                    pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_INCR;
+                    pd.DepthStencilState.BackFace.StencilPassOp = D3D12_STENCIL_OP_DECR;
+                    break;
+                case StencilBatchMode::FillEvenOdd:
+                    disableColorWrite = true;
+                    pd.DepthStencilState.StencilReadMask = clipMask;
+                    pd.DepthStencilState.StencilWriteMask = 0x01u;
+                    pd.DepthStencilState.FrontFace.StencilFunc = (clipMask != 0u) ? D3D12_COMPARISON_FUNC_EQUAL : D3D12_COMPARISON_FUNC_ALWAYS;
+                    pd.DepthStencilState.BackFace.StencilFunc = pd.DepthStencilState.FrontFace.StencilFunc;
+                    pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_INVERT;
+                    pd.DepthStencilState.BackFace.StencilPassOp = D3D12_STENCIL_OP_INVERT;
+                    break;
+                case StencilBatchMode::CoverAndZeroWinding:
+                    pd.DepthStencilState.StencilReadMask = kWindMask;
+                    pd.DepthStencilState.StencilWriteMask = kWindMask;
+                    pd.DepthStencilState.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_NOT_EQUAL;
+                    pd.DepthStencilState.BackFace.StencilFunc = D3D12_COMPARISON_FUNC_NOT_EQUAL;
+                    pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_ZERO;
+                    pd.DepthStencilState.BackFace.StencilPassOp = D3D12_STENCIL_OP_ZERO;
+                    break;
+                case StencilBatchMode::PromoteWindingToClip:
+                    disableColorWrite = true;
+                    pd.DepthStencilState.StencilReadMask = kWindMask;
+                    pd.DepthStencilState.StencilWriteMask = static_cast<UINT8>(clipMask | kWindMask);
+                    pd.DepthStencilState.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_NOT_EQUAL;
+                    pd.DepthStencilState.BackFace.StencilFunc = D3D12_COMPARISON_FUNC_NOT_EQUAL;
+                    pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_REPLACE;
+                    pd.DepthStencilState.BackFace.StencilPassOp = D3D12_STENCIL_OP_REPLACE;
+                    break;
+                case StencilBatchMode::ClearClipBit:
+                    disableColorWrite = true;
+                    pd.DepthStencilState.StencilReadMask = 0x00u;
+                    pd.DepthStencilState.StencilWriteMask = clipMask;
+                    pd.DepthStencilState.FrontFace.StencilFailOp = D3D12_STENCIL_OP_ZERO;
+                    pd.DepthStencilState.FrontFace.StencilDepthFailOp = D3D12_STENCIL_OP_ZERO;
+                    pd.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_ZERO;
+                    pd.DepthStencilState.BackFace = pd.DepthStencilState.FrontFace;
+                    break;
+                case StencilBatchMode::TestClipOnly:
+                    pd.DepthStencilState.StencilReadMask = clipMask;
+                    pd.DepthStencilState.StencilWriteMask = 0x00u;
+                    pd.DepthStencilState.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_EQUAL;
+                    pd.DepthStencilState.BackFace.StencilFunc = D3D12_COMPARISON_FUNC_EQUAL;
+                    break;
+                case StencilBatchMode::None:
+                default:
+                    break;
+            }
+        }
+
         auto& rtBlend = pd.BlendState.RenderTarget[0];
-        rtBlend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        rtBlend.RenderTargetWriteMask = disableColorWrite ? 0u : D3D12_COLOR_WRITE_ENABLE_ALL;
         if (key.blendMode == static_cast<std::uint8_t>(InternalBlendMode::Opaque)) {
             rtBlend.BlendEnable = FALSE;
         } else {
@@ -3571,7 +3830,10 @@ private:
         }
     }
 
-    void BindCommonGraphicsStateLocked(ID3D12GraphicsCommandList* cl, ID3D12PipelineState* pso) {
+    void BindCommonGraphicsStateLocked(
+        ID3D12GraphicsCommandList* cl,
+        ID3D12PipelineState* pso,
+        bool bindQuadIb = true) {
         const bool track = (cachedPass_.cmdList == cl);
         if (!track || cachedPass_.boundRootSig != rootSignature_) {
             cl->SetGraphicsRootSignature(rootSignature_);
@@ -3585,14 +3847,16 @@ private:
             cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             if (track) cachedPass_.topologyTriangleList = true;
         }
-        const D3D12_GPU_VIRTUAL_ADDRESS ibGpu = quadIb_->GetGPUVirtualAddress();
-        const UINT ibBytes = static_cast<UINT>(quadIbCapacity_ * 6u * sizeof(std::uint32_t));
-        if (!track || cachedPass_.boundIbGpuAddr != ibGpu || cachedPass_.boundIbSizeBytes != ibBytes) {
-            const D3D12_INDEX_BUFFER_VIEW ibv{ibGpu, ibBytes, DXGI_FORMAT_R32_UINT};
-            cl->IASetIndexBuffer(&ibv);
-            if (track) {
-                cachedPass_.boundIbGpuAddr = ibGpu;
-                cachedPass_.boundIbSizeBytes = ibBytes;
+        if (bindQuadIb) {
+            const D3D12_GPU_VIRTUAL_ADDRESS ibGpu = quadIb_->GetGPUVirtualAddress();
+            const UINT ibBytes = static_cast<UINT>(quadIbCapacity_ * 6u * sizeof(std::uint32_t));
+            if (!track || cachedPass_.boundIbGpuAddr != ibGpu || cachedPass_.boundIbSizeBytes != ibBytes) {
+                const D3D12_INDEX_BUFFER_VIEW ibv{ibGpu, ibBytes, DXGI_FORMAT_R32_UINT};
+                cl->IASetIndexBuffer(&ibv);
+                if (track) {
+                    cachedPass_.boundIbGpuAddr = ibGpu;
+                    cachedPass_.boundIbSizeBytes = ibBytes;
+                }
             }
         }
     }
@@ -3784,7 +4048,12 @@ private:
         }
         TransitionRenderTargetLocked(cl, *parentRt, D3D12_RESOURCE_STATE_RENDER_TARGET);
         const D3D12_CPU_DESCRIPTOR_HANDLE rtvCpu = GetRtvCpuHandle(parentRt->rtvSlot);
-        cl->OMSetRenderTargets(1u, &rtvCpu, FALSE, nullptr);
+        D3D12_CPU_DESCRIPTOR_HANDLE dsvCpu{};
+        const bool hasDsv = (parentRt->dsvSlot != kInvalidDescSlot);
+        if (hasDsv) {
+            dsvCpu = GetDsvCpuHandle(parentRt->dsvSlot);
+        }
+        cl->OMSetRenderTargets(1u, &rtvCpu, FALSE, hasDsv ? &dsvCpu : nullptr);
         const D3D12_VIEWPORT vp{
             0.0f,
             0.0f,
@@ -3856,6 +4125,26 @@ private:
         return false;
     }
 
+    bool ResolveDynamicIndexSliceLocked(
+        const FrameSlotData& slot,
+        std::size_t indexOffset,
+        std::size_t minBytes,
+        D3D12_INDEX_BUFFER_VIEW& outView) const noexcept {
+        const std::size_t virtualOffset = indexOffset * sizeof(std::uint16_t);
+        for (const auto& s : slot.dynamicIndexSlices) {
+            if (virtualOffset >= s.virtualStart && virtualOffset < s.virtualStart + s.sizeBytes) {
+                const UploadPage& p = slot.pages[s.pageIdx];
+                const std::size_t rel = virtualOffset - s.virtualStart;
+                const std::size_t avail = s.sizeBytes - rel;
+                outView.BufferLocation = p.gpuAddr + s.pageOffset + rel;
+                outView.SizeInBytes = static_cast<UINT>(std::max<std::size_t>(avail, std::min(avail, minBytes)));
+                outView.Format = DXGI_FORMAT_R16_UINT;
+                return true;
+            }
+        }
+        return false;
+    }
+
     void QueuePendingReleaseLocked(
         ID3D12Resource* res,
         ID3D12PipelineState* pso,
@@ -3864,20 +4153,24 @@ private:
         std::uint32_t cpuSrvSlot2,
         std::uint32_t rtvSlot,
         std::uint32_t extDescSlot,
-        std::uint32_t extDescSlot2) {
-        if (!res && !pso && !heap &&
+        std::uint32_t extDescSlot2,
+        ID3D12Resource* extraRes = nullptr,
+        std::uint32_t dsvSlot = kInvalidDescSlot) {
+        if (!res && !extraRes && !pso && !heap &&
             cpuSrvSlot == kInvalidDescSlot && cpuSrvSlot2 == kInvalidDescSlot &&
-            rtvSlot == kInvalidDescSlot &&
+            rtvSlot == kInvalidDescSlot && dsvSlot == kInvalidDescSlot &&
             extDescSlot == kInvalidDescSlot && extDescSlot2 == kInvalidDescSlot) {
             return;
         }
         PendingRelease pr{};
         pr.resource = res;
+        pr.extraResource = extraRes;
         pr.pso = pso;
         pr.heap = heap;
         pr.cpuSrvSlot = cpuSrvSlot;
         pr.cpuSrvSlot2 = cpuSrvSlot2;
         pr.rtvSlot = rtvSlot;
+        pr.dsvSlot = dsvSlot;
         pr.extDescSlot = extDescSlot;
         pr.extDescSlot2 = extDescSlot2;
         if (ownsDevice_) {
@@ -3907,6 +4200,7 @@ private:
                 continue;
             }
             SafeRelease(it->resource);
+            SafeRelease(it->extraResource);
             SafeRelease(it->pso);
             SafeRelease(it->heap);
             if (it->cpuSrvSlot != kInvalidDescSlot) {
@@ -3917,6 +4211,9 @@ private:
             }
             if (it->rtvSlot != kInvalidDescSlot) {
                 FreeRtvSlotLocked(it->rtvSlot);
+            }
+            if (it->dsvSlot != kInvalidDescSlot) {
+                FreeDsvSlotLocked(it->dsvSlot);
             }
             if (it->extDescSlot != kInvalidDescSlot && config_.externalDescriptors.freeDescriptor != nullptr) {
                 config_.externalDescriptors.freeDescriptor(config_.externalDescriptors.userData, it->extDescSlot);
@@ -3939,6 +4236,17 @@ private:
         if (s < kMaxRtvDescriptors) rtvFreeList_.push_back(s);
     }
 
+    [[nodiscard]] std::uint32_t AllocateDsvSlotLocked() noexcept {
+        if (dsvFreeList_.empty()) return kInvalidDescSlot;
+        const std::uint32_t s = dsvFreeList_.back();
+        dsvFreeList_.pop_back();
+        return s;
+    }
+
+    void FreeDsvSlotLocked(std::uint32_t s) noexcept {
+        if (s < kMaxDsvDescriptors) dsvFreeList_.push_back(s);
+    }
+
     [[nodiscard]] std::uint32_t AllocateCpuSrvSlotLocked() noexcept {
         if (cpuSrvFreeList_.empty()) return kInvalidDescSlot;
         const std::uint32_t s = cpuSrvFreeList_.back();
@@ -3953,6 +4261,12 @@ private:
     [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE GetRtvCpuHandle(std::uint32_t s) const noexcept {
         D3D12_CPU_DESCRIPTOR_HANDLE h = rtvHeapStart_;
         h.ptr += static_cast<SIZE_T>(s) * rtvIncSize_;
+        return h;
+    }
+
+    [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE GetDsvCpuHandle(std::uint32_t s) const noexcept {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = dsvHeapStart_;
+        h.ptr += static_cast<SIZE_T>(s) * dsvIncSize_;
         return h;
     }
 
@@ -4059,6 +4373,11 @@ private:
     UINT rtvIncSize_ = 0u;
     std::vector<std::uint32_t> rtvFreeList_;
 
+    ID3D12DescriptorHeap* dsvHeap_ = nullptr;
+    D3D12_CPU_DESCRIPTOR_HANDLE dsvHeapStart_{};
+    UINT dsvIncSize_ = 0u;
+    std::vector<std::uint32_t> dsvFreeList_;
+
     ID3D12DescriptorHeap* cpuSrvHeap_ = nullptr;
     D3D12_CPU_DESCRIPTOR_HANDLE cpuSrvHeapStart_{};
     UINT srvIncSize_ = 0u;
@@ -4147,6 +4466,8 @@ public:
     void UnmapVertices() {}
     float* MapClipW(std::size_t, std::size_t& off) { off = 0u; return nullptr; }
     void UnmapClipW() {}
+    std::uint16_t* MapDynamicIndices(std::size_t, std::size_t& off) { off = 0u; return nullptr; }
+    void UnmapDynamicIndices() {}
     void EndFrame() {}
     TextureHandle CreateTexture(const TextureDesc&, const void*) { return {}; }
     void UpdateTextureRegion(TextureHandle, const RectU32&, const void*, std::uint32_t) {}
@@ -4243,6 +4564,14 @@ float* D3D12RenderDevice::MapClipW(std::size_t floatCount, std::size_t& outFloat
 
 void D3D12RenderDevice::UnmapClipW() {
     impl_->UnmapClipW();
+}
+
+std::uint16_t* D3D12RenderDevice::MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) {
+    return impl_->MapDynamicIndices(indexCount, outIndexOffset);
+}
+
+void D3D12RenderDevice::UnmapDynamicIndices() {
+    impl_->UnmapDynamicIndices();
 }
 
 void D3D12RenderDevice::EndFrame() {

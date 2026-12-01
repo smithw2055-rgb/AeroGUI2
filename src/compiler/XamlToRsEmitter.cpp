@@ -3414,6 +3414,25 @@ void XamlEmitter::EmitElementBody(
             }
             continue;
         }
+        if (shortProp == "Inputs" && resolvedTypeName == "MotionView") {
+            for (const auto& miNode : propNode->children) {
+                if (miNode->localName == "MotionInput") {
+                    EmitMotionInput(*miNode, targetVar, out, indent);
+                }
+            }
+            continue;
+        }
+        if (shortProp == "Slots" && resolvedTypeName == "MotionView") {
+            for (const auto& slNode : propNode->children) {
+                if (slNode->localName == "MotionSlot") {
+                    const std::string sv = EmitConstructedElement(
+                        *slNode, xDataType, dictVar, currentXamlPath, out, indent, explicitBindSourceVar);
+                    Indent(out, indent);
+                    out << targetVar << ".AddSlot(" << sv << ");\n";
+                }
+            }
+            continue;
+        }
         if ((propKey == "Element.Projection3D" || shortProp == "Projection3D") &&
             !propNode->children.empty()) {
             EmitProjection3D(*propNode->children.front(), targetVar, out, indent);
@@ -3790,6 +3809,17 @@ void XamlEmitter::EmitElementBody(
             EmitRiveInput(*ch, targetVar, out, indent);
             continue;
         }
+        if (resolvedTypeName == "MotionView" && ch->localName == "MotionInput") {
+            EmitMotionInput(*ch, targetVar, out, indent);
+            continue;
+        }
+        if (resolvedTypeName == "MotionView" && ch->localName == "MotionSlot") {
+            const std::string sv = EmitConstructedElement(
+                *ch, xDataType, dictVar, currentXamlPath, out, indent, explicitBindSourceVar);
+            Indent(out, indent);
+            out << targetVar << ".AddSlot(" << sv << ");\n";
+            continue;
+        }
         if (ch->localName == "String" || ch->localName == "Color" ||
             ch->localName == "Double" || ch->localName == "Single" ||
             ch->localName == "Int32" || ch->localName == "Int64" ||
@@ -3987,6 +4017,51 @@ void XamlEmitter::EmitRiveInput(
                 } else {
                     Indent(out, indent);
                     out << rv << ".SetInputValueString(" << EscapeRsString(v->value) << ");\n";
+                }
+            }
+        }
+    }
+}
+
+void XamlEmitter::EmitMotionInput(
+    const XamlNode& node,
+    std::string_view motionVar,
+    std::ostringstream& out,
+    int indent) {
+    const std::string mv = FreshVar("minp");
+    Indent(out, indent);
+    out << "var " << mv << " = new MotionInput();\n";
+    const std::string mName = node.GetName();
+    if (!mName.empty()) {
+        Indent(out, indent);
+        out << mv << ".Name = " << EscapeRsString(mName) << ";\n";
+    }
+    if (const auto* n = node.FindAttribute("InputName")) {
+        Indent(out, indent);
+        out << mv << ".InputName = " << EscapeRsString(n->value) << ";\n";
+    }
+    Indent(out, indent);
+    out << motionVar << ".AddInput(" << mv << ");\n";
+    if (const auto* v = node.FindAttribute("InputValue")) {
+        if (LooksLikeMarkupExtension(v->value)) {
+            const auto ext = ParseMarkupExtension(v->value);
+            ParsedBindingSpec bSpec;
+            if (TryExtractBindingSpec(ext, bSpec)) {
+                EmitBindingSpec(mv, "MotionInput", "InputValue", bSpec, {}, out, indent, {});
+            }
+        } else {
+            const std::string_view tv = aero::str::Trim(v->value);
+            if (aero::str::EqualsIgnoreCase(tv, "True") || aero::str::EqualsIgnoreCase(tv, "False")) {
+                Indent(out, indent);
+                out << mv << ".SetInputValueBool(" << (aero::str::EqualsIgnoreCase(tv, "True") ? "true" : "false") << ");\n";
+            } else {
+                float fv = 0.0f;
+                if (aero::str::TryParseFloat32(tv, fv)) {
+                    Indent(out, indent);
+                    out << mv << ".SetInputValueFloat(" << FormatFloatLiteral(fv) << ");\n";
+                } else {
+                    Indent(out, indent);
+                    out << mv << ".SetInputValueString(" << EscapeRsString(v->value) << ");\n";
                 }
             }
         }
