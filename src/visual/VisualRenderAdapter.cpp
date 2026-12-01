@@ -19,7 +19,9 @@
 #include "aero/render/FontAtlas.hpp"
 #include "aero/render/ImageAtlas.hpp"
 #include "aero/render/RiveRenderer.hpp"
+#include "aero/render/VectorEmitter.hpp"
 #include "aero/render/ZeroCopyGpuStream.hpp"
+#include "aero/visual/UnifiedMotionRuntime.hpp"
 
 namespace aero {
 
@@ -2951,6 +2953,435 @@ std::size_t VisualRenderAdapter::EmitVectorVisual(
         return count;
     }
 
+namespace {
+
+[[nodiscard]] Color UnpackArgb32(std::uint32_t argb, float opacityMultiplier = 1.0f) noexcept {
+    const float a = (static_cast<float>((argb >> 24u) & 0xFFu) / 255.0f) * std::clamp(opacityMultiplier, 0.0f, 1.0f);
+    const float r = static_cast<float>((argb >> 16u) & 0xFFu) / 255.0f;
+    const float g = static_cast<float>((argb >> 8u) & 0xFFu) / 255.0f;
+    const float b = static_cast<float>(argb & 0xFFu) / 255.0f;
+    return Color{r, g, b, a};
+}
+
+[[nodiscard]] std::uint32_t PackColorToRgba32(const Color& c) noexcept {
+    const auto u8 = [](float v) noexcept -> std::uint32_t {
+        return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+    };
+    return u8(c.r) | (u8(c.g) << 8u) | (u8(c.b) << 16u) | (u8(c.a) << 24u);
+}
+
+} // namespace
+
+std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
+    PagedRenderTree& tree,
+    const VisualWorld& world,
+    const VisualNode& node,
+    const Rect& rect,
+    float effOpacity,
+    const Matrix2D& world2D,
+    const Matrix4x4& world3D,
+    bool has3D,
+    BlendingMode blend) {
+    const motion::UnifiedMotionRuntime* rt = world.MotionRuntimeIfCreated();
+    if (!rt || node.motionInstanceIndex == 0xFFFFFFFFu || node.motionInstanceGen == 0u) {
+        return 0u;
+    }
+    const motion::MotionInstanceHandle handle{node.motionInstanceIndex, node.motionInstanceGen};
+    const motion::MotionDocumentView* doc = rt->GetDocumentView(handle);
+    const std::uint32_t abIdx = rt->GetArtboardIndex(handle);
+    if (!doc || abIdx >= doc->artboards.size()) {
+        return 0u;
+    }
+    const motion::MotionArtboardDef& ab = doc->artboards[abIdx];
+    if (ab.width <= 0.0f || ab.height <= 0.0f) {
+        return 0u;
+    }
+
+    const VisualMotionBinding* bind = world.GetMotionBinding(node.id);
+    const Stretch stretch = bind ? bind->stretch : Stretch::Uniform;
+    const StretchDirection stretchDir = bind ? bind->stretchDir : StretchDirection::Both;
+    const std::uint32_t tintRgba = bind ? bind->tintRgba : 0xFFFFFFFFu;
+    const Color tintMod = UnpackRgba32(tintRgba, effOpacity);
+    if (tintMod.a <= 0.001f) {
+        return 0u;
+    }
+
+    const ImageStretchPlacement place = ComputeImageStretchPlacement(rect, ab.width, ab.height, stretch, stretchDir);
+    if (!place.valid) {
+        return 0u;
+    }
+    const float spanU = std::max(1e-5f, place.u1 - place.u0);
+    const float spanV = std::max(1e-5f, place.v1 - place.v0);
+    const float virtualW = place.destRect.width / spanU;
+    const float virtualH = place.destRect.height / spanV;
+    const float vx = place.destRect.x - place.u0 * virtualW;
+    const float vy = place.destRect.y - place.v0 * virtualH;
+    const Matrix2D artboardToNode{
+        virtualW / ab.width, 0.0f,
+        0.0f, virtualH / ab.height,
+        vx, vy};
+    const Matrix2D artboardWorld2D = Matrix2D::Multiply(world2D, artboardToNode);
+
+    const bool prevClipEnabled = tree.activeClipEnabled_;
+    const Rect prevClipRect = tree.activeClipRect_;
+    const Rect worldClip = TransformRectViewportBounds(place.destRect, world2D, world3D, has3D);
+    tree.activeClipRect_ = prevClipEnabled ? IntersectRects(prevClipRect, worldClip) : worldClip;
+    tree.activeClipEnabled_ = true;
+
+    const StencilBatchMode prevStencilMode = tree.ActiveStencilMode();
+    const std::uint8_t prevStencilClipMask = tree.ActiveStencilClipMask();
+
+    const auto abNodes = doc->nodes.subspan(ab.nodesRange.offset, ab.nodesRange.count);
+    const auto poses = rt->GetEvaluatedNodes(handle);
+    const std::size_t nodeCount = abNodes.size();
+
+    thread_local std::vector<Matrix2D> sNodeWorld;
+    thread_local std::vector<float> sNodeAlpha;
+    thread_local std::vector<std::uint8_t> sNodeVis;
+    thread_local std::vector<std::uint8_t> sNodeComputed;
+    sNodeWorld.resize(nodeCount);
+    sNodeAlpha.resize(nodeCount);
+    sNodeVis.resize(nodeCount);
+    sNodeComputed.assign(nodeCount, 0u);
+
+    auto computeNodeState = [&](std::size_t idx, auto& self) -> void {
+        if (idx >= nodeCount || sNodeComputed[idx] == 2u) return;
+        if (sNodeComputed[idx] == 1u) {
+            sNodeWorld[idx] = Matrix2D::Identity();
+            sNodeAlpha[idx] = 1.0f;
+            sNodeVis[idx] = 1u;
+            return;
+        }
+        sNodeComputed[idx] = 1u;
+        const motion::MotionNodeDef& nd = abNodes[idx];
+        const bool hasPose = (idx < poses.size());
+        const float px = hasPose ? poses[idx].x : nd.x;
+        const float py = hasPose ? poses[idx].y : nd.y;
+        const float rot = hasPose ? poses[idx].rotationRad : nd.rotationRad;
+        const float sx = hasPose ? poses[idx].scaleX : nd.scaleX;
+        const float sy = hasPose ? poses[idx].scaleY : nd.scaleY;
+        const float op = std::clamp(hasPose ? poses[idx].opacity : nd.opacity, 0.0f, 1.0f);
+        const bool hidden = hasPose ? poses[idx].hidden : (nd.hidden != 0u);
+        const float c = std::cos(rot);
+        const float s = std::sin(rot);
+        const Matrix2D localMat{c * sx, -s * sy, s * sx, c * sy, px, py};
+        if (nd.parentNodeIdx < nodeCount && nd.parentNodeIdx != idx) {
+            self(nd.parentNodeIdx, self);
+            sNodeWorld[idx] = Matrix2D::Multiply(sNodeWorld[nd.parentNodeIdx], localMat);
+            sNodeAlpha[idx] = sNodeAlpha[nd.parentNodeIdx] * op;
+            sNodeVis[idx] = (sNodeVis[nd.parentNodeIdx] != 0u && !hidden) ? 1u : 0u;
+        } else {
+            sNodeWorld[idx] = localMat;
+            sNodeAlpha[idx] = op;
+            sNodeVis[idx] = hidden ? 0u : 1u;
+        }
+        sNodeComputed[idx] = 2u;
+    };
+    for (std::size_t i = 0u; i < nodeCount; ++i) {
+        computeNodeState(i, computeNodeState);
+    }
+
+    std::size_t emitted = 0u;
+
+    // Emit Artboard background paints if present
+    const auto bgPaints = doc->paints.subspan(ab.bgPaintsRange.offset, ab.bgPaintsRange.count);
+    for (const motion::MotionPaintDef& bg : bgPaints) {
+        if (bg.enabled == 0u || bg.isStroke != 0u || bg.style != motion::MotionPaintStyle::Solid) continue;
+        Color col = UnpackArgb32(bg.solidArgb, bg.opacity);
+        col.r *= tintMod.r; col.g *= tintMod.g; col.b *= tintMod.b; col.a = std::clamp(col.a * tintMod.a, 0.0f, 1.0f);
+        if (col.a <= 0.001f) continue;
+        const auto bN = static_cast<std::uint32_t>(tree.nodes_.size());
+        (void)tree.AllocateRenderNode(0.0f, 0.0f, ab.width, ab.height, col, 0.0f, 0.0f, &node);
+        const auto eN = static_cast<std::uint32_t>(tree.nodes_.size());
+        ApplyNodeTransform(tree, bN, eN, artboardWorld2D, world3D, has3D, blend);
+        emitted += (eN - bN);
+    }
+
+    thread_local std::vector<Point> sContour;
+    thread_local std::vector<Point> sTris;
+    thread_local std::vector<AeroVertex> sMeshVerts;
+    thread_local std::vector<std::uint16_t> sMeshIdx;
+
+    auto flattenPath = [&](const motion::MotionPathDef& p, std::vector<Point>& outPts) {
+        outPts.clear();
+        if (p.kind == motion::MotionPathKind::Rectangle) {
+            const float x0 = -p.originX * p.width;
+            const float y0 = -p.originY * p.height;
+            outPts.push_back(Point{x0, y0});
+            outPts.push_back(Point{x0 + p.width, y0});
+            outPts.push_back(Point{x0 + p.width, y0 + p.height});
+            outPts.push_back(Point{x0, y0 + p.height});
+            return;
+        }
+        if (p.kind == motion::MotionPathKind::Ellipse) {
+            const float cx = (0.5f - p.originX) * p.width;
+            const float cy = (0.5f - p.originY) * p.height;
+            const float rx = p.width * 0.5f;
+            const float ry = p.height * 0.5f;
+            constexpr int kSegs = 24;
+            for (int i = 0; i < kSegs; ++i) {
+                const float a = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(kSegs);
+                outPts.push_back(Point{cx + std::cos(a) * rx, cy + std::sin(a) * ry});
+            }
+            return;
+        }
+        const auto verts = doc->pathVertices.subspan(p.verticesRange.offset, p.verticesRange.count);
+        if (verts.empty()) return;
+        const std::size_t n = verts.size();
+        const std::size_t segCount = (p.closed != 0u) ? n : (n > 0u ? n - 1u : 0u);
+        for (std::size_t i = 0u; i < segCount; ++i) {
+            const motion::MotionPathVertexDef& v0 = verts[i];
+            const motion::MotionPathVertexDef& v1 = verts[(i + 1u) % n];
+            const bool isCubic = (std::fabs(v0.outX) > 1e-4f || std::fabs(v0.outY) > 1e-4f ||
+                                  std::fabs(v1.inX) > 1e-4f || std::fabs(v1.inY) > 1e-4f);
+            if (!isCubic) {
+                outPts.push_back(Point{v0.x, v0.y});
+            } else {
+                const Point p0{v0.x, v0.y};
+                const Point c0{v0.x + v0.outX, v0.y + v0.outY};
+                const Point c1{v1.x + v1.inX, v1.y + v1.inY};
+                const Point p1{v1.x, v1.y};
+                constexpr int kSteps = 8;
+                for (int s = 0; s < kSteps; ++s) {
+                    const float t = static_cast<float>(s) / static_cast<float>(kSteps);
+                    const float u = 1.0f - t;
+                    const float b0 = u * u * u;
+                    const float b1 = 3.0f * u * u * t;
+                    const float b2 = 3.0f * u * t * t;
+                    const float b3 = t * t * t;
+                    outPts.push_back(Point{
+                        b0 * p0.x + b1 * c0.x + b2 * c1.x + b3 * p1.x,
+                        b0 * p0.y + b1 * c0.y + b2 * c1.y + b3 * p1.y});
+                }
+            }
+        }
+        if (p.closed == 0u && !verts.empty()) {
+            const auto& lastV = verts[verts.size() - 1u];
+            outPts.push_back(Point{lastV.x, lastV.y});
+        }
+    };
+
+    const auto renderOrder = doc->u32Indices.subspan(ab.renderOrderRange.offset, ab.renderOrderRange.count);
+    const std::size_t drawCount = renderOrder.empty() ? nodeCount : renderOrder.size();
+
+    for (std::size_t di = 0u; di < drawCount; ++di) {
+        const std::uint32_t localIdx = renderOrder.empty() ? static_cast<std::uint32_t>(di) : renderOrder[di];
+        if (localIdx >= nodeCount || sNodeVis[localIdx] == 0u || sNodeAlpha[localIdx] <= 0.001f) {
+            continue;
+        }
+        const motion::MotionNodeDef& nd = abNodes[localIdx];
+        const Matrix2D shapeWorld2D = Matrix2D::Multiply(artboardWorld2D, sNodeWorld[localIdx]);
+        const float nodeAlpha = sNodeAlpha[localIdx];
+        const bool hasPose = (localIdx < poses.size());
+
+        if (nd.kind == motion::MotionNodeKind::Shape) {
+            const auto paths = doc->paths.subspan(nd.pathsRange.offset, nd.pathsRange.count);
+            const auto paints = doc->paints.subspan(nd.paintsRange.offset, nd.paintsRange.count);
+            for (const motion::MotionPaintDef& paint : paints) {
+                if (paint.enabled == 0u || paint.style == motion::MotionPaintStyle::None) continue;
+                std::uint32_t baseArgb = paint.solidArgb;
+                if (paint.isStroke == 0u && hasPose && poses[localIdx].hasFillColorOverride) {
+                    baseArgb = poses[localIdx].fillColorOverride;
+                } else if (paint.isStroke != 0u && hasPose && poses[localIdx].hasStrokeColorOverride) {
+                    baseArgb = poses[localIdx].strokeColorOverride;
+                } else if ((paint.style == motion::MotionPaintStyle::LinearGradient ||
+                            paint.style == motion::MotionPaintStyle::RadialGradient) &&
+                           paint.stopsRange.count > 0u &&
+                           paint.stopsRange.offset < doc->paintStops.size()) {
+                    baseArgb = doc->paintStops[paint.stopsRange.offset].argb;
+                }
+                Color finalColor = UnpackArgb32(baseArgb, paint.opacity * nodeAlpha);
+                finalColor.r *= tintMod.r;
+                finalColor.g *= tintMod.g;
+                finalColor.b *= tintMod.b;
+                finalColor.a = std::clamp(finalColor.a * tintMod.a, 0.0f, 1.0f);
+                if (finalColor.a <= 0.001f) continue;
+
+                for (const motion::MotionPathDef& path : paths) {
+                    if (paint.isStroke == 0u &&
+                        (path.kind == motion::MotionPathKind::Rectangle || path.kind == motion::MotionPathKind::Ellipse) &&
+                        path.width > 1e-3f && path.height > 1e-3f) {
+                        const float x0 = -path.originX * path.width;
+                        const float y0 = -path.originY * path.height;
+                        const float radius = (path.kind == motion::MotionPathKind::Ellipse)
+                            ? (std::min(path.width, path.height) * 0.5f)
+                            : std::max({path.radiusTL, path.radiusTR, path.radiusBR, path.radiusBL});
+                        const auto bN = static_cast<std::uint32_t>(tree.nodes_.size());
+                        (void)tree.AllocateRenderNode(x0, y0, path.width, path.height, finalColor, radius, 0.0f, &node);
+                        const auto eN = static_cast<std::uint32_t>(tree.nodes_.size());
+                        ApplyNodeTransform(tree, bN, eN, shapeWorld2D, world3D, has3D, blend);
+                        emitted += (eN - bN);
+                        continue;
+                    }
+
+                    flattenPath(path, sContour);
+                    if (sContour.size() < 2u) continue;
+
+                    if (paint.isStroke == 0u) {
+                        if (sContour.size() < 3u) continue;
+                        float minX = sContour[0].x, minY = sContour[0].y;
+                        float maxX = minX, maxY = minY;
+                        for (const Point& pt : sContour) {
+                            minX = std::min(minX, pt.x); minY = std::min(minY, pt.y);
+                            maxX = std::max(maxX, pt.x); maxY = std::max(maxY, pt.y);
+                        }
+                        const float bw = maxX - minX;
+                        const float bh = maxY - minY;
+                        if (bw <= 1e-4f || bh <= 1e-4f) continue;
+
+                        if (tree.UseGpuVectorStencil()) {
+                            sTris.clear();
+                            const Point& anchor = sContour[0];
+                            for (std::size_t k = 1u; k + 1u < sContour.size(); ++k) {
+                                sTris.push_back(anchor);
+                                sTris.push_back(sContour[k]);
+                                sTris.push_back(sContour[k + 1u]);
+                            }
+                            tree.SetActiveStencilState(
+                                (paint.evenOdd != 0u) ? StencilBatchMode::FillEvenOdd : StencilBatchMode::FillNonZero,
+                                0u);
+                            emitted += tree.AllocateStencilTriangleListNodes(
+                                sTris.data(), sTris.size(), shapeWorld2D, world3D, has3D, &node);
+                            tree.SetActiveStencilState(StencilBatchMode::CoverAndZeroWinding, 0u);
+                            const auto bN = static_cast<std::uint32_t>(tree.nodes_.size());
+                            (void)tree.AllocateRenderNode(minX, minY, bw, bh, finalColor, 0.0f, 0.0f, &node);
+                            const auto eN = static_cast<std::uint32_t>(tree.nodes_.size());
+                            ApplyNodeTransform(tree, bN, eN, shapeWorld2D, world3D, has3D, blend);
+                            emitted += (eN - bN);
+                            tree.SetActiveStencilState(StencilBatchMode::None, 0u);
+                        } else {
+                            const std::uint32_t packedColor = PackColorToRgba32(finalColor);
+                            sMeshVerts.clear();
+                            sMeshIdx.clear();
+                            const std::size_t vc = std::min<std::size_t>(sContour.size(), 65535u);
+                            sMeshVerts.reserve(vc);
+                            for (std::size_t k = 0u; k < vc; ++k) {
+                                const Point wp = shapeWorld2D.TransformPoint(sContour[k]);
+                                AeroVertex v{};
+                                v.x = wp.x;
+                                v.y = wp.y;
+                                v.u = 0.0f;
+                                v.v = 0.0f;
+                                v.rgba = packedColor;
+                                v.primType = static_cast<std::uint16_t>(AeroPrimType::DynamicMesh);
+                                v.flags = 0u;
+                                sMeshVerts.push_back(v);
+                            }
+                            for (std::size_t k = 1u; k + 1u < vc; ++k) {
+                                sMeshIdx.push_back(0u);
+                                sMeshIdx.push_back(static_cast<std::uint16_t>(k));
+                                sMeshIdx.push_back(static_cast<std::uint16_t>(k + 1u));
+                            }
+                            VectorEmitter::EmitIndexedDynamicMesh(
+                                tree, sMeshVerts.data(), sMeshVerts.size(), sMeshIdx.data(), sMeshIdx.size(), 0u, blend);
+                            emitted += 1u;
+                        }
+                    } else {
+                        const float strokeW = (hasPose && poses[localIdx].hasStrokeWidthOverride)
+                            ? poses[localIdx].strokeWidthOverride
+                            : paint.strokeThickness;
+                        if (strokeW <= 1e-4f) continue;
+                        const float scaleEst = 0.5f * (std::hypot(shapeWorld2D.m00, shapeWorld2D.m10) +
+                                                       std::hypot(shapeWorld2D.m01, shapeWorld2D.m11));
+                        const float worldStrokeW = (paint.transformAffectsStroke != 0u) ? (strokeW * scaleEst) : strokeW;
+                        const std::size_t n = sContour.size();
+                        const std::size_t segs = (path.closed != 0u) ? n : (n - 1u);
+                        if (worldStrokeW < VectorEmitter::kThinStrokeCapsuleThresholdPx) {
+                            for (std::size_t k = 0u; k < segs; ++k) {
+                                const Point wa = shapeWorld2D.TransformPoint(sContour[k]);
+                                const Point wb = shapeWorld2D.TransformPoint(sContour[(k + 1u) % n]);
+                                VectorEmitter::EmitAnalyticalThinStrokeSegment(tree, wa, wb, worldStrokeW, finalColor, &node);
+                                emitted += 1u;
+                            }
+                        } else {
+                            const std::uint32_t packedColor = PackColorToRgba32(finalColor);
+                            const float halfW = worldStrokeW * 0.5f;
+                            sMeshVerts.clear();
+                            sMeshIdx.clear();
+                            for (std::size_t k = 0u; k < segs; ++k) {
+                                const Point wa = shapeWorld2D.TransformPoint(sContour[k]);
+                                const Point wb = shapeWorld2D.TransformPoint(sContour[(k + 1u) % n]);
+                                const float dx = wb.x - wa.x;
+                                const float dy = wb.y - wa.y;
+                                const float len = std::hypot(dx, dy);
+                                if (len <= 1e-4f || sMeshVerts.size() + 4u > 65535u) continue;
+                                const float nx = (-dy / len) * halfW;
+                                const float ny = (dx / len) * halfW;
+                                const auto base = static_cast<std::uint16_t>(sMeshVerts.size());
+                                const Point q[4]{
+                                    {wa.x + nx, wa.y + ny},
+                                    {wb.x + nx, wb.y + ny},
+                                    {wb.x - nx, wb.y - ny},
+                                    {wa.x - nx, wa.y - ny}};
+                                for (int qi = 0; qi < 4; ++qi) {
+                                    AeroVertex v{};
+                                    v.x = q[qi].x;
+                                    v.y = q[qi].y;
+                                    v.rgba = packedColor;
+                                    v.primType = static_cast<std::uint16_t>(AeroPrimType::DynamicMesh);
+                                    v.flags = 0u;
+                                    sMeshVerts.push_back(v);
+                                }
+                                sMeshIdx.push_back(base + 0u);
+                                sMeshIdx.push_back(base + 1u);
+                                sMeshIdx.push_back(base + 2u);
+                                sMeshIdx.push_back(base + 0u);
+                                sMeshIdx.push_back(base + 2u);
+                                sMeshIdx.push_back(base + 3u);
+                            }
+                            if (!sMeshIdx.empty()) {
+                                VectorEmitter::EmitIndexedDynamicMesh(
+                                    tree, sMeshVerts.data(), sMeshVerts.size(), sMeshIdx.data(), sMeshIdx.size(), 0u, blend);
+                                emitted += 1u;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (nd.kind == motion::MotionNodeKind::ImageMesh && !doc->meshes.empty()) {
+            const std::uint32_t packedColor = PackColorToRgba32(Color{tintMod.r, tintMod.g, tintMod.b, tintMod.a * nodeAlpha});
+            UIResourceStore* store = tree.ResourceStore();
+            for (const motion::MotionMeshDef& mdef : doc->meshes) {
+                if (mdef.ownerNodeIdx != localIdx && mdef.ownerNodeIdx != (ab.nodesRange.offset + localIdx)) {
+                    continue;
+                }
+                const auto mVerts = doc->meshVertices.subspan(mdef.verticesRange.offset, mdef.verticesRange.count);
+                const auto mIdx = doc->meshIndices.subspan(mdef.indicesRange.offset, mdef.indicesRange.count);
+                if (mVerts.empty() || mIdx.size() < 3u) continue;
+                std::uint32_t imgTexId = 0u;
+                const std::string_view uri = doc->ResolveString(mdef.imageAssetUri);
+                if (store && !uri.empty()) {
+                    if (const ImageAtlasEntry* imgEntry = store->Images().LoadOrGet(uri)) {
+                        imgTexId = imgEntry->textureId;
+                    }
+                }
+                sMeshVerts.clear();
+                sMeshVerts.reserve(mVerts.size());
+                for (const motion::MotionMeshVertexDef& mv : mVerts) {
+                    const Point wp = shapeWorld2D.TransformPoint(Point{mv.x, mv.y});
+                    AeroVertex v{};
+                    v.x = wp.x;
+                    v.y = wp.y;
+                    v.u = mv.u;
+                    v.v = mv.v;
+                    v.rgba = packedColor;
+                    v.primType = static_cast<std::uint16_t>(AeroPrimType::DynamicMesh);
+                    v.flags = 0u;
+                    sMeshVerts.push_back(v);
+                }
+                VectorEmitter::EmitIndexedDynamicMesh(
+                    tree, sMeshVerts.data(), sMeshVerts.size(), mIdx.data(), mIdx.size(), imgTexId, blend);
+                emitted += 1u;
+            }
+        }
+    }
+
+    tree.SetActiveStencilState(prevStencilMode, prevStencilClipMask);
+    tree.activeClipEnabled_ = prevClipEnabled;
+    tree.activeClipRect_ = prevClipRect;
+    return emitted;
+}
+
 std::size_t VisualRenderAdapter::EmitCanvasDrawVisual(
         PagedRenderTree& tree,
         const DrawingCommandBuffer* drawBuffer,
@@ -3541,6 +3972,7 @@ std::size_t VisualRenderAdapter::EmitNodeRecursive(
              node->kind == VisualKind::Text ||
              node->kind == VisualKind::Image ||
              node->kind == VisualKind::CanvasDraw ||
+             node->kind == VisualKind::MotionScene ||
              hasOwnBoxVisual ||
              node->box.isBoxShadow);
 
@@ -3838,6 +4270,13 @@ std::size_t VisualRenderAdapter::EmitNodeRecursive(
                                 outTree, drawBuffer, id, *node, rect, innerEffOpacity, world2D, world3D, has3D, selfBlend);
                         }
                         break;
+                    case VisualKind::MotionScene:
+                        if (hasNonZeroRect) {
+                            count += EmitMotionSceneVisual(
+                                outTree, world, *node, rect, innerEffOpacity, world2D, world3D, has3D, selfBlend);
+                        }
+                        break;
+                    case VisualKind::MotionStage:
                     case VisualKind::Box:
                     default:
                         break;
@@ -4131,7 +4570,9 @@ std::size_t VisualRenderAdapter::EmitDropShadowLeafSilhouette(
         return emitted;
     }
 
-    if (!hasOwnBoxVisual && !node.box.isBoxShadow && node.kind != VisualKind::Image && node.kind != VisualKind::CanvasDraw) {
+    if (!hasOwnBoxVisual && !node.box.isBoxShadow &&
+        node.kind != VisualKind::Image && node.kind != VisualKind::CanvasDraw &&
+        node.kind != VisualKind::MotionScene) {
         return 0u;
     }
     const bool hollowBorderOnly =

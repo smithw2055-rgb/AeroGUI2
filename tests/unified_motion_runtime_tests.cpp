@@ -3,6 +3,7 @@
 #include "aero/render/RenderFramePacket.hpp"
 #include "aero/render/VectorEmitter.hpp"
 #include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/visual/VisualRenderAdapter.hpp"
 #include "aero/visual/VisualTree.hpp"
 
 #include <cmath>
@@ -394,10 +395,156 @@ void TestVectorEmitterDynamicMeshAndVisualWorldIntegration() {
     Check(world.MotionRuntime().LiveInstanceCount() == 0u, "Deferred destroy reclaimed MotionInstance cleanly");
 }
 
+void TestMotionSceneRenderAndBoneSlotTracking() {
+    using namespace aero;
+    using namespace aero::motion;
+
+    // Build an .amob scene with a Rect shape, a Custom cubic-Bezier polygon shape, and a Stroke + X animation
+    MotionDocumentBuilder b;
+    MotionArtboardDef ab{};
+    ab.name = b.InternString("HeroStage");
+    ab.width = 400.0f;
+    ab.height = 300.0f;
+    ab.nodesRange = {0u, 2u};
+    ab.clipsRange = {0u, 1u};
+    ab.defaultClipIdx = 0u;
+    b.artboards.push_back(ab);
+
+    // Node 0: animated parent bone/shape (rect)
+    MotionPathDef rectPath{};
+    rectPath.kind = MotionPathKind::Rectangle;
+    rectPath.width = 80.0f;
+    rectPath.height = 40.0f;
+    rectPath.radiusTL = 8.0f;
+    b.paths.push_back(rectPath);
+
+    MotionPaintDef fillPaint{};
+    fillPaint.style = MotionPaintStyle::Solid;
+    fillPaint.solidArgb = 0xFF33AAFFu;
+    fillPaint.isStroke = 0u;
+    b.paints.push_back(fillPaint);
+
+    MotionNodeDef rootNode{};
+    rootNode.name = b.InternString("HeroRoot");
+    rootNode.kind = MotionNodeKind::Shape;
+    rootNode.x = 50.0f;
+    rootNode.y = 60.0f;
+    rootNode.pathsRange = {0u, 1u};
+    rootNode.paintsRange = {0u, 1u};
+    b.nodes.push_back(rootNode);
+
+    // Node 1: child polygon shape with fill + thin stroke
+    MotionPathVertexDef pv0{}; pv0.x = 0.0f;  pv0.y = 0.0f;
+    MotionPathVertexDef pv1{}; pv1.x = 40.0f; pv1.y = 0.0f;
+    MotionPathVertexDef pv2{}; pv2.x = 20.0f; pv2.y = 35.0f;
+    b.pathVertices.push_back(pv0);
+    b.pathVertices.push_back(pv1);
+    b.pathVertices.push_back(pv2);
+
+    MotionPathDef triPath{};
+    triPath.kind = MotionPathKind::Points;
+    triPath.closed = 1u;
+    triPath.verticesRange = {0u, 3u};
+    b.paths.push_back(triPath);
+
+    MotionPaintDef triFill{};
+    triFill.style = MotionPaintStyle::Solid;
+    triFill.solidArgb = 0xFFFF6622u;
+    triFill.isStroke = 0u;
+    b.paints.push_back(triFill);
+
+    MotionPaintDef thinStroke{};
+    thinStroke.style = MotionPaintStyle::Solid;
+    thinStroke.solidArgb = 0xFFFFFFFFu;
+    thinStroke.isStroke = 1u;
+    thinStroke.strokeThickness = 1.0f;
+    b.paints.push_back(thinStroke);
+
+    MotionNodeDef handNode{};
+    handNode.name = b.InternString("Hand_R");
+    handNode.kind = MotionNodeKind::Shape;
+    handNode.parentNodeIdx = 0u;
+    handNode.x = 25.0f;
+    handNode.y = 10.0f;
+    handNode.pathsRange = {1u, 1u};
+    handNode.paintsRange = {1u, 2u};
+    b.nodes.push_back(handNode);
+
+    // Clip 0: animate HeroRoot.X from 50 -> 150 over 1.0s
+    MotionKeyFrameDef k0{}; k0.timeSec = 0.0f; k0.scalarValue = 50.0f;
+    MotionKeyFrameDef k1{}; k1.timeSec = 1.0f; k1.scalarValue = 150.0f;
+    b.keyFrames.push_back(k0);
+    b.keyFrames.push_back(k1);
+    MotionTrackDef tr{};
+    tr.targetNodeIdx = 0u;
+    tr.propTarget = MotionPropTarget::X;
+    tr.keyFramesRange = {0u, 2u};
+    b.tracks.push_back(tr);
+    MotionClipDef clip{};
+    clip.name = b.InternString("Move");
+    clip.durationSec = 1.0f;
+    clip.loopMode = MotionLoopMode::Loop;
+    clip.tracksRange = {0u, 1u};
+    b.clips.push_back(clip);
+
+    auto owner = std::make_shared<MotionDocumentOwner>();
+    Check(b.BuildOwner(*owner), "BuildOwner for MotionScene render test");
+
+    VisualWorld world;
+    const VisualNodeId rootId = world.CreateNode(VisualKind::Box);
+    world.SetRoot(rootId);
+    const VisualNodeId mvId = world.CreateNode(VisualKind::MotionScene);
+    world.AddChild(rootId, mvId);
+    Check(world.SetMotionDocument(mvId, owner), "VisualWorld::SetMotionDocument succeeds");
+    Check(world.PlayMotionClip(mvId, 0u, 0.0f), "VisualWorld::PlayMotionClip succeeds");
+
+    float natW = 0.0f, natH = 0.0f;
+    Check(world.GetMotionNaturalSize(mvId, natW, natH) && natW == 400.0f && natH == 300.0f,
+          "VisualWorld::GetMotionNaturalSize returns Artboard dimensions");
+
+    world.UpdateLayout(400.0f, 300.0f);
+    Check(world.MotionRuntime().StepDeterministic(0.5f), "MotionRuntime advances clip by 0.5s");
+
+    float hx = 0.0f, hy = 0.0f, hrot = 0.0f, hsx = 1.0f, hsy = 1.0f;
+    Check(world.GetMotionNodeTransform(mvId, "Hand_R", hx, hy, hrot, hsx, hsy),
+          "GetMotionNodeTransform resolves child bone Hand_R");
+    Check(std::fabs(hx - 125.0f) < 1.0f && std::fabs(hy - 70.0f) < 1.0f,
+          "Hand_R inherits animated parent HeroRoot.X=100 + local 25 = 125");
+
+    // Render in GPU Stencil mode and Software/DynamicMesh mode
+    VisualRenderAdapter adapter;
+    PagedRenderTree gpuTree;
+    gpuTree.SetUseGpuVectorStencil(true);
+    const std::size_t gpuNodes = adapter.BuildPagedRenderTree(world, nullptr, gpuTree);
+    Check(gpuNodes >= 3u, "MotionScene emits render nodes in GPU Stencil mode");
+
+    PagedRenderTree swTree;
+    swTree.SetUseGpuVectorStencil(false);
+    const std::size_t swNodes = adapter.BuildPagedRenderTree(world, nullptr, swTree);
+    Check(swNodes >= 2u && !swTree.DynamicMeshDraws().empty(),
+          "MotionScene emits render nodes and indexed DynamicMesh in SW mode");
+
+    // Verify SetMotionSource loads a real .riv file onto a VisualKind::MotionScene node
+    const std::filesystem::path rivFile =
+        std::filesystem::path(AERO_SAMPLES_DIR) / "Rive" / "Data" / "logo.riv";
+    if (std::filesystem::exists(rivFile)) {
+        const VisualNodeId rivNode = world.CreateNode(VisualKind::MotionScene);
+        world.AddChild(rootId, rivNode);
+        Check(world.SetMotionSource(rivNode, rivFile.string()),
+              "VisualWorld::SetMotionSource compiles & attaches real .riv file");
+        world.UpdateLayout(400.0f, 300.0f);
+        PagedRenderTree rivTree;
+        rivTree.SetUseGpuVectorStencil(true);
+        const std::size_t rivNodes = adapter.BuildPagedRenderTree(world, nullptr, rivTree);
+        Check(rivNodes > 0u, "VisualKind::MotionScene renders real .riv file into PagedRenderTree");
+    }
+}
+
 int main() {
     TestStateMachineCrossFadeEventsAndIdle();
     TestRealSamplesRiveCompilation();
     TestVectorEmitterDynamicMeshAndVisualWorldIntegration();
+    TestMotionSceneRenderAndBoneSlotTracking();
     if (gFailures != 0) {
         std::cerr << "unified_motion_runtime_tests FAILED (" << gFailures << " failures)\n";
         return 1;

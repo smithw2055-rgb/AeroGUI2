@@ -582,6 +582,37 @@ bool RegisterVisualHostBindings(
         });
     ok &= BindMemberVoid(env, "Visual_ClearRiveInputs", world, &VisualWorld::ClearRiveInputs);
     ok &= BindMemberVoid(env, "Visual_SetRiveInput", world, &VisualWorld::SetRiveInput);
+    ok &= BindTyped(env, "Visual_SetMotionSource",
+        [&world](VisualNodeId n, std::string_view path, std::string_view artboard, std::string_view sm) -> bool {
+            return world.SetMotionSource(n, path, artboard, sm);
+        });
+    ok &= BindMemberVoid(env, "Visual_SetMotionStretch", world, &VisualWorld::SetMotionStretch);
+    ok &= BindMemberVoid(env, "Visual_SetMotionBool", world, &VisualWorld::SetMotionBool);
+    ok &= BindMemberVoid(env, "Visual_SetMotionNumber", world, &VisualWorld::SetMotionNumber);
+    ok &= BindMemberVoid(env, "Visual_FireMotionTrigger", world, &VisualWorld::FireMotionTrigger);
+    ok &= BindTyped(env, "Visual_PlayMotionClip",
+        [&world](VisualNodeId n, std::int64_t clipIdx, float startTimeSec) {
+            if (clipIdx >= 0) {
+                (void)world.PlayMotionClip(n, static_cast<std::uint32_t>(clipIdx), startTimeSec);
+            }
+        });
+    ok &= BindMemberVoid(env, "Visual_SetMotionPaused", world, &VisualWorld::SetMotionPaused);
+    ok &= BindMemberVoid(env, "Visual_SetMotionSpeed", world, &VisualWorld::SetMotionSpeed);
+    ok &= BindTyped(env, "Visual_GetMotionNodeTransform",
+        [&world](VisualNodeId n, std::string_view nodeName, std::int64_t comp) -> float {
+            float x = 0.0f, y = 0.0f, rotRad = 0.0f, sx = 1.0f, sy = 1.0f;
+            if (!world.GetMotionNodeTransform(n, nodeName, x, y, rotRad, sx, sy)) {
+                return (comp == 3 || comp == 4) ? 1.0f : 0.0f;
+            }
+            switch (comp) {
+                case 0: return x;
+                case 1: return y;
+                case 2: return rotRad * 57.2957795f;
+                case 3: return sx;
+                case 4: return sy;
+                default: return 0.0f;
+            }
+        });
     ok &= BindMemberVoid(env, "Visual_SetImageViewbox", world, &VisualWorld::SetImageViewbox);
     ok &= BindMemberVoid(env, "Visual_SetImageViewport", world, &VisualWorld::SetImageViewport);
     ok &= BindMemberVoid(env, "Visual_SetVisualBrushSource", world, &VisualWorld::SetVisualBrushSource);

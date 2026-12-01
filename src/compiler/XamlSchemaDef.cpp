@@ -1089,7 +1089,8 @@ bool IsXamlKnownUIElementType(std::string_view typeName) {
         "UIElement", "FrameworkElement", "Decorator", "Border", "BoxShadow",
         "Viewbox", "LayoutScaler", "TextBlock", "Image", "ContentPresenter",
         "ScrollContentPresenter", "Track", "TickBar", "Popup", "CustomDrawElement",
-        "GridViewHeaderRowPresenter", "GridViewRowPresenter"
+        "GridViewHeaderRowPresenter", "GridViewRowPresenter",
+        "MotionView", "MotionInput", "MotionSlot"
     };
     if (kOtherUi.count(typeName) > 0) return true;
     if (gActiveSemanticSchema != nullptr) {
@@ -1186,10 +1187,11 @@ bool IsXamlDirectUIPropertyFor(std::string_view targetType, std::string_view pro
     }
     if (prop == "Stretch") {
         return targetType == "Viewbox" || targetType == "LayoutScaler" ||
-               targetType == "Image" || IsXamlShapeType(targetType);
+               targetType == "Image" || targetType == "MotionView" || IsXamlShapeType(targetType);
     }
     if (prop == "StretchDirection") {
-        return targetType == "Viewbox" || targetType == "LayoutScaler" || targetType == "Image";
+        return targetType == "Viewbox" || targetType == "LayoutScaler" ||
+               targetType == "Image" || targetType == "MotionView";
     }
     if (prop == "Text" || prop == "TextWrapping" || prop == "TextAlignment" || prop == "MaxLines") {
         return targetType == "TextBlock" || targetType == "TextBox";
@@ -1206,7 +1208,14 @@ bool IsXamlDirectUIPropertyFor(std::string_view targetType, std::string_view pro
     }
     if (prop == "Password" || prop == "PasswordChar") return targetType == "PasswordBox";
     if (prop == "Source") {
-        return targetType == "Image";
+        return targetType == "Image" || targetType == "MotionView";
+    }
+    if (prop == "Artboard" || prop == "StateMachine" || prop == "IsPaused" || prop == "Speed") {
+        return targetType == "MotionView";
+    }
+    if (prop == "TargetNode" || prop == "FollowRotation" || prop == "FollowScale" ||
+        prop == "OffsetX" || prop == "OffsetY") {
+        return targetType == "MotionSlot";
     }
     if (prop == "Data") return targetType == "Path";
     if (prop == "Fill") {

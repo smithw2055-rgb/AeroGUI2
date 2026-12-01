@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,7 @@ namespace aero {
 
 namespace motion {
 class UnifiedMotionRuntime;
+class MotionDocumentOwner;
 }
 
 class UIResourceStore;
@@ -629,6 +631,15 @@ struct VisualEcsColumnBinding {
     bool hasApplied = false;
 };
 
+struct VisualMotionBinding {
+    std::string source;
+    std::string artboardName;
+    std::string stateMachineName;
+    Stretch stretch = Stretch::Uniform;
+    StretchDirection stretchDir = StretchDirection::Both;
+    std::uint32_t tintRgba = 0xFFFFFFFFu;
+};
+
 class VisualWorld final {
 public:
     static constexpr const char* kVisualNodeTypeName = "Aero.Visual.VisualNode";
@@ -991,6 +1002,40 @@ public:
     [[nodiscard]] motion::UnifiedMotionRuntime* MotionRuntimeIfCreated() noexcept { return motionRuntime_.get(); }
     [[nodiscard]] const motion::UnifiedMotionRuntime* MotionRuntimeIfCreated() const noexcept { return motionRuntime_.get(); }
 
+    // Unified MotionScene APIs (supports both .amob and .riv natively)
+    [[nodiscard]] std::shared_ptr<const motion::MotionDocumentOwner> ResolveMotionDocument(std::string_view assetPath);
+    bool SetMotionSource(
+        VisualNodeId id,
+        std::string_view assetPath,
+        std::string_view artboardName = {},
+        std::string_view stateMachineName = {});
+    bool SetMotionDocument(
+        VisualNodeId id,
+        std::shared_ptr<const motion::MotionDocumentOwner> doc,
+        std::string_view artboardName = {},
+        std::string_view stateMachineName = {});
+    bool SetMotionStretch(
+        VisualNodeId id,
+        Stretch stretch,
+        StretchDirection dir = StretchDirection::Both,
+        std::uint32_t tintRgba = 0xFFFFFFFFu);
+    bool SetMotionBool(VisualNodeId id, std::string_view inputName, bool value);
+    bool SetMotionNumber(VisualNodeId id, std::string_view inputName, float value);
+    bool FireMotionTrigger(VisualNodeId id, std::string_view triggerName);
+    bool PlayMotionClip(VisualNodeId id, std::uint32_t clipIdx, float startTimeSec = 0.0f);
+    bool SetMotionPaused(VisualNodeId id, bool paused);
+    bool SetMotionSpeed(VisualNodeId id, float speed);
+    [[nodiscard]] bool GetMotionNaturalSize(VisualNodeId id, float& outWidth, float& outHeight) const noexcept;
+    [[nodiscard]] bool GetMotionNodeTransform(
+        VisualNodeId id,
+        std::string_view nodeName,
+        float& outX,
+        float& outY,
+        float& outRotRad,
+        float& outSx,
+        float& outSy) const noexcept;
+    [[nodiscard]] const VisualMotionBinding* GetMotionBinding(VisualNodeId id) const noexcept;
+
 private:
     struct ObjectBoxSlot {
         bool alive = false;
@@ -1054,6 +1099,8 @@ private:
     CustomMeasureCallback customMeasureCallback_{};
     CustomArrangeCallback customArrangeCallback_{};
     std::unique_ptr<motion::UnifiedMotionRuntime> motionRuntime_;
+    std::unordered_map<std::uint32_t, VisualMotionBinding> motionBindings_;
+    std::unordered_map<std::string, std::shared_ptr<const motion::MotionDocumentOwner>> motionDocCache_;
 };
 
 } // namespace aero

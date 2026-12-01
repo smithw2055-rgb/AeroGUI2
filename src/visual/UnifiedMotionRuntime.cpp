@@ -234,8 +234,11 @@ MotionInstanceHandle UnifiedMotionRuntime::CreateInstance(
     slot.activeClipIdx = kMotionInvalidIndex;
     slot.standaloneClipTimeSec = 0.0f;
     slot.standaloneClipFinished = false;
+    slot.paused = false;
+    slot.speed = 1.0f;
 
     InitStateMachineRuntime(slot);
+    ResetEvaluatedNodesToRestPose(slot);
     ++liveCount_;
     if (slot.idleState == MotionIdleState::Active) {
         WakeHost();
@@ -269,6 +272,8 @@ void UnifiedMotionRuntime::FlushDeferredDestroys() noexcept {
         slot.triggerPending.clear();
         slot.layers.clear();
         slot.springStates.clear();
+        slot.evaluatedNodes.clear();
+        slot.evalWeightAccum.clear();
         ++slot.generation;
         if (slot.generation == 0u) {
             slot.generation = 1u;
@@ -288,6 +293,254 @@ bool UnifiedMotionRuntime::IsAlive(MotionInstanceHandle handle) const noexcept {
 const MotionDocumentView* UnifiedMotionRuntime::GetDocumentView(MotionInstanceHandle handle) const noexcept {
     const InstanceSlot* slot = ResolveSlot(handle);
     return (slot && slot->doc) ? &slot->doc->View() : nullptr;
+}
+
+std::uint32_t UnifiedMotionRuntime::GetArtboardIndex(MotionInstanceHandle handle) const noexcept {
+    const InstanceSlot* slot = ResolveSlot(handle);
+    return slot ? slot->artboardIdx : kMotionInvalidIndex;
+}
+
+ConstSpan<MotionEvaluatedNodePose> UnifiedMotionRuntime::GetEvaluatedNodes(MotionInstanceHandle handle) const noexcept {
+    const InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || slot->evaluatedNodes.empty()) {
+        return {};
+    }
+    return ConstSpan<MotionEvaluatedNodePose>{slot->evaluatedNodes.data(), slot->evaluatedNodes.size()};
+}
+
+bool UnifiedMotionRuntime::GetNodeIndexByName(
+    MotionInstanceHandle handle,
+    std::string_view nodeName,
+    std::uint32_t& outLocalIdx) const noexcept {
+    outLocalIdx = kMotionInvalidIndex;
+    const InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc || !slot->doc->Valid() || nodeName.empty()) {
+        return false;
+    }
+    const MotionDocumentView& doc = slot->doc->View();
+    if (slot->artboardIdx >= doc.artboards.size()) {
+        return false;
+    }
+    const MotionArtboardDef& ab = doc.artboards[slot->artboardIdx];
+    const auto nodes = doc.nodes.subspan(ab.nodesRange.offset, ab.nodesRange.count);
+    const std::uint64_t targetHash = HashMotionName64(nodeName);
+    for (std::uint32_t i = 0u; i < nodes.size(); ++i) {
+        if (nodes[i].name.nameHash64 == targetHash && doc.ResolveString(nodes[i].name) == nodeName) {
+            outLocalIdx = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool UnifiedMotionRuntime::GetEvaluatedWorldTransform(
+    MotionInstanceHandle handle,
+    std::uint32_t localNodeIdx,
+    float& outX,
+    float& outY,
+    float& outRotRad,
+    float& outSx,
+    float& outSy) const noexcept {
+    const InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc || !slot->doc->Valid()) {
+        return false;
+    }
+    const MotionDocumentView& doc = slot->doc->View();
+    if (slot->artboardIdx >= doc.artboards.size()) {
+        return false;
+    }
+    const MotionArtboardDef& ab = doc.artboards[slot->artboardIdx];
+    const auto nodes = doc.nodes.subspan(ab.nodesRange.offset, ab.nodesRange.count);
+    if (localNodeIdx >= nodes.size()) {
+        return false;
+    }
+
+    // Collect ancestor chain up to 64 deep (zero heap alloc)
+    std::uint32_t chain[64]{};
+    std::uint32_t depth = 0u;
+    std::uint32_t cur = localNodeIdx;
+    while (cur < nodes.size() && depth < 64u) {
+        chain[depth++] = cur;
+        const std::uint32_t parent = nodes[cur].parentNodeIdx;
+        if (parent == kMotionInvalidIndex || parent == cur || parent >= nodes.size()) {
+            break;
+        }
+        cur = parent;
+    }
+
+    // Compose affine 2D matrices from root down to target
+    float m00 = 1.0f, m01 = 0.0f, m10 = 0.0f, m11 = 1.0f, tx = 0.0f, ty = 0.0f;
+    for (std::uint32_t k = depth; k > 0u; --k) {
+        const std::uint32_t ni = chain[k - 1u];
+        const MotionNodeDef& nd = nodes[ni];
+        const float px = (ni < slot->evaluatedNodes.size()) ? slot->evaluatedNodes[ni].x : nd.x;
+        const float py = (ni < slot->evaluatedNodes.size()) ? slot->evaluatedNodes[ni].y : nd.y;
+        const float rot = (ni < slot->evaluatedNodes.size()) ? slot->evaluatedNodes[ni].rotationRad : nd.rotationRad;
+        const float sx = (ni < slot->evaluatedNodes.size()) ? slot->evaluatedNodes[ni].scaleX : nd.scaleX;
+        const float sy = (ni < slot->evaluatedNodes.size()) ? slot->evaluatedNodes[ni].scaleY : nd.scaleY;
+        const float c = std::cos(rot);
+        const float s = std::sin(rot);
+        const float l00 = c * sx;
+        const float l01 = -s * sy;
+        const float l10 = s * sx;
+        const float l11 = c * sy;
+        const float n00 = m00 * l00 + m01 * l10;
+        const float n01 = m00 * l01 + m01 * l11;
+        const float n10 = m10 * l00 + m11 * l10;
+        const float n11 = m10 * l01 + m11 * l11;
+        const float ntx = m00 * px + m01 * py + tx;
+        const float nty = m10 * px + m11 * py + ty;
+        m00 = n00; m01 = n01; m10 = n10; m11 = n11; tx = ntx; ty = nty;
+    }
+    outX = tx;
+    outY = ty;
+    outSx = std::hypot(m00, m10);
+    outSy = std::hypot(m01, m11);
+    outRotRad = std::atan2(m10, m00);
+    return true;
+}
+
+bool UnifiedMotionRuntime::SetPaused(MotionInstanceHandle handle, bool paused) {
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot) return false;
+    slot->paused = paused;
+    if (!paused) {
+        slot->idleState = MotionIdleState::Active;
+        slot->inputsDirty = true;
+        WakeHost();
+    }
+    return true;
+}
+
+bool UnifiedMotionRuntime::SetSpeed(MotionInstanceHandle handle, float speed) {
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot) return false;
+    slot->speed = std::isfinite(speed) ? std::clamp(speed, 0.0f, 16.0f) : 1.0f;
+    return true;
+}
+
+bool UnifiedMotionRuntime::SetInputFloatByName(MotionInstanceHandle handle, std::string_view name, float value) {
+    return SetInputByNameHash(handle, HashMotionName64(name), value);
+}
+
+bool UnifiedMotionRuntime::SetInputBoolByName(MotionInstanceHandle handle, std::string_view name, bool value) {
+    return SetInputByNameHash(handle, HashMotionName64(name), value ? 1.0f : 0.0f);
+}
+
+bool UnifiedMotionRuntime::FireTriggerByName(MotionInstanceHandle handle, std::string_view name) {
+    return FireTriggerByNameHash(handle, HashMotionName64(name));
+}
+
+void UnifiedMotionRuntime::ResetEvaluatedNodesToRestPose(InstanceSlot& slot) {
+    slot.evaluatedNodes.clear();
+    if (!slot.doc || !slot.doc->Valid()) {
+        return;
+    }
+    const MotionDocumentView& doc = slot.doc->View();
+    if (slot.artboardIdx >= doc.artboards.size()) {
+        return;
+    }
+    const MotionArtboardDef& ab = doc.artboards[slot.artboardIdx];
+    const auto nodes = doc.nodes.subspan(ab.nodesRange.offset, ab.nodesRange.count);
+    slot.evaluatedNodes.resize(nodes.size());
+    for (std::size_t i = 0u; i < nodes.size(); ++i) {
+        const MotionNodeDef& nd = nodes[i];
+        MotionEvaluatedNodePose& pose = slot.evaluatedNodes[i];
+        pose.x = nd.x;
+        pose.y = nd.y;
+        pose.rotationRad = nd.rotationRad;
+        pose.scaleX = nd.scaleX;
+        pose.scaleY = nd.scaleY;
+        pose.opacity = nd.opacity;
+        pose.hidden = (nd.hidden != 0u);
+    }
+}
+
+void UnifiedMotionRuntime::ApplySamplesToEvaluatedNodes(
+    InstanceSlot& slot,
+    const std::vector<MotionPropertySample>& samples) {
+    ResetEvaluatedNodesToRestPose(slot);
+    if (samples.empty() || slot.evaluatedNodes.empty() || !slot.doc || !slot.doc->Valid()) {
+        return;
+    }
+    const MotionDocumentView& doc = slot.doc->View();
+    const MotionArtboardDef& ab = doc.artboards[slot.artboardIdx];
+    const std::uint32_t nodeCount = static_cast<std::uint32_t>(slot.evaluatedNodes.size());
+    const std::uint32_t abNodeOff = ab.nodesRange.offset;
+
+    // 7 scalar channels per node: X(0), Y(1), Rot(2), Sx(3), Sy(4), Opacity(5), StrokeW(6)
+    constexpr std::size_t kScalarCh = 7u;
+    slot.evalWeightAccum.assign(static_cast<std::size_t>(nodeCount) * kScalarCh, 0.0f);
+
+    for (const MotionPropertySample& s : samples) {
+        std::uint32_t localIdx = s.targetNodeIdx;
+        if (localIdx >= nodeCount) {
+            if (s.targetNodeIdx >= abNodeOff && (s.targetNodeIdx - abNodeOff) < nodeCount) {
+                localIdx = s.targetNodeIdx - abNodeOff;
+            } else {
+                continue;
+            }
+        }
+        const float w = std::clamp(s.blendWeight, 0.0f, 1.0f);
+        if (w <= 1e-5f) continue;
+
+        MotionEvaluatedNodePose& pose = slot.evaluatedNodes[localIdx];
+        auto blendScalar = [&](std::size_t ch, float& field, float val) {
+            const std::size_t wi = static_cast<std::size_t>(localIdx) * kScalarCh + ch;
+            const float prevW = slot.evalWeightAccum[wi];
+            if (prevW <= 1e-5f) {
+                field = val;
+                slot.evalWeightAccum[wi] = w;
+            } else {
+                const float totalW = prevW + w;
+                field = (field * prevW + val * w) / totalW;
+                slot.evalWeightAccum[wi] = totalW;
+            }
+        };
+
+        switch (s.prop) {
+            case MotionPropTarget::X:
+                blendScalar(0u, pose.x, s.scalarValue);
+                break;
+            case MotionPropTarget::Y:
+                blendScalar(1u, pose.y, s.scalarValue);
+                break;
+            case MotionPropTarget::RotationRad:
+                blendScalar(2u, pose.rotationRad, s.scalarValue);
+                break;
+            case MotionPropTarget::ScaleX:
+                blendScalar(3u, pose.scaleX, s.scalarValue);
+                break;
+            case MotionPropTarget::ScaleY:
+                blendScalar(4u, pose.scaleY, s.scalarValue);
+                break;
+            case MotionPropTarget::Opacity:
+            case MotionPropTarget::PaintOpacity:
+                blendScalar(5u, pose.opacity, std::clamp(s.scalarValue, 0.0f, 1.0f));
+                break;
+            case MotionPropTarget::StrokeWidth:
+                blendScalar(6u, pose.strokeWidthOverride, std::max(0.0f, s.scalarValue));
+                pose.hasStrokeWidthOverride = true;
+                break;
+            case MotionPropTarget::Hidden:
+                pose.hidden = (s.scalarValue >= 0.5f);
+                break;
+            case MotionPropTarget::FillColor:
+                pose.fillColorOverride = pose.hasFillColorOverride
+                    ? LerpColorRgba(pose.fillColorOverride, s.rgbaValue, w)
+                    : s.rgbaValue;
+                pose.hasFillColorOverride = true;
+                break;
+            case MotionPropTarget::StrokeColor:
+                pose.strokeColorOverride = pose.hasStrokeColorOverride
+                    ? LerpColorRgba(pose.strokeColorOverride, s.rgbaValue, w)
+                    : s.rgbaValue;
+                pose.hasStrokeColorOverride = true;
+                break;
+            default:
+                break;
+        }
+    }
 }
 
 bool UnifiedMotionRuntime::SwapDocument(
@@ -326,6 +579,7 @@ bool UnifiedMotionRuntime::SwapDocument(
 
     slot->doc = std::move(newDoc);
     InitStateMachineRuntime(*slot);
+    ResetEvaluatedNodesToRestPose(*slot);
 
     const MotionDocumentView& newV = slot->doc->View();
     if (slot->stateMachineIdx < newV.stateMachines.size()) {
@@ -730,6 +984,10 @@ bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySi
         if (slot.idleState != MotionIdleState::Active && !slot.inputsDirty) {
             continue;
         }
+        if (slot.paused && !slot.inputsDirty) {
+            continue;
+        }
+        const float stepDt = slot.paused ? 0.0f : (fixedDtSec * slot.speed);
 
         const MotionDocumentView& doc = slot.doc->View();
         const MotionInstanceHandle h{static_cast<std::uint32_t>(si), slot.generation};
@@ -750,7 +1008,7 @@ bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySi
 
                 const float prevT = ls.stateTimeSec;
                 const float prevPrevT = ls.previousStateTimeSec;
-                ls.stateTimeSec += fixedDtSec;
+                ls.stateTimeSec += stepDt;
 
                 // Determine current clip duration / finish state
                 float stateNormT = 0.0f;
@@ -798,7 +1056,7 @@ bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySi
                                 ls.activeTransitionIdx = kMotionInvalidIndex;
                             }
                             ls.currentStateIdx = tr.toStateIdx;
-                            ls.stateTimeSec = fixedDtSec;
+                            ls.stateTimeSec = stepDt;
                             ls.stateFinished = false;
                             stillActive = true;
                             return true;
@@ -817,8 +1075,8 @@ bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySi
 
                 // Advance active cross-fade transition
                 if (ls.previousStateIdx < states.size() && ls.transitionDurationSec > 1e-4f) {
-                    ls.previousStateTimeSec += fixedDtSec;
-                    ls.transitionElapsedSec += fixedDtSec;
+                    ls.previousStateTimeSec += stepDt;
+                    ls.transitionElapsedSec += stepDt;
                     ls.blendAlpha = std::clamp(ls.transitionElapsedSec / ls.transitionDurationSec, 0.0f, 1.0f);
                     if (ls.blendAlpha >= 1.0f) {
                         ls.previousStateIdx = kMotionInvalidIndex;
@@ -836,21 +1094,21 @@ bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySi
                     EvaluateStateSamples(
                         slot, doc, states[ls.previousStateIdx],
                         ls.previousStateTimeSec, prevPrevT,
-                        ls.layerWeight * (1.0f - ls.blendAlpha), fixedDtSec, false, scratchSamples_);
+                        ls.layerWeight * (1.0f - ls.blendAlpha), stepDt, false, scratchSamples_);
                 }
                 EvaluateStateSamples(
                     slot, doc, states[ls.currentStateIdx],
                     ls.stateTimeSec, transitioned ? -1.0f : prevT,
-                    ls.layerWeight * ls.blendAlpha, fixedDtSec, true, scratchSamples_);
+                    ls.layerWeight * ls.blendAlpha, stepDt, true, scratchSamples_);
             }
 
             // Clear one-shot triggers after all layers evaluated
             std::fill(slot.triggerPending.begin(), slot.triggerPending.end(), 0u);
         } else if (slot.activeClipIdx < doc.clips.size()) {
             const float prevT = slot.standaloneClipTimeSec;
-            slot.standaloneClipTimeSec += fixedDtSec;
+            slot.standaloneClipTimeSec += stepDt;
             const MotionClipDef& cdef = doc.clips[slot.activeClipIdx];
-            EvaluateClipSamples(slot, doc, slot.activeClipIdx, slot.standaloneClipTimeSec, prevT, 1.0f, fixedDtSec, true, scratchSamples_);
+            EvaluateClipSamples(slot, doc, slot.activeClipIdx, slot.standaloneClipTimeSec, prevT, 1.0f, stepDt, true, scratchSamples_);
             if (cdef.loopMode == MotionLoopMode::OneShot) {
                 slot.standaloneClipFinished = (slot.standaloneClipTimeSec >= cdef.durationSec);
                 if (!slot.standaloneClipFinished) {
@@ -869,6 +1127,8 @@ bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySi
             }
         }
 
+        ApplySamplesToEvaluatedNodes(slot, scratchSamples_);
+
         if (sink) {
             for (const auto& s : scratchSamples_) {
                 sink->ApplySample(h, s);
@@ -876,7 +1136,7 @@ bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySi
         }
 
         slot.inputsDirty = false;
-        slot.idleState = stillActive
+        slot.idleState = (stillActive && !slot.paused)
             ? MotionIdleState::Active
             : (slot.hasListeners ? MotionIdleState::EventIdle : MotionIdleState::Sleeping);
         anyAdvanced = true;

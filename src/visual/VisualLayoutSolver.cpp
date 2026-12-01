@@ -311,6 +311,26 @@ void ComputeViewboxScale(
                 out);
             return out;
         }
+        case VisualKind::MotionScene: {
+            float natW = 0.0f;
+            float natH = 0.0f;
+            if (!world.GetMotionNaturalSize(node.id, natW, natH)) {
+                return Size{0.0f, 0.0f};
+            }
+            const VisualMotionBinding* bind = world.GetMotionBinding(node.id);
+            const Stretch stretch = bind ? bind->stretch : Stretch::Uniform;
+            const StretchDirection stretchDir = bind ? bind->stretchDir : StretchDirection::Both;
+            Size out{};
+            (void)ResolveStretchedExtent(
+                natW,
+                natH,
+                innerAvailW,
+                innerAvailH,
+                stretch,
+                stretchDir,
+                out);
+            return out;
+        }
         case VisualKind::Vector: {
             if (node.Vector().shapeKind == VectorShapeKind::SvgPath && !node.Vector().pathOrParams.empty()) {
                 const VisualVectorData& vec = node.Vector();

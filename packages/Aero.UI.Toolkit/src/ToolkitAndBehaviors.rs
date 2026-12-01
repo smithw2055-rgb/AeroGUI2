@@ -865,6 +865,8 @@ public class RiveControl : Control {
     private Stretch _stretch = Stretch.Uniform;
     private RiveInput[] _inputs;
     private Image _imageView;
+    private MotionView _motionView;
+    private bool _useMotionBackend = false;
     private int _instanceId = 0;
     private float _animTime = 0.0f;
     private float _stateTime = 0.0f;
@@ -917,7 +919,7 @@ public class RiveControl : Control {
         bool anyActive = false;
         for (int i = 0; i < _activeRives.Length; i += 1) {
             RiveControl rc = _activeRives[i];
-            if (rc == null || rc.IsDisposed || rc._source.Length == 0 || rc.Visibility != Visibility.Visible) {
+            if (rc == null || rc.IsDisposed || rc._source.Length == 0 || rc.Visibility != Visibility.Visible || rc._useMotionBackend) {
                 continue;
             }
             rc._animTime += step;
@@ -946,6 +948,7 @@ public class RiveControl : Control {
                 }
                 _cachedCleanSrc = clean;
                 _cachedHasInlineQuery = clean.Contains("?");
+                _useMotionBackend = clean.Length >= 5 && clean.Substring(clean.Length - 5, 5) == ".amob";
                 _inputsDirty = true;
             }
             SyncRiveVisual();
@@ -1023,7 +1026,32 @@ public class RiveControl : Control {
     }
 
     internal void SyncRiveVisual() {
+        if (_useMotionBackend) {
+            if (_motionView != null) {
+                _motionView.Visibility = Visibility.Visible;
+                _motionView.Stretch = _stretch;
+                if (_motionView.Source != _cachedCleanSrc) {
+                    _motionView.Source = _cachedCleanSrc;
+                }
+                if (_inputs != null) {
+                    for (int mi = 0; mi < _inputs.Length; mi += 1) {
+                        RiveInput ri = _inputs[mi];
+                        if (ri != null && ri.InputName.Length > 0 && ri.InputValueBox != null) {
+                            if (ri.InputValueBox is BoxedBool) {
+                                _motionView.SetBool(ri.InputName, (ri.InputValueBox as BoxedBool).Value);
+                            } else {
+                                _motionView.SetNumber(ri.InputName, DependencyObject.UnboxFloat(ri.InputValueBox, 0.0f));
+                            }
+                        }
+                    }
+                }
+            }
+            if (_imageView != null) { _imageView.Visibility = Visibility.Collapsed; }
+            return;
+        }
+        if (_motionView != null) { _motionView.Visibility = Visibility.Collapsed; }
         if (_imageView == null) { return; }
+        _imageView.Visibility = Visibility.Visible;
         _imageView.Stretch = _stretch;
         if (_cachedCleanSrc.Length == 0 && _source.Length > 0) {
             string c0 = _source.Trim();
@@ -1106,11 +1134,20 @@ public class RiveControl : Control {
     }
 
     protected override UIElement CreateDefaultTemplate() {
+        var host = new Grid();
+        host.HorizontalAlignment = HorizontalAlignment.Stretch;
+        host.VerticalAlignment = VerticalAlignment.Stretch;
         _imageView = new Image();
         _imageView.HorizontalAlignment = HorizontalAlignment.Stretch;
         _imageView.VerticalAlignment = VerticalAlignment.Stretch;
+        _motionView = new MotionView();
+        _motionView.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _motionView.VerticalAlignment = VerticalAlignment.Stretch;
+        _motionView.Visibility = Visibility.Collapsed;
+        host.AddChild(_imageView);
+        host.AddChild(_motionView);
         SyncRiveVisual();
-        return _imageView;
+        return host;
     }
 
     public override bool SetPropertyValue(string propName, DependencyObject value) {

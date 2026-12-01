@@ -134,6 +134,22 @@ int __rs_native_Visual_ClearRiveInputs(handle node) { return 0; }
 public void Visual_ClearRiveInputs(handle node) { __rs_native_Visual_ClearRiveInputs(node); return; }
 int __rs_native_Visual_SetRiveInput(handle node, string inputName, float value) { return 0; }
 public void Visual_SetRiveInput(handle node, string inputName, float value) { __rs_native_Visual_SetRiveInput(node, inputName, value); return; }
+public bool Visual_SetMotionSource(handle node, string assetPath, string artboard, string stateMachine) { return false; }
+int __rs_native_Visual_SetMotionStretch(handle node, int stretch, int stretchDir, uint tintRgba) { return 0; }
+public void Visual_SetMotionStretch(handle node, int stretch, int stretchDir, uint tintRgba) { __rs_native_Visual_SetMotionStretch(node, stretch, stretchDir, tintRgba); return; }
+int __rs_native_Visual_SetMotionBool(handle node, string inputName, bool value) { return 0; }
+public void Visual_SetMotionBool(handle node, string inputName, bool value) { __rs_native_Visual_SetMotionBool(node, inputName, value); return; }
+int __rs_native_Visual_SetMotionNumber(handle node, string inputName, float value) { return 0; }
+public void Visual_SetMotionNumber(handle node, string inputName, float value) { __rs_native_Visual_SetMotionNumber(node, inputName, value); return; }
+int __rs_native_Visual_FireMotionTrigger(handle node, string triggerName) { return 0; }
+public void Visual_FireMotionTrigger(handle node, string triggerName) { __rs_native_Visual_FireMotionTrigger(node, triggerName); return; }
+int __rs_native_Visual_PlayMotionClip(handle node, int clipIdx, float startTimeSec) { return 0; }
+public void Visual_PlayMotionClip(handle node, int clipIdx, float startTimeSec) { __rs_native_Visual_PlayMotionClip(node, clipIdx, startTimeSec); return; }
+int __rs_native_Visual_SetMotionPaused(handle node, bool paused) { return 0; }
+public void Visual_SetMotionPaused(handle node, bool paused) { __rs_native_Visual_SetMotionPaused(node, paused); return; }
+int __rs_native_Visual_SetMotionSpeed(handle node, float speed) { return 0; }
+public void Visual_SetMotionSpeed(handle node, float speed) { __rs_native_Visual_SetMotionSpeed(node, speed); return; }
+public float Visual_GetMotionNodeTransform(handle node, string nodeName, int component) { return 0.0f; }
 int __rs_native_Visual_SetImageViewbox(handle node, float vx, float vy, float vw, float vh) { return 0; }
 public void Visual_SetImageViewbox(handle node, float vx, float vy, float vw, float vh) { __rs_native_Visual_SetImageViewbox(node, vx, vy, vw, vh); return; }
 int __rs_native_Visual_SetImageViewport(handle node, float vpx, float vpy, float vpw, float vph, bool hasExplicit, bool isAbsolute) { return 0; }

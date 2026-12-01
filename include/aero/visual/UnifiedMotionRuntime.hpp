@@ -70,6 +70,22 @@ struct MotionPropertySample {
     bool fillBehaviorStop = false;
 };
 
+struct MotionEvaluatedNodePose {
+    float x = 0.0f;
+    float y = 0.0f;
+    float rotationRad = 0.0f;
+    float scaleX = 1.0f;
+    float scaleY = 1.0f;
+    float opacity = 1.0f;
+    float strokeWidthOverride = 0.0f;
+    std::uint32_t fillColorOverride = 0u;
+    std::uint32_t strokeColorOverride = 0u;
+    bool hasFillColorOverride = false;
+    bool hasStrokeColorOverride = false;
+    bool hasStrokeWidthOverride = false;
+    bool hidden = false;
+};
+
 // Property write-back sink decoupled from VisualWorld vs MotionScene
 class IMotionPropertySink {
 public:
@@ -101,6 +117,26 @@ public:
 
     [[nodiscard]] bool IsAlive(MotionInstanceHandle handle) const noexcept;
     [[nodiscard]] const MotionDocumentView* GetDocumentView(MotionInstanceHandle handle) const noexcept;
+    [[nodiscard]] std::uint32_t GetArtboardIndex(MotionInstanceHandle handle) const noexcept;
+    [[nodiscard]] ConstSpan<MotionEvaluatedNodePose> GetEvaluatedNodes(MotionInstanceHandle handle) const noexcept;
+    [[nodiscard]] bool GetNodeIndexByName(
+        MotionInstanceHandle handle,
+        std::string_view nodeName,
+        std::uint32_t& outLocalIdx) const noexcept;
+    [[nodiscard]] bool GetEvaluatedWorldTransform(
+        MotionInstanceHandle handle,
+        std::uint32_t localNodeIdx,
+        float& outX,
+        float& outY,
+        float& outRotRad,
+        float& outSx,
+        float& outSy) const noexcept;
+
+    bool SetPaused(MotionInstanceHandle handle, bool paused);
+    bool SetSpeed(MotionInstanceHandle handle, float speed);
+    bool SetInputFloatByName(MotionInstanceHandle handle, std::string_view name, float value);
+    bool SetInputBoolByName(MotionInstanceHandle handle, std::string_view name, bool value);
+    bool FireTriggerByName(MotionInstanceHandle handle, std::string_view name);
 
     // Atomic zero-copy document swap (used by optional LiveEdit library; preserves matching Layer/State/Inputs)
     bool SwapDocument(
@@ -182,12 +218,19 @@ private:
         MotionIdleState idleState = MotionIdleState::Sleeping;
         bool inputsDirty = false;
         bool hasListeners = false;
+        bool paused = false;
+        float speed = 1.0f;
 
         std::vector<float> inputValues;
         std::vector<std::uint8_t> triggerPending;
         std::vector<MotionLayerRuntimeState> layers;
         std::vector<SpringTrackState> springStates;
+        std::vector<MotionEvaluatedNodePose> evaluatedNodes;
+        std::vector<float> evalWeightAccum;
     };
+
+    void ResetEvaluatedNodesToRestPose(InstanceSlot& slot);
+    void ApplySamplesToEvaluatedNodes(InstanceSlot& slot, const std::vector<MotionPropertySample>& samples);
 
     [[nodiscard]] InstanceSlot* ResolveSlot(MotionInstanceHandle h) noexcept;
     [[nodiscard]] const InstanceSlot* ResolveSlot(MotionInstanceHandle h) const noexcept;

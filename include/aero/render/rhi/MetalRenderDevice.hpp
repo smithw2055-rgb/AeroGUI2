@@ -45,6 +45,8 @@ public:
     void UnmapVertices() override;
     float* MapClipW(std::size_t floatCount, std::size_t& outFloatOffset) override;
     void UnmapClipW() override;
+    std::uint16_t* MapDynamicIndices(std::size_t indexCount, std::size_t& outIndexOffset) override;
+    void UnmapDynamicIndices() override;
     void EndFrame() override;
 
     TextureHandle CreateTexture(const TextureDesc& desc, const void* initialData = nullptr) override;

@@ -1,9 +1,15 @@
 #include "aero/visual/VisualTree.hpp"
 #include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/motion/MotionBinaryCodec.hpp"
+#include "aero/motion/RiveToMotionCompiler.hpp"
+#include "aero/foundation/IStreamProvider.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <utility>
 #include <realscript/semantic/Semantic.h>
@@ -241,6 +247,7 @@ void VisualWorld::DestroySubtreeDetached(VisualNodeId id) noexcept {
         node->motionInstanceIndex = 0xFFFFFFFFu;
         node->motionInstanceGen = 0u;
     }
+    motionBindings_.erase(id.index);
     node->parent = VisualNodeId{};
     node->extras.reset();
     node->alive = false;
@@ -2506,6 +2513,318 @@ motion::UnifiedMotionRuntime& VisualWorld::MotionRuntime() {
     return *motionRuntime_;
 }
 
+std::shared_ptr<const motion::MotionDocumentOwner> VisualWorld::ResolveMotionDocument(std::string_view assetPath) {
+    if (assetPath.empty()) {
+        return nullptr;
+    }
+    const std::string key(assetPath);
+    if (const auto it = motionDocCache_.find(key); it != motionDocCache_.end()) {
+        return it->second;
+    }
+
+    std::vector<std::uint8_t> rawBytes;
+    const std::uint8_t* dataPtr = nullptr;
+    std::size_t dataSize = 0u;
+
+    if (resourceStore_ != nullptr) {
+        if (IStreamProvider* sp = resourceStore_->StreamProvider()) {
+            if (auto stream = sp->OpenRead(assetPath)) {
+                const std::size_t sz = static_cast<std::size_t>(stream->Size());
+                if (sz > 4u && sz <= 64u * 1024u * 1024u) {
+                    if (const std::uint8_t* zc = stream->TryDataView()) {
+                        dataPtr = zc;
+                        dataSize = sz;
+                    } else {
+                        rawBytes.resize(sz);
+                        if (stream->Read(rawBytes.data(), sz) == sz) {
+                            dataPtr = rawBytes.data();
+                            dataSize = sz;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!dataPtr || dataSize == 0u) {
+        auto tryReadFile = [&](const std::filesystem::path& p) -> bool {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(p, ec)) {
+                return false;
+            }
+            std::ifstream ifs(p, std::ios::binary | std::ios::ate);
+            if (!ifs) {
+                return false;
+            }
+            const std::streamoff sz = ifs.tellg();
+            if (sz <= 4 || sz > 64 * 1024 * 1024) {
+                return false;
+            }
+            rawBytes.resize(static_cast<std::size_t>(sz));
+            ifs.seekg(0, std::ios::beg);
+            if (!ifs.read(reinterpret_cast<char*>(rawBytes.data()), sz)) {
+                rawBytes.clear();
+                return false;
+            }
+            dataPtr = rawBytes.data();
+            dataSize = rawBytes.size();
+            return true;
+        };
+
+        std::filesystem::path directPath(key);
+        bool loaded = tryReadFile(directPath);
+        if (!loaded && resourceStore_ != nullptr) {
+            const auto dirs = resourceStore_->AssetSearchDirectoriesSnapshot();
+            for (const std::string& dir : dirs) {
+                if (tryReadFile(std::filesystem::path(dir) / directPath)) {
+                    loaded = true;
+                    break;
+                }
+            }
+        }
+        (void)loaded;
+    }
+
+    if (!dataPtr || dataSize < 4u) {
+        return nullptr;
+    }
+
+    auto owner = std::make_shared<motion::MotionDocumentOwner>();
+    std::uint32_t magic = 0u;
+    std::memcpy(&magic, dataPtr, sizeof(magic));
+
+    bool ok = false;
+    if (magic == motion::kAmobMagic) {
+        ok = motion::DecodeAmobOwned(dataPtr, dataSize, *owner, nullptr);
+    } else if (dataPtr[0] == 'R' && dataPtr[1] == 'I' && dataPtr[2] == 'V' && dataPtr[3] == 'E') {
+        const motion::RiveCompileResult res = motion::CompileRiveBytesToMotion(dataPtr, dataSize, *owner);
+        ok = res.ok && owner->Valid();
+    }
+    if (!ok || !owner->Valid()) {
+        return nullptr;
+    }
+    motionDocCache_[key] = owner;
+    return owner;
+}
+
+bool VisualWorld::SetMotionDocument(
+    VisualNodeId id,
+    std::shared_ptr<const motion::MotionDocumentOwner> doc,
+    std::string_view artboardName,
+    std::string_view stateMachineName) {
+    VisualNode* node = GetNode(id);
+    if (!node || !doc || !doc->Valid()) {
+        return false;
+    }
+    if (node->kind != VisualKind::MotionScene) {
+        node->kind = VisualKind::MotionScene;
+    }
+
+    const motion::MotionDocumentView& v = doc->View();
+    if (v.artboards.empty()) {
+        return false;
+    }
+
+    std::uint32_t abIdx = 0u;
+    if (!artboardName.empty()) {
+        const std::uint64_t wantHash = motion::HashMotionName64(artboardName);
+        for (std::uint32_t i = 0u; i < v.artboards.size(); ++i) {
+            if (v.artboards[i].name.nameHash64 == wantHash && v.ResolveString(v.artboards[i].name) == artboardName) {
+                abIdx = i;
+                break;
+            }
+        }
+    }
+
+    const motion::MotionArtboardDef& ab = v.artboards[abIdx];
+    std::uint32_t smIdx = ab.defaultStateMachineIdx;
+    if (!stateMachineName.empty()) {
+        const std::uint64_t wantSmHash = motion::HashMotionName64(stateMachineName);
+        const std::uint32_t smBegin = ab.stateMachinesRange.offset;
+        const std::uint32_t smEnd = std::min<std::uint32_t>(
+            smBegin + ab.stateMachinesRange.count,
+            static_cast<std::uint32_t>(v.stateMachines.size()));
+        for (std::uint32_t i = smBegin; i < smEnd; ++i) {
+            if (v.stateMachines[i].name.nameHash64 == wantSmHash &&
+                v.ResolveString(v.stateMachines[i].name) == stateMachineName) {
+                smIdx = i;
+                break;
+            }
+        }
+    }
+
+    auto& rt = MotionRuntime();
+    if (node->motionInstanceIndex != 0xFFFFFFFFu && node->motionInstanceGen != 0u) {
+        rt.DestroyInstanceDeferred(
+            motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen});
+    }
+    const motion::MotionInstanceHandle h = rt.CreateInstance(std::move(doc), abIdx, smIdx);
+    if (!h.IsValid()) {
+        node->motionInstanceIndex = 0xFFFFFFFFu;
+        node->motionInstanceGen = 0u;
+        return false;
+    }
+    node->motionInstanceIndex = h.index;
+    node->motionInstanceGen = h.generation;
+
+    VisualMotionBinding& bind = motionBindings_[id.index];
+    bind.artboardName = std::string(artboardName);
+    bind.stateMachineName = std::string(stateMachineName);
+
+    MarkDirty(id, static_cast<VisualDirtyFlags>(VisualDirty_Layout | VisualDirty_Visual));
+    return true;
+}
+
+bool VisualWorld::SetMotionSource(
+    VisualNodeId id,
+    std::string_view assetPath,
+    std::string_view artboardName,
+    std::string_view stateMachineName) {
+    VisualNode* node = GetNode(id);
+    if (!node) {
+        return false;
+    }
+    auto doc = ResolveMotionDocument(assetPath);
+    if (!doc) {
+        return false;
+    }
+    VisualMotionBinding& bind = motionBindings_[id.index];
+    bind.source = std::string(assetPath);
+    return SetMotionDocument(id, std::move(doc), artboardName, stateMachineName);
+}
+
+bool VisualWorld::SetMotionStretch(
+    VisualNodeId id,
+    Stretch stretch,
+    StretchDirection dir,
+    std::uint32_t tintRgba) {
+    VisualNode* node = GetNode(id);
+    if (!node) {
+        return false;
+    }
+    VisualMotionBinding& bind = motionBindings_[id.index];
+    bind.stretch = stretch;
+    bind.stretchDir = dir;
+    bind.tintRgba = tintRgba;
+    MarkDirty(id, static_cast<VisualDirtyFlags>(VisualDirty_Layout | VisualDirty_Visual));
+    return true;
+}
+
+bool VisualWorld::SetMotionBool(VisualNodeId id, std::string_view inputName, bool value) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    if (!motionRuntime_->SetInputBoolByName(h, inputName, value)) {
+        return false;
+    }
+    MarkDirty(id, VisualDirty_Visual);
+    return true;
+}
+
+bool VisualWorld::SetMotionNumber(VisualNodeId id, std::string_view inputName, float value) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    if (!motionRuntime_->SetInputFloatByName(h, inputName, value)) {
+        return false;
+    }
+    MarkDirty(id, VisualDirty_Visual);
+    return true;
+}
+
+bool VisualWorld::FireMotionTrigger(VisualNodeId id, std::string_view triggerName) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    if (!motionRuntime_->FireTriggerByName(h, triggerName)) {
+        return false;
+    }
+    MarkDirty(id, VisualDirty_Visual);
+    return true;
+}
+
+bool VisualWorld::PlayMotionClip(VisualNodeId id, std::uint32_t clipIdx, float startTimeSec) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    if (!motionRuntime_->PlayClip(h, clipIdx, startTimeSec)) {
+        return false;
+    }
+    MarkDirty(id, VisualDirty_Visual);
+    return true;
+}
+
+bool VisualWorld::SetMotionPaused(VisualNodeId id, bool paused) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    return motionRuntime_->SetPaused(
+        motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen},
+        paused);
+}
+
+bool VisualWorld::SetMotionSpeed(VisualNodeId id, float speed) {
+    VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    return motionRuntime_->SetSpeed(
+        motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen},
+        speed);
+}
+
+bool VisualWorld::GetMotionNaturalSize(VisualNodeId id, float& outWidth, float& outHeight) const noexcept {
+    outWidth = 0.0f;
+    outHeight = 0.0f;
+    const VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    const motion::MotionDocumentView* doc = motionRuntime_->GetDocumentView(h);
+    const std::uint32_t abIdx = motionRuntime_->GetArtboardIndex(h);
+    if (!doc || abIdx >= doc->artboards.size()) {
+        return false;
+    }
+    outWidth = doc->artboards[abIdx].width;
+    outHeight = doc->artboards[abIdx].height;
+    return outWidth > 0.0f && outHeight > 0.0f;
+}
+
+bool VisualWorld::GetMotionNodeTransform(
+    VisualNodeId id,
+    std::string_view nodeName,
+    float& outX,
+    float& outY,
+    float& outRotRad,
+    float& outSx,
+    float& outSy) const noexcept {
+    const VisualNode* node = GetNode(id);
+    if (!node || !motionRuntime_ || node->motionInstanceIndex == 0xFFFFFFFFu) {
+        return false;
+    }
+    const motion::MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    std::uint32_t localIdx = motion::kMotionInvalidIndex;
+    if (!motionRuntime_->GetNodeIndexByName(h, nodeName, localIdx)) {
+        return false;
+    }
+    return motionRuntime_->GetEvaluatedWorldTransform(h, localIdx, outX, outY, outRotRad, outSx, outSy);
+}
+
+const VisualMotionBinding* VisualWorld::GetMotionBinding(VisualNodeId id) const noexcept {
+    const auto it = motionBindings_.find(id.index);
+    return (it != motionBindings_.end()) ? &it->second : nullptr;
+}
+
 void VisualWorld::ClearDirtyFlags() noexcept {
     if (!structureDirty_ && !dirtyNodes_.empty() && dirtyNodes_.size() * 2u < nodes_.size()) {
         for (VisualNodeId id : dirtyNodes_) {
@@ -2564,6 +2883,8 @@ void VisualWorld::Clear() noexcept {
     if (motionRuntime_) {
         motionRuntime_.reset();
     }
+    motionBindings_.clear();
+    motionDocCache_.clear();
     for (auto& bucket : measureDepthBuckets_) {
         bucket.clear();
     }

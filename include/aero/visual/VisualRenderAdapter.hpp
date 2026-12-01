@@ -172,6 +172,17 @@ private:
         bool has3D,
         BlendingMode blend);
 
+    static std::size_t EmitMotionSceneVisual(
+        PagedRenderTree& tree,
+        const VisualWorld& world,
+        const VisualNode& node,
+        const Rect& rect,
+        float effOpacity,
+        const Matrix2D& world2D,
+        const Matrix4x4& world3D,
+        bool has3D,
+        BlendingMode blend);
+
     static std::size_t EmitDropShadowLeafSilhouette(
         PagedRenderTree& outTree,
         const VisualNode& node,
