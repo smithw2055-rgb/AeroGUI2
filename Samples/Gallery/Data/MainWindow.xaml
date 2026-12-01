@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        xmlns:b="http://schemas.microsoft.com/xaml/behaviors" 
+        xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit" 
         xmlns:sys="clr-namespace:System;assembly=mscorlib"
         xmlns:local="clr-namespace:Gallery"
         mc:Ignorable="d"
@@ -168,89 +168,89 @@
         </Storyboard>
         </ResourceDictionary>
     </Window.Resources>
-    <b:Interaction.Triggers>
-        <b:DataTrigger Binding="{Binding IsChecked, ElementName=SelectorExpanderButton}" Value="True">
-            <b:Interaction.Behaviors>
-                <b:ConditionBehavior>
-                    <b:ConditionalExpression>
-                        <b:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
-                    </b:ConditionalExpression>
-                </b:ConditionBehavior>
-            </b:Interaction.Behaviors>
-            <b:ControlStoryboardAction Storyboard="{StaticResource ExpandSelector}"/>
-        </b:DataTrigger>
-        <b:DataTrigger Binding="{Binding IsChecked, ElementName=SelectorExpanderButton}" Value="False">
-            <b:Interaction.Behaviors>
-                <b:ConditionBehavior>
-                    <b:ConditionalExpression>
-                        <b:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
-                    </b:ConditionalExpression>
-                </b:ConditionBehavior>
-            </b:Interaction.Behaviors>
-            <b:ControlStoryboardAction Storyboard="{StaticResource CollapseSelector}"/>
-        </b:DataTrigger>
-        <b:DataTrigger Binding="{Binding IsChecked, ElementName=SelectorExpanderButton}" Value="True">
-            <b:Interaction.Behaviors>
-                <b:ConditionBehavior>
-                    <b:ConditionalExpression>
-                        <b:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" Operator="NotEqual" RightOperand="Visible"/>
-                    </b:ConditionalExpression>
-                </b:ConditionBehavior>
-            </b:Interaction.Behaviors>
-            <b:ControlStoryboardAction Storyboard="{StaticResource ExpandSelectorInstant}"/>
-        </b:DataTrigger>
-        <b:DataTrigger Binding="{Binding IsChecked, ElementName=SelectorExpanderButton}" Value="False">
-            <b:Interaction.Behaviors>
-                <b:ConditionBehavior>
-                    <b:ConditionalExpression>
-                        <b:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" Operator="NotEqual" RightOperand="Visible"/>
-                    </b:ConditionalExpression>
-                </b:ConditionBehavior>
-            </b:Interaction.Behaviors>
-            <b:ControlStoryboardAction Storyboard="{StaticResource CollapseSelectorInstant}"/>
-        </b:DataTrigger>
-        <b:EventTrigger EventName="MouseLeave" SourceName="SelectorBar">
-            <b:Interaction.Behaviors>
-                <b:ConditionBehavior>
-                    <b:ConditionalExpression>
-                        <b:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
-                    </b:ConditionalExpression>
-                </b:ConditionBehavior>
-            </b:Interaction.Behaviors>
-            <b:ControlStoryboardAction Storyboard="{StaticResource DelayedCollapseSelector}"/>
-        </b:EventTrigger>
-        <b:EventTrigger EventName="MouseEnter" SourceName="SelectorBar">
-            <b:Interaction.Behaviors>
-                <b:ConditionBehavior>
-                    <b:ConditionalExpression>
-                        <b:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
-                    </b:ConditionalExpression>
-                </b:ConditionBehavior>
-            </b:Interaction.Behaviors>
-            <b:ControlStoryboardAction Storyboard="{StaticResource DelayedCollapseSelector}" ControlStoryboardOption="Stop"/>
-            <b:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="SelectorExpanderButton"/>
-        </b:EventTrigger>
-        <b:StoryboardCompletedTrigger Storyboard="{StaticResource DelayedCollapseSelector}">
-            <b:Interaction.Behaviors>
-                <b:ConditionBehavior>
-                    <b:ConditionalExpression>
-                        <b:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
-                    </b:ConditionalExpression>
-                </b:ConditionBehavior>
-            </b:Interaction.Behaviors>
-            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectorExpanderButton"/>
-        </b:StoryboardCompletedTrigger>
-        <b:EventTrigger EventName="MouseDown" SourceName="SampleOverlay">
-            <b:Interaction.Behaviors>
-                <b:ConditionBehavior>
-                    <b:ConditionalExpression>
-                        <b:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
-                    </b:ConditionalExpression>
-                </b:ConditionBehavior>
-            </b:Interaction.Behaviors>
-            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectorExpanderButton"/>
-        </b:EventTrigger>
-    </b:Interaction.Triggers>
+    <tk:Interaction.Triggers>
+        <tk:DataTrigger Binding="{Binding IsChecked, ElementName=SelectorExpanderButton}" Value="True">
+            <tk:Interaction.Behaviors>
+                <tk:ConditionBehavior>
+                    <tk:ConditionalExpression>
+                        <tk:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
+                    </tk:ConditionalExpression>
+                </tk:ConditionBehavior>
+            </tk:Interaction.Behaviors>
+            <tk:ControlStoryboardAction Storyboard="{StaticResource ExpandSelector}"/>
+        </tk:DataTrigger>
+        <tk:DataTrigger Binding="{Binding IsChecked, ElementName=SelectorExpanderButton}" Value="False">
+            <tk:Interaction.Behaviors>
+                <tk:ConditionBehavior>
+                    <tk:ConditionalExpression>
+                        <tk:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
+                    </tk:ConditionalExpression>
+                </tk:ConditionBehavior>
+            </tk:Interaction.Behaviors>
+            <tk:ControlStoryboardAction Storyboard="{StaticResource CollapseSelector}"/>
+        </tk:DataTrigger>
+        <tk:DataTrigger Binding="{Binding IsChecked, ElementName=SelectorExpanderButton}" Value="True">
+            <tk:Interaction.Behaviors>
+                <tk:ConditionBehavior>
+                    <tk:ConditionalExpression>
+                        <tk:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" Operator="NotEqual" RightOperand="Visible"/>
+                    </tk:ConditionalExpression>
+                </tk:ConditionBehavior>
+            </tk:Interaction.Behaviors>
+            <tk:ControlStoryboardAction Storyboard="{StaticResource ExpandSelectorInstant}"/>
+        </tk:DataTrigger>
+        <tk:DataTrigger Binding="{Binding IsChecked, ElementName=SelectorExpanderButton}" Value="False">
+            <tk:Interaction.Behaviors>
+                <tk:ConditionBehavior>
+                    <tk:ConditionalExpression>
+                        <tk:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" Operator="NotEqual" RightOperand="Visible"/>
+                    </tk:ConditionalExpression>
+                </tk:ConditionBehavior>
+            </tk:Interaction.Behaviors>
+            <tk:ControlStoryboardAction Storyboard="{StaticResource CollapseSelectorInstant}"/>
+        </tk:DataTrigger>
+        <tk:EventTrigger EventName="MouseLeave" SourceName="SelectorBar">
+            <tk:Interaction.Behaviors>
+                <tk:ConditionBehavior>
+                    <tk:ConditionalExpression>
+                        <tk:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
+                    </tk:ConditionalExpression>
+                </tk:ConditionBehavior>
+            </tk:Interaction.Behaviors>
+            <tk:ControlStoryboardAction Storyboard="{StaticResource DelayedCollapseSelector}"/>
+        </tk:EventTrigger>
+        <tk:EventTrigger EventName="MouseEnter" SourceName="SelectorBar">
+            <tk:Interaction.Behaviors>
+                <tk:ConditionBehavior>
+                    <tk:ConditionalExpression>
+                        <tk:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
+                    </tk:ConditionalExpression>
+                </tk:ConditionBehavior>
+            </tk:Interaction.Behaviors>
+            <tk:ControlStoryboardAction Storyboard="{StaticResource DelayedCollapseSelector}" ControlStoryboardOption="Stop"/>
+            <tk:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="SelectorExpanderButton"/>
+        </tk:EventTrigger>
+        <tk:StoryboardCompletedTrigger Storyboard="{StaticResource DelayedCollapseSelector}">
+            <tk:Interaction.Behaviors>
+                <tk:ConditionBehavior>
+                    <tk:ConditionalExpression>
+                        <tk:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
+                    </tk:ConditionalExpression>
+                </tk:ConditionBehavior>
+            </tk:Interaction.Behaviors>
+            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectorExpanderButton"/>
+        </tk:StoryboardCompletedTrigger>
+        <tk:EventTrigger EventName="MouseDown" SourceName="SampleOverlay">
+            <tk:Interaction.Behaviors>
+                <tk:ConditionBehavior>
+                    <tk:ConditionalExpression>
+                        <tk:ComparisonCondition LeftOperand="{Binding Visibility, ElementName=SelectorExpanderButton}" RightOperand="Visible"/>
+                    </tk:ConditionalExpression>
+                </tk:ConditionBehavior>
+            </tk:Interaction.Behaviors>
+            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectorExpanderButton"/>
+        </tk:EventTrigger>
+    </tk:Interaction.Triggers>
   <Grid x:Name="WindowContent">
     <Grid x:Name="LayoutRoot">
         <Grid.LayoutTransform>
@@ -277,27 +277,27 @@
                     </StackPanel>
                 </Viewbox>
                 <ContentControl x:Name="SampleContainer1" Visibility="Collapsed">
-                    <b:Interaction.Triggers>
-                        <b:DataTrigger Binding="{Binding Content, ElementName=SampleContainer1}" Comparison="NotEqual" Value="{x:Null}">
-                            <b:ControlStoryboardAction Storyboard="{StaticResource ShowContainer1}"/>
-                        </b:DataTrigger>
-                        <b:StoryboardCompletedTrigger Storyboard="{StaticResource ShowContainer1}">
-                            <b:ChangePropertyAction PropertyName="Content" Value="{x:Null}" TargetName="SampleContainer2"/>
-                        </b:StoryboardCompletedTrigger>
-                    </b:Interaction.Triggers>
+                    <tk:Interaction.Triggers>
+                        <tk:DataTrigger Binding="{Binding Content, ElementName=SampleContainer1}" Comparison="NotEqual" Value="{x:Null}">
+                            <tk:ControlStoryboardAction Storyboard="{StaticResource ShowContainer1}"/>
+                        </tk:DataTrigger>
+                        <tk:StoryboardCompletedTrigger Storyboard="{StaticResource ShowContainer1}">
+                            <tk:ChangePropertyAction PropertyName="Content" Value="{x:Null}" TargetName="SampleContainer2"/>
+                        </tk:StoryboardCompletedTrigger>
+                    </tk:Interaction.Triggers>
                     <ContentControl.RenderTransform>
                         <TranslateTransform/>
                     </ContentControl.RenderTransform>
                 </ContentControl>
                 <ContentControl x:Name="SampleContainer2" Visibility="Collapsed">
-                    <b:Interaction.Triggers>
-                        <b:DataTrigger Binding="{Binding Content, ElementName=SampleContainer2}" Comparison="NotEqual" Value="{x:Null}">
-                            <b:ControlStoryboardAction Storyboard="{StaticResource ShowContainer2}"/>
-                        </b:DataTrigger>
-                        <b:StoryboardCompletedTrigger Storyboard="{StaticResource ShowContainer2}">
-                            <b:ChangePropertyAction PropertyName="Content" Value="{x:Null}" TargetName="SampleContainer1"/>
-                        </b:StoryboardCompletedTrigger>
-                    </b:Interaction.Triggers>
+                    <tk:Interaction.Triggers>
+                        <tk:DataTrigger Binding="{Binding Content, ElementName=SampleContainer2}" Comparison="NotEqual" Value="{x:Null}">
+                            <tk:ControlStoryboardAction Storyboard="{StaticResource ShowContainer2}"/>
+                        </tk:DataTrigger>
+                        <tk:StoryboardCompletedTrigger Storyboard="{StaticResource ShowContainer2}">
+                            <tk:ChangePropertyAction PropertyName="Content" Value="{x:Null}" TargetName="SampleContainer1"/>
+                        </tk:StoryboardCompletedTrigger>
+                    </tk:Interaction.Triggers>
                     <ContentControl.RenderTransform>
                         <TranslateTransform/>
                     </ContentControl.RenderTransform>
@@ -358,11 +358,11 @@
                                 <Setter Property="Template" Value="{StaticResource SampleScrollViewerTemplate}"/>
                             </Style>
                         </TreeView.Resources>
-                        <b:Interaction.Triggers>
-                            <b:EventTrigger EventName="SelectedItemChanged">
-                                <b:ChangePropertyAction PropertyName="Tag" Value="{Binding SelectedItem, ElementName=SelectorTree}"/>
-                            </b:EventTrigger>
-                        </b:Interaction.Triggers>
+                        <tk:Interaction.Triggers>
+                            <tk:EventTrigger EventName="SelectedItemChanged">
+                                <tk:ChangePropertyAction PropertyName="Tag" Value="{Binding SelectedItem, ElementName=SelectorTree}"/>
+                            </tk:EventTrigger>
+                        </tk:Interaction.Triggers>
                         <TreeView.RenderTransform>
                             <TranslateTransform X="-16"/>
                         </TreeView.RenderTransform>
@@ -374,11 +374,11 @@
                         </Viewbox.RenderTransform>
                         <StackPanel Orientation="Horizontal" Margin="50,0,60,0">
                             <Border Height="32" Margin="0,0,10,0" Background="Transparent" Cursor="Hand">
-                                <b:Interaction.Triggers>
-                                    <b:EventTrigger EventName="MouseLeftButtonDown">
-                                        <b:LaunchUriOrFileAction Path="https://twitter.com/noesisengine"/>
-                                    </b:EventTrigger>
-                                </b:Interaction.Triggers>
+                                <tk:Interaction.Triggers>
+                                    <tk:EventTrigger EventName="MouseLeftButtonDown">
+                                        <tk:LaunchUriOrFileAction Path="https://twitter.com/noesisengine"/>
+                                    </tk:EventTrigger>
+                                </tk:Interaction.Triggers>
                                 <StackPanel Orientation="Horizontal" UseLayoutRounding="False">
                                     <TextBlock Text="i" FontFamily="{StaticResource IconFont}" FontSize="28" Foreground="#1DA1F2" Margin="0,-8,0,-8" VerticalAlignment="Center"/>
                                     <TextBlock Text="j" FontFamily="{StaticResource IconFont}" FontSize="16" Foreground="#1DA1F2" Margin="1,0,0,1" VerticalAlignment="Center"/>
@@ -391,11 +391,11 @@
                                 </StackPanel>
                             </Border>
                             <Border Width="108" Margin="10,0,0,0" Background="Transparent" Cursor="Hand">
-                                <b:Interaction.Triggers>
-                                    <b:EventTrigger EventName="MouseLeftButtonDown">
-                                        <b:LaunchUriOrFileAction Path="https://github.com/Noesis/Tutorials/tree/master/Samples/Gallery"/>
-                                    </b:EventTrigger>
-                                </b:Interaction.Triggers>
+                                <tk:Interaction.Triggers>
+                                    <tk:EventTrigger EventName="MouseLeftButtonDown">
+                                        <tk:LaunchUriOrFileAction Path="https://github.com/Noesis/Tutorials/tree/master/Samples/Gallery"/>
+                                    </tk:EventTrigger>
+                                </tk:Interaction.Triggers>
                                 <StackPanel Orientation="Horizontal" UseLayoutRounding="False">
                                     <TextBlock Text="p" FontFamily="{StaticResource IconFont}" FontSize="24" Foreground="#F5F4F5" Margin="1,-8,0,-8" VerticalAlignment="Center"/>
                                     <TextBlock Text="q" FontFamily="{StaticResource IconFont}" FontSize="19" Foreground="#F5F4F5" Margin="5,0,0,0" VerticalAlignment="Center"/>

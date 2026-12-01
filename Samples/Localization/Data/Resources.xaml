@@ -1,7 +1,8 @@
 <ResourceDictionary
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-  xmlns:noesis="clr-namespace:NoesisGUIExtensions"
+  xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
+  xmlns:aero="clr-namespace:AeroGUIExtensions"
   xmlns:system="clr-namespace:System">
   <LinearGradientBrush x:Key="IndentBorder" EndPoint="0.5,1" StartPoint="0.5,0">
       <GradientStop Color="#FF17436A" Offset="0"/>
@@ -42,7 +43,7 @@
 
   <ControlTemplate x:Key="LabelTemplate" TargetType="{x:Type Label}">
       <Grid>
-          <TextBlock TextWrapping="Wrap" TextAlignment="Justify" LineHeight="{TemplateBinding MinHeight}" noesis:RichText.Text="{TemplateBinding Content}">
+          <TextBlock TextWrapping="Wrap" TextAlignment="Justify" LineHeight="{TemplateBinding MinHeight}" tk:RichText.Text="{TemplateBinding Content}">
               <TextBlock.Effect>
                   <DropShadowEffect ShadowDepth="1" Direction="330" Opacity="0.1875" BlurRadius="2"/>
               </TextBlock.Effect>
@@ -140,7 +141,7 @@
                               <Custom.Progress_Single>
                                   <MultiBinding>
                                       <MultiBinding.Converter>
-                                          <noesis:MathConverter Expression="({0}-{1})/({2}-{1})"/>
+                                          <aero:MathConverter Expression="({0}-{1})/({2}-{1})"/>
                                       </MultiBinding.Converter>
                                       <Binding Path="Value" RelativeSource="{RelativeSource TemplatedParent}"/>
                                       <Binding Path="Minimum" RelativeSource="{RelativeSource TemplatedParent}"/>

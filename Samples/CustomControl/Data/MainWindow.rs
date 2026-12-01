@@ -1,6 +1,7 @@
 module CustomControl;
 
 import Aero.UI;
+import Aero.Samples.CustomControls;
 
 public class DateTime : DateTimeControl
 {

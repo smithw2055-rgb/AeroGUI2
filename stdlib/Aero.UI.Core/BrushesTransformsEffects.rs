@@ -712,7 +712,7 @@ public class TransformGroup : Transform {
     }
 }
 
-internal class EffectChangeHook {
+public class EffectChangeHook {
     public Action Callback;
     public bool Active = true;
     public EffectChangeHook(Action cb) { Callback = cb; }
@@ -727,7 +727,7 @@ public class Effect : DependencyObject {
     private float _opacity = 1.0f;
     private EffectChangeHook[] _listeners;
 
-    internal EffectChangeHook AddChangedListener(Action cb) {
+    public EffectChangeHook AddChangedListener(Action cb) {
         if (cb == null) { return null; }
         if (_listeners == null) { _listeners = new EffectChangeHook[0]; }
         var hook = new EffectChangeHook(cb);
@@ -735,7 +735,7 @@ public class Effect : DependencyObject {
         return hook;
     }
 
-    internal void RemoveChangedListener(EffectChangeHook hook) {
+    public void RemoveChangedListener(EffectChangeHook hook) {
         if (hook == null) { return; }
         hook.Active = false;
         if (_listeners == null) { return; }

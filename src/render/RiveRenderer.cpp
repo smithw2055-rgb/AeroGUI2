@@ -1,4 +1,7 @@
 #include "aero/render/RiveRenderer.hpp"
+#include "aero/asset/GradientBrush.hpp"
+#include "aero/foundation/IStreamProvider.hpp"
+#include "aero/render/UIResourceStore.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2919,39 +2922,108 @@ bool RenderRiveParamsToImageIfChanged(
     const float reqW = request.reqW;
     const float reqH = request.reqH;
 
-    const std::string resolvedPath = atlas.ResolveUriToPath(filePart, localBaseDir);
-    if (resolvedPath.empty()) return false;
-
     static std::mutex sDocCacheMutex;
     static std::unordered_map<std::string, std::shared_ptr<const PrebuiltRiveDocument>> sDocCache;
     std::shared_ptr<const PrebuiltRiveDocument> docPtr;
-    {
-        std::lock_guard<std::mutex> lock(sDocCacheMutex);
-        if (const auto it = sDocCache.find(resolvedPath); it != sDocCache.end()) {
-            docPtr = it->second;
+    std::string docIdentityKey;
+
+    if (IStreamProvider* sp = atlas.StreamProvider()) {
+        std::unique_ptr<IReadStream> riveStream;
+        std::string matchedUri;
+        if (!localBaseDir.empty()) {
+            std::string combined(localBaseDir);
+            if (!combined.empty() && combined.back() != '/' && combined.back() != '\\') {
+                combined.push_back('/');
+            }
+            combined.append(filePart);
+            riveStream = sp->OpenRead(combined);
+            if (riveStream) {
+                matchedUri = std::move(combined);
+            }
+        }
+        if (!riveStream) {
+            riveStream = sp->OpenRead(filePart);
+            if (riveStream) {
+                matchedUri.assign(filePart);
+            }
+        }
+        if (riveStream && riveStream->Size() > 6u && riveStream->Size() <= 64u * 1024u * 1024u) {
+            std::string streamCacheKey;
+            if (const std::uint8_t* zcView = riveStream->TryDataView()) {
+                streamCacheKey = "zc://" +
+                    std::to_string(reinterpret_cast<std::uintptr_t>(zcView)) + ":" +
+                    std::to_string(riveStream->Size());
+            } else {
+                streamCacheKey = "stream://" + matchedUri + ":" + std::to_string(riveStream->Size());
+            }
+            {
+                std::lock_guard<std::mutex> lock(sDocCacheMutex);
+                if (const auto it = sDocCache.find(streamCacheKey); it != sDocCache.end()) {
+                    docPtr = it->second;
+                    docIdentityKey = streamCacheKey;
+                }
+            }
+            if (!docPtr) {
+                std::vector<std::uint8_t> bytes;
+                if (const std::uint8_t* zcView = riveStream->TryDataView()) {
+                    bytes.assign(zcView, zcView + riveStream->Size());
+                } else {
+                    bytes.resize(riveStream->Size());
+                    if (riveStream->Read(bytes.data(), bytes.size()) != bytes.size()) {
+                        bytes.clear();
+                    }
+                }
+                if (bytes.size() > 6u) {
+                    std::vector<RivObject> parsedObjs;
+                    if (ParseRiveFileBytes(bytes, parsedObjs)) {
+                        auto prebuilt = std::make_shared<PrebuiltRiveDocument>(BuildPrebuiltDocument(parsedObjs));
+                        if (!prebuilt->artboards.empty()) {
+                            std::lock_guard<std::mutex> lock(sDocCacheMutex);
+                            if (sDocCache.size() >= 32u) {
+                                sDocCache.clear();
+                            }
+                            sDocCache[streamCacheKey] = prebuilt;
+                            docPtr = std::move(prebuilt);
+                            docIdentityKey = std::move(streamCacheKey);
+                        }
+                    }
+                }
+            }
         }
     }
-    if (!docPtr) {
-        std::ifstream ifs(resolvedPath, std::ios::binary | std::ios::ate);
-        if (!ifs) return false;
-        const auto fsize = ifs.tellg();
-        if (fsize <= 6 || fsize > 64 * 1024 * 1024) return false;
-        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(fsize));
-        ifs.seekg(0, std::ios::beg);
-        if (!ifs.read(reinterpret_cast<char*>(bytes.data()), fsize)) return false;
 
-        std::vector<RivObject> parsedObjs;
-        if (!ParseRiveFileBytes(bytes, parsedObjs)) return false;
-        auto prebuilt = std::make_shared<PrebuiltRiveDocument>(BuildPrebuiltDocument(parsedObjs));
-        if (prebuilt->artboards.empty()) return false;
+    if (!docPtr) {
+        const std::string resolvedPath = atlas.ResolveUriToPath(filePart, localBaseDir);
+        if (resolvedPath.empty()) return false;
+        docIdentityKey = resolvedPath;
         {
             std::lock_guard<std::mutex> lock(sDocCacheMutex);
-            if (sDocCache.size() >= 32u) {
-                sDocCache.clear();
+            if (const auto it = sDocCache.find(resolvedPath); it != sDocCache.end()) {
+                docPtr = it->second;
             }
-            sDocCache[resolvedPath] = prebuilt;
         }
-        docPtr = std::move(prebuilt);
+        if (!docPtr) {
+            std::ifstream ifs(resolvedPath, std::ios::binary | std::ios::ate);
+            if (!ifs) return false;
+            const auto fsize = ifs.tellg();
+            if (fsize <= 6 || fsize > 64 * 1024 * 1024) return false;
+            std::vector<std::uint8_t> bytes(static_cast<std::size_t>(fsize));
+            ifs.seekg(0, std::ios::beg);
+            if (!ifs.read(reinterpret_cast<char*>(bytes.data()), fsize)) return false;
+
+            std::vector<RivObject> parsedObjs;
+            if (!ParseRiveFileBytes(bytes, parsedObjs)) return false;
+            auto prebuilt = std::make_shared<PrebuiltRiveDocument>(BuildPrebuiltDocument(parsedObjs));
+            if (prebuilt->artboards.empty()) return false;
+            {
+                std::lock_guard<std::mutex> lock(sDocCacheMutex);
+                if (sDocCache.size() >= 32u) {
+                    sDocCache.clear();
+                }
+                sDocCache[resolvedPath] = prebuilt;
+            }
+            docPtr = std::move(prebuilt);
+        }
     }
 
     const PrebuiltRiveDocument& doc = *docPtr;
@@ -2960,7 +3032,13 @@ bool RenderRiveParamsToImageIfChanged(
     const PrebuiltArtboard& mainAb = doc.artboards[0];
     const float natW = mainAb.natW;
     const float natH = mainAb.natH;
+#if defined(__EMSCRIPTEN__)
+    // Single-threaded Wasm software rasterization budget: cap max extent at 768px
+    // (GPU bilinear sampling scales smoothly while reducing CPU scanline + WebGL2 upload cost ~4x).
+    constexpr int kMaxRiveDim = 768;
+#else
     constexpr int kMaxRiveDim = 1920;
+#endif
     float scale = 1.0f;
     if (reqW >= 16.0f && reqH >= 16.0f) {
         const float maxW = std::max(64.0f, reqW);
@@ -2985,7 +3063,7 @@ bool RenderRiveParamsToImageIfChanged(
     std::uint64_t poseHash = 14695981039346656037ULL;
     HashMix64(poseHash, static_cast<std::uint64_t>(surfW));
     HashMix64(poseHash, static_cast<std::uint64_t>(surfH));
-    for (const char ch : resolvedPath) {
+    for (const char ch : docIdentityKey) {
         poseHash ^= static_cast<unsigned char>(ch);
         poseHash *= 1099511628211ULL;
     }
@@ -3146,6 +3224,2252 @@ bool RenderRiveUriToImageIfChanged(
     req.inputCount = parsedInputs.size();
     return RenderRiveParamsToImageIfChanged(
         req, atlas, localBaseDir, prevPoseHash, outPoseHash, outChanged, outImage);
+}
+
+namespace {
+
+[[nodiscard]] Matrix2D ToAeroMatrix2D(const RivMat2D& m) noexcept {
+    return Matrix2D{m.xx, m.yx, m.xy, m.yy, m.tx, m.ty};
+}
+
+[[nodiscard]] Color ArgbToAeroColor(std::uint32_t argb, float extraAlpha) noexcept {
+    constexpr float kInv255 = 1.0f / 255.0f;
+    const float a = std::clamp(static_cast<float>((argb >> 24u) & 0xFFu) * kInv255 * extraAlpha, 0.0f, 1.0f);
+    const float r = static_cast<float>((argb >> 16u) & 0xFFu) * kInv255;
+    const float g = static_cast<float>((argb >> 8u) & 0xFFu) * kInv255;
+    const float b = static_cast<float>(argb & 0xFFu) * kInv255;
+    return Color{r, g, b, a};
+}
+
+[[nodiscard]] std::uint32_t RoundRiveMaskBucket(std::uint32_t v) noexcept {
+    static constexpr std::uint32_t kBuckets[] = {
+        16u, 32u, 48u, 64u, 96u, 128u, 160u, 192u, 256u, 384u, 512u, 768u, 1024u
+    };
+    for (const std::uint32_t b : kBuckets) {
+        if (b >= v) {
+            return b;
+        }
+    }
+    return 1024u;
+}
+
+[[nodiscard]] std::uint32_t RoundDynSpriteAlloc(std::uint32_t v) noexcept {
+    if (v <= 32u) return 32u;
+    return ((v + 63u) / 64u) * 64u;
+}
+
+struct RiveRigidBucketHintCache {
+    std::mutex mutex;
+    std::unordered_map<std::uint64_t, std::uint64_t> hints;
+};
+
+RiveRigidBucketHintCache& RigidBucketHintCache() noexcept {
+    static RiveRigidBucketHintCache sCache;
+    return sCache;
+}
+
+void ResolveRigidBucketWithHysteresis(
+    std::uint64_t groupKey,
+    std::uint32_t wantW,
+    std::uint32_t wantH,
+    std::uint32_t& outW,
+    std::uint32_t& outH) noexcept {
+    std::uint32_t bw = RoundRiveMaskBucket(wantW);
+    std::uint32_t bh = RoundRiveMaskBucket(wantH);
+    auto& cache = RigidBucketHintCache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (const auto it = cache.hints.find(groupKey); it != cache.hints.end()) {
+        const std::uint32_t prevW = static_cast<std::uint32_t>(it->second >> 32u);
+        const std::uint32_t prevH = static_cast<std::uint32_t>(it->second & 0xFFFFFFFFu);
+        if (prevW >= wantW && wantW * 2u >= prevW) bw = prevW;
+        if (prevH >= wantH && wantH * 2u >= prevH) bh = prevH;
+    }
+    if (cache.hints.size() >= 2048u) {
+        cache.hints.clear();
+    }
+    cache.hints[groupKey] = (static_cast<std::uint64_t>(bw) << 32u) | bh;
+    outW = bw;
+    outH = bh;
+}
+
+[[nodiscard]] std::uint64_t HashSubpathsQuantized(
+    const std::vector<RivSubpath>& subpaths,
+    float quantScale = 16.0f) noexcept {
+    std::uint64_t h = 14695981039346656037ULL;
+    HashMix64(h, static_cast<std::uint64_t>(subpaths.size()));
+    for (const RivSubpath& sp : subpaths) {
+        HashMix64(h, (static_cast<std::uint64_t>(sp.pts.size()) << 1u) | (sp.closed ? 1u : 0u));
+        for (const RivVec2& pt : sp.pts) {
+            const auto qx = static_cast<std::int32_t>(std::lround(pt.x * quantScale));
+            const auto qy = static_cast<std::int32_t>(std::lround(pt.y * quantScale));
+            HashMix64(h, (static_cast<std::uint64_t>(static_cast<std::uint32_t>(qx)) << 32u) |
+                         static_cast<std::uint32_t>(qy));
+        }
+    }
+    return h;
+}
+
+[[nodiscard]] bool ComputeSubpathsBounds(
+    const std::vector<RivSubpath>& subpaths,
+    float& outMinX,
+    float& outMinY,
+    float& outMaxX,
+    float& outMaxY) noexcept {
+    float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+    bool any = false;
+    for (const RivSubpath& sp : subpaths) {
+        if (sp.pts.size() < 2u) continue;
+        for (const RivVec2& pt : sp.pts) {
+            minX = std::min(minX, pt.x);
+            minY = std::min(minY, pt.y);
+            maxX = std::max(maxX, pt.x);
+            maxY = std::max(maxY, pt.y);
+            any = true;
+        }
+    }
+    if (!any || maxX <= minX + 1e-4f || maxY <= minY + 1e-4f) {
+        return false;
+    }
+    outMinX = minX;
+    outMinY = minY;
+    outMaxX = maxX;
+    outMaxY = maxY;
+    return true;
+}
+
+struct RiveMutableGradientSlot {
+    std::uint32_t brushId = 0u;
+    std::uint64_t lastSpecHash = 0u;
+};
+
+struct RiveMutableGradientCache {
+    std::mutex mutex;
+    std::unordered_map<std::uint64_t, RiveMutableGradientSlot> slots;
+};
+
+RiveMutableGradientCache& MutableRiveGradientCache() noexcept {
+    static RiveMutableGradientCache sCache;
+    return sCache;
+}
+
+[[nodiscard]] std::uint64_t HashGradientDesc(const GradientBrushDesc& d) noexcept {
+    std::uint64_t h = 14695981039346656037ULL;
+    auto mixF = [&](float f) noexcept {
+        std::uint32_t bits = 0u;
+        std::memcpy(&bits, &f, 4u);
+        HashMix64(h, bits);
+    };
+    HashMix64(h, static_cast<std::uint64_t>(d.kind));
+    mixF(d.startPoint.x); mixF(d.startPoint.y);
+    mixF(d.endPoint.x);   mixF(d.endPoint.y);
+    mixF(d.center.x);     mixF(d.center.y);
+    mixF(d.radiusX);      mixF(d.radiusY);
+    HashMix64(h, static_cast<std::uint64_t>(d.stops.size()));
+    for (const GradientStop& st : d.stops) {
+        mixF(st.offset);
+        mixF(st.color.r); mixF(st.color.g); mixF(st.color.b); mixF(st.color.a);
+    }
+    return h;
+}
+
+[[nodiscard]] std::uint32_t ResolveRivePaintGradientBrush(
+    UIResourceStore& store,
+    const RivPaint& paint,
+    const Rect& localQuad,
+    bool isDynamic,
+    std::uint64_t mutableSlotKey) {
+    if ((paint.style != RivPaintStyle::Linear && paint.style != RivPaintStyle::Radial) ||
+        paint.stops.empty() || localQuad.width <= 1e-4f || localQuad.height <= 1e-4f) {
+        return 0u;
+    }
+    GradientBrushDesc desc{};
+    desc.mappingMode = BrushMappingMode::RelativeToBoundingBox;
+    desc.spreadMethod = GradientSpreadMethod::Pad;
+    desc.opacity = 1.0f;
+    const float invW = 1.0f / localQuad.width;
+    const float invH = 1.0f / localQuad.height;
+    const float p0x = (paint.gradStart.x - localQuad.x) * invW;
+    const float p0y = (paint.gradStart.y - localQuad.y) * invH;
+    const float p1x = (paint.gradEnd.x - localQuad.x) * invW;
+    const float p1y = (paint.gradEnd.y - localQuad.y) * invH;
+    if (paint.style == RivPaintStyle::Linear) {
+        desc.kind = GradientBrushKind::Linear;
+        desc.startPoint = Point{p0x, p0y};
+        desc.endPoint = Point{p1x, p1y};
+    } else {
+        const float rad = std::max(1e-3f, FastHypot(paint.gradEnd.x - paint.gradStart.x,
+                                                    paint.gradEnd.y - paint.gradStart.y));
+        desc.kind = GradientBrushKind::Radial;
+        desc.center = Point{p0x, p0y};
+        desc.gradientOrigin = Point{p0x, p0y};
+        desc.radiusX = rad * invW;
+        desc.radiusY = rad * invH;
+    }
+    desc.stops.reserve(paint.stops.size());
+    for (const RivGradStop& st : paint.stops) {
+        desc.stops.push_back(GradientStop{std::clamp(st.pos, 0.0f, 1.0f), ArgbToAeroColor(st.argb, 1.0f)});
+    }
+
+    auto& reg = store.GradientBrushes();
+    const std::uint64_t specHash = HashGradientDesc(desc);
+    const std::uint64_t fullKey = mutableSlotKey ^ (reinterpret_cast<std::uintptr_t>(&store) * 11400714819323198485ULL);
+    auto& cache = MutableRiveGradientCache();
+    std::uint32_t existingId = 0u;
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (const auto it = cache.slots.find(fullKey); it != cache.slots.end()) {
+            existingId = it->second.brushId;
+            if (existingId > 0u && it->second.lastSpecHash == specHash && reg.Find(existingId) != nullptr) {
+                return existingId;
+            }
+        }
+    }
+    if (!isDynamic) {
+        if (reg.BrushCount() >= 200u) {
+            return 0u;
+        }
+        const std::uint32_t staticId = reg.RegisterBrush(std::move(desc));
+        if (staticId > 0u) {
+            std::lock_guard<std::mutex> lock(cache.mutex);
+            if (cache.slots.size() >= 1024u) {
+                cache.slots.clear();
+            }
+            cache.slots[fullKey] = RiveMutableGradientSlot{staticId, specHash};
+        }
+        return staticId;
+    }
+    if (existingId == 0u && reg.BrushCount() >= 200u) {
+        return 0u;
+    }
+    const std::uint32_t finalId = reg.RegisterOrUpdateMutableGradient(existingId, std::move(desc));
+    if (finalId > 0u) {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.slots.size() >= 1024u) {
+            cache.slots.clear();
+        }
+        cache.slots[fullKey] = RiveMutableGradientSlot{finalId, specHash};
+    }
+    return finalId;
+}
+
+std::shared_ptr<const PrebuiltRiveDocument> LoadOrGetPrebuiltRiveDocument(
+    std::string_view filePart,
+    const ImageAtlas& atlas,
+    std::string_view localBaseDir,
+    std::string& outDocIdentityKey) {
+    static std::mutex sDocCacheMutex;
+    static std::unordered_map<std::string, std::shared_ptr<const PrebuiltRiveDocument>> sDocCache;
+    std::shared_ptr<const PrebuiltRiveDocument> docPtr;
+
+    if (IStreamProvider* sp = atlas.StreamProvider()) {
+        std::unique_ptr<IReadStream> riveStream;
+        std::string matchedUri;
+        if (!localBaseDir.empty()) {
+            std::string combined(localBaseDir);
+            if (!combined.empty() && combined.back() != '/' && combined.back() != '\\') {
+                combined.push_back('/');
+            }
+            combined.append(filePart);
+            riveStream = sp->OpenRead(combined);
+            if (riveStream) {
+                matchedUri = std::move(combined);
+            }
+        }
+        if (!riveStream) {
+            riveStream = sp->OpenRead(filePart);
+            if (riveStream) {
+                matchedUri.assign(filePart);
+            }
+        }
+        if (riveStream && riveStream->Size() > 6u && riveStream->Size() <= 64u * 1024u * 1024u) {
+            std::string streamCacheKey;
+            if (const std::uint8_t* zcView = riveStream->TryDataView()) {
+                streamCacheKey = "zc://" +
+                    std::to_string(reinterpret_cast<std::uintptr_t>(zcView)) + ":" +
+                    std::to_string(riveStream->Size());
+            } else {
+                streamCacheKey = "stream://" + matchedUri + ":" + std::to_string(riveStream->Size());
+            }
+            {
+                std::lock_guard<std::mutex> lock(sDocCacheMutex);
+                if (const auto it = sDocCache.find(streamCacheKey); it != sDocCache.end()) {
+                    docPtr = it->second;
+                    outDocIdentityKey = streamCacheKey;
+                }
+            }
+            if (!docPtr) {
+                std::vector<std::uint8_t> bytes;
+                if (const std::uint8_t* zcView = riveStream->TryDataView()) {
+                    bytes.assign(zcView, zcView + riveStream->Size());
+                } else {
+                    bytes.resize(riveStream->Size());
+                    if (riveStream->Read(bytes.data(), bytes.size()) != bytes.size()) {
+                        bytes.clear();
+                    }
+                }
+                if (bytes.size() > 6u) {
+                    std::vector<RivObject> parsedObjs;
+                    if (ParseRiveFileBytes(bytes, parsedObjs)) {
+                        auto prebuilt = std::make_shared<PrebuiltRiveDocument>(BuildPrebuiltDocument(parsedObjs));
+                        if (!prebuilt->artboards.empty()) {
+                            std::lock_guard<std::mutex> lock(sDocCacheMutex);
+                            if (sDocCache.size() >= 32u) {
+                                sDocCache.clear();
+                            }
+                            sDocCache[streamCacheKey] = prebuilt;
+                            docPtr = std::move(prebuilt);
+                            outDocIdentityKey = std::move(streamCacheKey);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!docPtr) {
+        const std::string resolvedPath = atlas.ResolveUriToPath(filePart, localBaseDir);
+        if (resolvedPath.empty()) return nullptr;
+        outDocIdentityKey = resolvedPath;
+        {
+            std::lock_guard<std::mutex> lock(sDocCacheMutex);
+            if (const auto it = sDocCache.find(resolvedPath); it != sDocCache.end()) {
+                docPtr = it->second;
+            }
+        }
+        if (!docPtr) {
+            std::ifstream ifs(resolvedPath, std::ios::binary | std::ios::ate);
+            if (!ifs) return nullptr;
+            const auto fsize = ifs.tellg();
+            if (fsize <= 6 || fsize > 64 * 1024 * 1024) return nullptr;
+            std::vector<std::uint8_t> bytes(static_cast<std::size_t>(fsize));
+            ifs.seekg(0, std::ios::beg);
+            if (!ifs.read(reinterpret_cast<char*>(bytes.data()), fsize)) return nullptr;
+
+            std::vector<RivObject> parsedObjs;
+            if (!ParseRiveFileBytes(bytes, parsedObjs)) return nullptr;
+            auto prebuilt = std::make_shared<PrebuiltRiveDocument>(BuildPrebuiltDocument(parsedObjs));
+            if (prebuilt->artboards.empty()) return nullptr;
+            {
+                std::lock_guard<std::mutex> lock(sDocCacheMutex);
+                if (sDocCache.size() >= 32u) {
+                    sDocCache.clear();
+                }
+                sDocCache[resolvedPath] = prebuilt;
+            }
+            docPtr = std::move(prebuilt);
+        }
+    }
+    return docPtr;
+}
+
+struct RiveCachedSceneSlot {
+    const UIResourceStore* storePtr = nullptr;
+    std::uint32_t instanceId = 0u;
+    std::string assetPath;
+    std::uint64_t poseHash = 0u;
+    int rootSurfW = 0;
+    int rootSurfH = 0;
+    bool gpuVectorStencil = false;
+    float natW = 0.0f;
+    float natH = 0.0f;
+    std::vector<RiveVectorCommand> commands;
+    std::vector<std::uint64_t> maskKeys;
+};
+
+struct RiveEvaluatedSceneCache {
+    std::mutex mutex;
+    std::unordered_map<std::uint64_t, RiveCachedSceneSlot> slots;
+};
+
+RiveEvaluatedSceneCache& EvaluatedRiveSceneCache() noexcept {
+    static RiveEvaluatedSceneCache sCache;
+    return sCache;
+}
+
+struct RiveRigidPaintCacheEntry {
+    float minX = 0.0f;
+    float minY = 0.0f;
+    float maxX = 0.0f;
+    float maxY = 0.0f;
+    std::uint32_t bucketW = 0u;
+    std::uint32_t bucketH = 0u;
+    std::uint64_t maskKey = 0u;
+    Rect localQuad{};
+    Color baseColor{1.0f, 1.0f, 1.0f, 1.0f};
+    std::uint32_t gradientBrushId = 0u;
+    float strokeScaleRatio = 1.0f;
+};
+
+struct RiveRigidPaintCache {
+    std::mutex mutex;
+    std::unordered_map<std::uint64_t, RiveRigidPaintCacheEntry> entries;
+};
+
+RiveRigidPaintCache& RigidPaintCmdCache() noexcept {
+    static RiveRigidPaintCache sCache;
+    return sCache;
+}
+
+[[nodiscard]] std::uint64_t HashRivPaintState(const RivPaint& paint, float effOp) noexcept {
+    std::uint64_t h = 14695981039346656037ULL;
+    auto mixF = [&](float f) noexcept {
+        const auto q = static_cast<std::int32_t>(std::lround(f * 16.0f));
+        HashMix64(h, static_cast<std::uint32_t>(q));
+    };
+    HashMix64(h, static_cast<std::uint64_t>(paint.style));
+    HashMix64(h, paint.solidArgb);
+    HashMix64(h, static_cast<std::uint32_t>(std::lround(effOp * 255.0f)));
+    if (paint.style != RivPaintStyle::Solid) {
+        mixF(paint.gradStart.x);
+        mixF(paint.gradStart.y);
+        mixF(paint.gradEnd.x);
+        mixF(paint.gradEnd.y);
+        HashMix64(h, static_cast<std::uint64_t>(paint.stops.size()));
+        for (const RivGradStop& st : paint.stops) {
+            HashMix64(h, st.argb);
+            HashMix64(h, static_cast<std::uint32_t>(std::lround(st.pos * 1024.0f)));
+        }
+    }
+    return h;
+}
+
+void AppendSubpathsTriangleFan(
+    const std::vector<RivSubpath>& subpaths,
+    std::vector<Point>& outVerts) {
+    std::size_t totalTris = 0u;
+    for (const RivSubpath& sp : subpaths) {
+        if (sp.pts.size() >= 3u) {
+            totalTris += (sp.pts.size() - 2u);
+        }
+    }
+    if (totalTris == 0u) return;
+    outVerts.reserve(outVerts.size() + totalTris * 3u);
+    for (const RivSubpath& sp : subpaths) {
+        const std::size_t n = sp.pts.size();
+        if (n < 3u) continue;
+        const Point p0{sp.pts[0].x, sp.pts[0].y};
+        for (std::size_t k = 1u; k + 1u < n; ++k) {
+            outVerts.push_back(p0);
+            outVerts.push_back(Point{sp.pts[k].x, sp.pts[k].y});
+            outVerts.push_back(Point{sp.pts[k + 1u].x, sp.pts[k + 1u].y});
+        }
+    }
+}
+
+[[nodiscard]] Rect QuantizeCoverQuadForGradient(float minX, float minY, float maxX, float maxY) noexcept {
+    constexpr float kPad = 2.0f;
+    constexpr float kGrid = 32.0f;
+    const float qx0 = std::floor((minX - kPad) / kGrid) * kGrid;
+    const float qy0 = std::floor((minY - kPad) / kGrid) * kGrid;
+    const float qx1 = std::ceil((maxX + kPad) / kGrid) * kGrid;
+    const float qy1 = std::ceil((maxY + kPad) / kGrid) * kGrid;
+    return Rect{qx0, qy0, std::max(kGrid, qx1 - qx0), std::max(kGrid, qy1 - qy0)};
+}
+
+void EmitArtboardToVectorCommands(
+    const PrebuiltRiveDocument& doc,
+    std::uint64_t docHash,
+    std::uint32_t instanceId,
+    UIResourceStore& store,
+    const EvaluatedArtboardTree& node,
+    const RivMat2D& rootTransform,
+    float artboardScale,
+    int rootSurfW,
+    int rootSurfH,
+    bool allowGpuVectorStencil,
+    int depth,
+    std::vector<RiveVectorCommand>& outCommands,
+    std::vector<std::uint64_t>& outMaskKeys) {
+    if (depth > 3 || node.abIndex >= doc.artboards.size()) return;
+
+    const PrebuiltArtboard& ab = doc.artboards[node.abIndex];
+    const std::size_t compEnd = ab.compEnd;
+    if (compEnd == 0u) return;
+
+    const auto& tks = ab.typeKeys;
+    const auto& childrenOf = ab.childrenOf;
+    const auto& ov = node.overrides;
+    const auto& worldMats = node.worldMats;
+    const auto& worldOpacity = node.worldOpacity;
+    const auto& worldHidden = node.worldHidden;
+
+    auto& rsc = ThreadRasterScratch();
+
+    // Helper: collect subpaths of a shape in an arbitrary target space defined by `toTargetMat`
+    // (if `toTargetMat == nullptr`, outputs in root Artboard coordinates; if `outUsedSkin` becomes true,
+    // vertices were deformed directly into root Artboard coordinates).
+    auto collectShapeSubpathsInSpace = [&](
+        std::size_t shapeOrNodeIdx,
+        const RivMat2D* toTargetMat,
+        std::vector<RivSubpath>& outPaths,
+        bool& outUsedSkin,
+        bool includeChildShapes = false) {
+        outUsedSkin = false;
+        auto walk = [&](auto&& self, std::size_t cur) -> void {
+            if (cur >= compEnd || worldHidden[cur]) return;
+            const std::int32_t pIdx = ab.pathDataIndex[cur];
+            if (pIdx >= 0) {
+                const PrebuiltPathData& pd = ab.paths[static_cast<std::size_t>(pIdx)];
+                const RivMat2D pmWorld = worldMats[cur];
+                const RivMat2D pmLocal = toTargetMat ? RivMat2D::Multiply(*toTargetMat, pmWorld) : pmWorld;
+                auto xformSubpath = [&](RivSubpath& sp, const RivMat2D& xm) {
+                    for (RivVec2& pt : sp.pts) {
+                        xm.Transform(pt.x, pt.y, pt.x, pt.y);
+                    }
+                };
+                if (pd.tk == 16u) {
+                    const bool closed = ov.IsDirty(cur)
+                        ? (ov.GetU(cur, 32u, pd.closed ? 1u : 0u) != 0u)
+                        : pd.closed;
+                    const bool hasSkin = (pd.skinBones.size() > 1u);
+                    rsc.skinDeformMats.clear();
+                    if (hasSkin) {
+                        rsc.skinDeformMats.reserve(pd.skinBones.size());
+                        rsc.skinDeformMats.push_back(pmWorld);
+                        for (std::size_t bi = 1u; bi < pd.skinBones.size(); ++bi) {
+                            const PrebuiltSkinBone& sb = pd.skinBones[bi];
+                            const RivMat2D& bWorld = (sb.boneId < compEnd) ? worldMats[sb.boneId] : worldMats[0];
+                            rsc.skinDeformMats.push_back(RivMat2D::Multiply(bWorld, sb.invBindMulSkinBind));
+                        }
+                    }
+                    auto deformPt = [&](RivVec2 pt, std::uint32_t vals, std::uint32_t idxs) noexcept -> RivVec2 {
+                        RivVec2 acc{0.0f, 0.0f};
+                        float wSum = 0.0f;
+                        for (unsigned b = 0u; b < 4u; ++b) {
+                            const float w = static_cast<float>((vals >> (b * 8u)) & 0xFFu) / 255.0f;
+                            const std::size_t bi = static_cast<std::size_t>((idxs >> (b * 8u)) & 0xFFu);
+                            if (w > 0.0f && bi < rsc.skinDeformMats.size()) {
+                                float tx = 0.0f, ty = 0.0f;
+                                rsc.skinDeformMats[bi].Transform(pt.x, pt.y, tx, ty);
+                                acc.x += tx * w;
+                                acc.y += ty * w;
+                                wSum += w;
+                            }
+                        }
+                        if (wSum <= 1e-4f) {
+                            RivVec2 wpt{};
+                            pmWorld.Transform(pt.x, pt.y, wpt.x, wpt.y);
+                            return wpt;
+                        }
+                        if (std::fabs(wSum - 1.0f) > 1e-3f) {
+                            const float invW = 1.0f / wSum;
+                            acc.x *= invW;
+                            acc.y *= invW;
+                        }
+                        return acc;
+                    };
+
+                    rsc.rawVerts.clear();
+                    rsc.skinnedVerts.clear();
+                    bool canUseSkin = hasSkin;
+
+                    for (const PrebuiltVertex& pv : pd.verts) {
+                        RivVertDesc vd{};
+                        const bool vDirty = ov.IsDirty(pv.objIdx);
+                        vd.pos = {
+                            vDirty ? ov.GetF(pv.objIdx, 24u, pv.x) : pv.x,
+                            vDirty ? ov.GetF(pv.objIdx, 25u, pv.y) : pv.y
+                        };
+                        vd.inPt = vd.pos;
+                        vd.outPt = vd.pos;
+                        if (pv.vtk == 5u) {
+                            vd.straightRadius = vDirty ? ov.GetF(pv.objIdx, 26u, pv.p0) : pv.p0;
+                        } else if (pv.vtk == 6u) {
+                            vd.isCubic = true;
+                            const float inR = vDirty ? ov.GetF(pv.objIdx, 84u, pv.p0) : pv.p0;
+                            const float inD = vDirty ? ov.GetF(pv.objIdx, 85u, pv.p1) : pv.p1;
+                            const float outR = vDirty ? ov.GetF(pv.objIdx, 86u, pv.p2) : pv.p2;
+                            const float outD = vDirty ? ov.GetF(pv.objIdx, 87u, pv.p3) : pv.p3;
+                            vd.inPt = {vd.pos.x + std::cos(inR) * inD, vd.pos.y + std::sin(inR) * inD};
+                            vd.outPt = {vd.pos.x + std::cos(outR) * outD, vd.pos.y + std::sin(outR) * outD};
+                        } else if (pv.vtk == 34u) {
+                            vd.isCubic = true;
+                            const float r = vDirty ? ov.GetF(pv.objIdx, 79u, pv.p0) : pv.p0;
+                            const float inD = vDirty ? ov.GetF(pv.objIdx, 80u, pv.p1) : pv.p1;
+                            const float outD = vDirty ? ov.GetF(pv.objIdx, 81u, pv.p2) : pv.p2;
+                            const float c = std::cos(r);
+                            const float s = std::sin(r);
+                            vd.inPt = {vd.pos.x - c * inD, vd.pos.y - s * inD};
+                            vd.outPt = {vd.pos.x + c * outD, vd.pos.y + s * outD};
+                        } else if (pv.vtk == 35u) {
+                            vd.isCubic = true;
+                            const float r = vDirty ? ov.GetF(pv.objIdx, 82u, pv.p0) : pv.p0;
+                            const float d = vDirty ? ov.GetF(pv.objIdx, 83u, pv.p1) : pv.p1;
+                            const float c = std::cos(r);
+                            const float s = std::sin(r);
+                            vd.inPt = {vd.pos.x - c * d, vd.pos.y - s * d};
+                            vd.outPt = {vd.pos.x + c * d, vd.pos.y + s * d};
+                        }
+                        rsc.rawVerts.push_back(vd);
+
+                        if (canUseSkin) {
+                            if (pv.weightObjIdx != 0u) {
+                                const bool wDirty = ov.IsDirty(pv.weightObjIdx);
+                                const std::uint32_t vVals = wDirty ? ov.GetU(pv.weightObjIdx, 102u, pv.vVals) : pv.vVals;
+                                const std::uint32_t vIdxs = wDirty ? ov.GetU(pv.weightObjIdx, 103u, pv.vIdxs) : pv.vIdxs;
+                                RivVertDesc sv = vd;
+                                sv.pos = deformPt(vd.pos, vVals, vIdxs);
+                                if (pv.weightTk == 46u) {
+                                    const std::uint32_t inV = wDirty ? ov.GetU(pv.weightObjIdx, 110u, pv.inVals) : pv.inVals;
+                                    const std::uint32_t inI = wDirty ? ov.GetU(pv.weightObjIdx, 111u, pv.inIdxs) : pv.inIdxs;
+                                    const std::uint32_t outV = wDirty ? ov.GetU(pv.weightObjIdx, 112u, pv.outVals) : pv.outVals;
+                                    const std::uint32_t outI = wDirty ? ov.GetU(pv.weightObjIdx, 113u, pv.outIdxs) : pv.outIdxs;
+                                    sv.inPt = deformPt(vd.inPt, inV, inI);
+                                    sv.outPt = deformPt(vd.outPt, outV, outI);
+                                } else {
+                                    sv.inPt = deformPt(vd.inPt, vVals, vIdxs);
+                                    sv.outPt = deformPt(vd.outPt, vVals, vIdxs);
+                                }
+                                if (!std::isfinite(sv.pos.x) || !std::isfinite(sv.pos.y) ||
+                                    !std::isfinite(sv.inPt.x) || !std::isfinite(sv.inPt.y) ||
+                                    !std::isfinite(sv.outPt.x) || !std::isfinite(sv.outPt.y)) {
+                                    canUseSkin = false;
+                                }
+                                rsc.skinnedVerts.push_back(sv);
+                            } else {
+                                canUseSkin = false;
+                            }
+                        }
+                    }
+
+                    const bool alreadyWorld = canUseSkin && (rsc.skinnedVerts.size() == rsc.rawVerts.size());
+                    if (alreadyWorld) {
+                        outUsedSkin = true;
+                    }
+                    const std::vector<RivVertDesc>& verts = alreadyWorld ? rsc.skinnedVerts : rsc.rawVerts;
+                    if (verts.size() >= 2u) {
+                        rsc.effVerts.clear();
+                        rsc.effVerts.reserve(verts.size() * 2u);
+                        const std::size_t vn = verts.size();
+                        for (std::size_t vi = 0u; vi < vn; ++vi) {
+                            const RivVertDesc& v = verts[vi];
+                            const bool isEndpoint = !closed && (vi == 0u || vi + 1u == vn);
+                            if (!v.isCubic && v.straightRadius > 0.1f && !isEndpoint && vn >= 3u) {
+                                const RivVec2 prevP = verts[(vi + vn - 1u) % vn].pos;
+                                const RivVec2 nextP = verts[(vi + 1u) % vn].pos;
+                                const float dPrev = FastHypot(v.pos.x - prevP.x, v.pos.y - prevP.y);
+                                const float dNext = FastHypot(v.pos.x - nextP.x, v.pos.y - nextP.y);
+                                const float rr = std::min(v.straightRadius, 0.5f * std::min(dPrev, dNext));
+                                if (rr > 0.1f && dPrev > 1e-3f && dNext > 1e-3f) {
+                                    const RivVec2 t1{v.pos.x + (prevP.x - v.pos.x) * (rr / dPrev),
+                                                     v.pos.y + (prevP.y - v.pos.y) * (rr / dPrev)};
+                                    const RivVec2 t2{v.pos.x + (nextP.x - v.pos.x) * (rr / dNext),
+                                                     v.pos.y + (nextP.y - v.pos.y) * (rr / dNext)};
+                                    constexpr float kK = 0.55228475f;
+                                    RivVertDesc a{};
+                                    a.pos = t1; a.inPt = t1;
+                                    a.outPt = {t1.x + (v.pos.x - t1.x) * kK, t1.y + (v.pos.y - t1.y) * kK};
+                                    a.isCubic = true;
+                                    RivVertDesc b{};
+                                    b.pos = t2; b.outPt = t2;
+                                    b.inPt = {t2.x + (v.pos.x - t2.x) * kK, t2.y + (v.pos.y - t2.y) * kK};
+                                    b.isCubic = true;
+                                    rsc.effVerts.push_back(a);
+                                    rsc.effVerts.push_back(b);
+                                    continue;
+                                }
+                            }
+                            rsc.effVerts.push_back(v);
+                        }
+                        RivSubpath sp{};
+                        sp.closed = closed;
+                        sp.pts.push_back(rsc.effVerts[0].pos);
+                        const std::size_t segs = closed ? rsc.effVerts.size() : (rsc.effVerts.size() - 1u);
+                        for (std::size_t si = 0u; si < segs; ++si) {
+                            const RivVertDesc& a = rsc.effVerts[si];
+                            const RivVertDesc& b = rsc.effVerts[(si + 1u) % rsc.effVerts.size()];
+                            if (!a.isCubic && !b.isCubic) sp.pts.push_back(b.pos);
+                            else FlattenCubic(a.pos, a.outPt, b.inPt, b.pos, 0, sp.pts);
+                        }
+                        if (!alreadyWorld) {
+                            xformSubpath(sp, pmLocal);
+                        } else if (toTargetMat != nullptr) {
+                            xformSubpath(sp, *toTargetMat);
+                        }
+                        outPaths.push_back(std::move(sp));
+                    }
+                } else if (pd.tk == 7u) {
+                    const bool pdDirty = ov.IsDirty(cur);
+                    const float w = pdDirty ? ov.GetF(cur, 20u, pd.w) : pd.w;
+                    const float h = pdDirty ? ov.GetF(cur, 21u, pd.h) : pd.h;
+                    const float ox = pdDirty ? ov.GetF(cur, 123u, pd.ox) : pd.ox;
+                    const float oy = pdDirty ? ov.GetF(cur, 124u, pd.oy) : pd.oy;
+                    const float rTL = pdDirty ? ov.GetF(cur, 31u, pd.rTL) : pd.rTL;
+                    const bool linked = pdDirty ? (ov.GetU(cur, 164u, pd.linked ? 1u : 0u) != 0u) : pd.linked;
+                    const float rTR = linked ? rTL : (pdDirty ? ov.GetF(cur, 161u, pd.rTR) : pd.rTR);
+                    const float rBL = linked ? rTL : (pdDirty ? ov.GetF(cur, 162u, pd.rBL) : pd.rBL);
+                    const float rBR = linked ? rTL : (pdDirty ? ov.GetF(cur, 163u, pd.rBR) : pd.rBR);
+                    RivSubpath sp = BuildRoundedRectSubpath(ox, oy, w, h, rTL, rTR, rBR, rBL);
+                    xformSubpath(sp, pmLocal);
+                    outPaths.push_back(std::move(sp));
+                } else if (pd.tk == 4u) {
+                    const bool pdDirty = ov.IsDirty(cur);
+                    const float w = pdDirty ? ov.GetF(cur, 20u, pd.w) : pd.w;
+                    const float h = pdDirty ? ov.GetF(cur, 21u, pd.h) : pd.h;
+                    const float ox = pdDirty ? ov.GetF(cur, 123u, pd.ox) : pd.ox;
+                    const float oy = pdDirty ? ov.GetF(cur, 124u, pd.oy) : pd.oy;
+                    RivSubpath sp = BuildEllipseSubpath(ox, oy, w, h);
+                    xformSubpath(sp, pmLocal);
+                    outPaths.push_back(std::move(sp));
+                } else if (pd.tk == 8u) {
+                    const bool pdDirty = ov.IsDirty(cur);
+                    const float w = pdDirty ? ov.GetF(cur, 20u, pd.w) : pd.w;
+                    const float h = pdDirty ? ov.GetF(cur, 21u, pd.h) : pd.h;
+                    const float ox = pdDirty ? ov.GetF(cur, 123u, pd.ox) : pd.ox;
+                    const float oy = pdDirty ? ov.GetF(cur, 124u, pd.oy) : pd.oy;
+                    const float x0 = -ox * w, y0 = -oy * h;
+                    RivSubpath sp{{{x0 + 0.5f * w, y0}, {x0 + w, y0 + h}, {x0, y0 + h}}, true};
+                    xformSubpath(sp, pmLocal);
+                    outPaths.push_back(std::move(sp));
+                }
+            }
+            for (std::size_t sub : childrenOf[cur]) {
+                const std::uint32_t stk = tks[sub];
+                if (stk != 92u && stk != 20u && stk != 24u && stk != 42u && (includeChildShapes || stk != 3u)) {
+                    self(self, sub);
+                }
+            }
+        };
+        walk(walk, shapeOrNodeIdx);
+    };
+
+    auto shapeHasSkinBones = [&](std::size_t shapeIdx) -> bool {
+        bool found = false;
+        auto walk = [&](auto&& self, std::size_t cur) -> void {
+            if (found || cur >= compEnd || worldHidden[cur]) return;
+            const std::int32_t pIdx = ab.pathDataIndex[cur];
+            if (pIdx >= 0 && ab.paths[static_cast<std::size_t>(pIdx)].skinBones.size() > 1u) {
+                found = true;
+                return;
+            }
+            for (std::size_t sub : childrenOf[cur]) {
+                const std::uint32_t stk = tks[sub];
+                if (stk != 92u && stk != 20u && stk != 24u && stk != 42u && stk != 3u) {
+                    self(self, sub);
+                }
+            }
+        };
+        walk(walk, shapeIdx);
+        return found;
+    };
+
+    // 1. Emit Artboard background Fill(s) as direct solid/gradient quads
+    RivPaint bgPaint{};
+    for (std::size_t bgIdx = 0u; bgIdx < ab.bgPaints.size(); ++bgIdx) {
+        const PrebuiltPaintDef& def = ab.bgPaints[bgIdx];
+        const bool enabled = ov.IsDirty(def.paintObjIdx)
+            ? (ov.GetU(def.paintObjIdx, 41u, def.enabled ? 1u : 0u) != 0u)
+            : def.enabled;
+        if (!enabled || def.style == RivPaintStyle::None) continue;
+        bgPaint.stops.clear();
+        ResolvePrebuiltPaint(def, ov, RivMat2D{}, bgPaint);
+        const float effOp = std::clamp(worldOpacity[0] * bgPaint.gradOpacity, 0.0f, 1.0f);
+        if (effOp <= 0.002f) continue;
+
+        RiveVectorCommand cmd{};
+        cmd.kind = RiveVectorCommandKind::SolidRect;
+        cmd.localQuad = Rect{0.0f, 0.0f, ab.natW, ab.natH};
+        cmd.localToArtboard = ToAeroMatrix2D(rootTransform);
+        cmd.isSolidRect = true;
+        if (bgPaint.style == RivPaintStyle::Solid) {
+            cmd.color = ArgbToAeroColor(bgPaint.solidArgb, effOp);
+            if (cmd.color.a <= 0.002f) continue;
+        } else {
+            const bool gradDynamic = ov.IsDirty(def.colorObjIdx);
+            std::uint64_t gKey = docHash;
+            HashMix64(gKey, (static_cast<std::uint64_t>(instanceId) << 32u) |
+                            (static_cast<std::uint64_t>(node.abIndex) << 16u) | bgIdx);
+            cmd.gradientBrushId = ResolveRivePaintGradientBrush(store, bgPaint, cmd.localQuad, gradDynamic, gKey);
+            if (cmd.gradientBrushId == 0u) {
+                if (bgPaint.stops.empty()) continue;
+                cmd.color = ArgbToAeroColor(bgPaint.stops.front().argb, effOp);
+            } else {
+                cmd.color = Color{1.0f, 1.0f, 1.0f, effOp};
+            }
+        }
+        outCommands.push_back(cmd);
+    }
+
+    std::vector<std::pair<std::uint64_t, ClipMaskBuf>> clipMaskCache;
+    const float rootScale = 0.5f * (FastHypot(rootTransform.xx, rootTransform.xy) + FastHypot(rootTransform.yx, rootTransform.yy));
+    const RivMat2D artboardToPixels = RivMat2D::FromTRS(0.0f, 0.0f, 0.0f, artboardScale, artboardScale);
+    const float invArtboardScale = (artboardScale > 1e-4f) ? (1.0f / artboardScale) : 1.0f;
+    RivPaint shapePaint{};
+
+    struct PendingDynDraw {
+        std::vector<RivSubpath> paths;
+        bool useEvenOdd = false;
+        RivPaint paint{};
+        float effOp = 1.0f;
+        std::vector<std::size_t> clipIndices;
+        std::size_t shapeIdx = 0u;
+        std::size_t paintIdx = 0u;
+        std::uint64_t drawHash = 0u;
+    };
+    std::vector<PendingDynDraw> dynRun;
+    int runPx0 = 0, runPy0 = 0, runPx1 = 0, runPy1 = 0;
+
+    auto flushDynRun = [&]() {
+        if (dynRun.empty()) return;
+        const int usedW = runPx1 - runPx0;
+        const int usedH = runPy1 - runPy0;
+        if (usedW <= 0 || usedH <= 0) {
+            dynRun.clear();
+            return;
+        }
+        const std::uint32_t needW = static_cast<std::uint32_t>(usedW) + 2u;
+        const std::uint32_t needH = static_cast<std::uint32_t>(usedH) + 2u;
+        const std::uint32_t allocW = RoundDynSpriteAlloc(needW);
+        const std::uint32_t allocH = RoundDynSpriteAlloc(needH);
+
+        std::uint64_t dynGroupKey = docHash ^ 0x5249564552554E31ULL;
+        HashMix64(dynGroupKey, (static_cast<std::uint64_t>(instanceId) << 32u) |
+                               (static_cast<std::uint64_t>(depth) << 28u) |
+                               (static_cast<std::uint64_t>(node.abIndex) << 20u) |
+                               (static_cast<std::uint64_t>(dynRun.front().shapeIdx) << 6u) |
+                               dynRun.front().paintIdx);
+
+        std::uint64_t dynKey = dynGroupKey;
+        HashMix64(dynKey, (static_cast<std::uint64_t>(static_cast<std::uint32_t>(runPx0)) << 48u) ^
+                          (static_cast<std::uint64_t>(static_cast<std::uint32_t>(runPy0)) << 32u) ^
+                          (static_cast<std::uint64_t>(usedW) << 16u) ^ static_cast<std::uint32_t>(usedH));
+        HashMix64(dynKey, (static_cast<std::uint64_t>(allocW) << 16u) | allocH);
+        HashMix64(dynKey, static_cast<std::uint64_t>(dynRun.size()));
+        for (const PendingDynDraw& dr : dynRun) {
+            HashMix64(dynKey, dr.drawHash);
+        }
+
+        RasterizedPathMaskEntry maskEntry{};
+        if (!store.LookupCachedPathMask(dynKey, maskEntry)) {
+            std::vector<std::uint8_t> rgba(static_cast<std::size_t>(allocW) * static_cast<std::size_t>(allocH) * 4u, 0u);
+            std::vector<const ClipMaskBuf*> drawClips;
+            for (const PendingDynDraw& dr : dynRun) {
+                std::uint8_t solidPremulU8[4] = {0u, 0u, 0u, 0u};
+                std::uint32_t solidPacked = 0u;
+                std::array<std::uint8_t, 256u * 4u> gradLutU8{};
+                if (dr.paint.style == RivPaintStyle::Solid) {
+                    UnpackArgbPremulU8(dr.paint.solidArgb, dr.effOp, solidPremulU8);
+                    if (solidPremulU8[3] == 0u) continue;
+                    std::memcpy(&solidPacked, solidPremulU8, 4u);
+                } else {
+                    BuildGradientLut256U8(dr.paint.stops, dr.effOp, gradLutU8);
+                }
+                const float gdx = dr.paint.gradEnd.x - dr.paint.gradStart.x;
+                const float gdy = dr.paint.gradEnd.y - dr.paint.gradStart.y;
+                const float glen2 = std::max(1e-5f, gdx * gdx + gdy * gdy);
+                const float invGlen2 = 1.0f / glen2;
+                const float invGradRad = 1.0f / std::max(1e-3f, std::sqrt(glen2));
+                drawClips.clear();
+                for (std::size_t ci : dr.clipIndices) {
+                    drawClips.push_back(&clipMaskCache[ci].second);
+                }
+                const bool drHasClips = !drawClips.empty();
+
+                RasterizeScanlinesStreaming(
+                    rootSurfW,
+                    rootSurfH,
+                    dr.paths,
+                    dr.useEvenOdd,
+                    [&](int py, int mx0, int mw, const float* rowCov) {
+                        if (py < runPy0 || py >= runPy1) return;
+                        const int rxStart = std::max(mx0, runPx0);
+                        const int rxEnd = std::min(mx0 + mw, runPx1);
+                        if (rxEnd <= rxStart) return;
+                        std::uint8_t* dstRow = rgba.data() +
+                            static_cast<std::size_t>(py - runPy0 + 1) * static_cast<std::size_t>(allocW) * 4u;
+                        const int covBase = rxStart - mx0;
+                        const int spanLen = rxEnd - rxStart;
+                        std::uint8_t* dpx = dstRow + static_cast<std::size_t>(rxStart - runPx0 + 1) * 4u;
+
+                        if (!drHasClips && dr.paint.style == RivPaintStyle::Solid) {
+                            const std::uint32_t sr = solidPremulU8[0];
+                            const std::uint32_t sg = solidPremulU8[1];
+                            const std::uint32_t sb = solidPremulU8[2];
+                            const std::uint32_t sa = solidPremulU8[3];
+                            if (sa == 255u) {
+                                for (int k = 0; k < spanLen; ++k, dpx += 4) {
+                                    const float cov = rowCov[covBase + k];
+                                    if (cov <= 0.002f) continue;
+                                    if (cov >= 0.996f) {
+                                        std::memcpy(dpx, &solidPacked, 4u);
+                                    } else {
+                                        const std::uint32_t cov255 = static_cast<std::uint32_t>(std::clamp(cov, 0.0f, 1.0f) * 255.0f + 0.5f);
+                                        const std::uint32_t invA = 255u - cov255;
+                                        dpx[0] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, Div255(sr * cov255) + Div255(dpx[0] * invA)));
+                                        dpx[1] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, Div255(sg * cov255) + Div255(dpx[1] * invA)));
+                                        dpx[2] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, Div255(sb * cov255) + Div255(dpx[2] * invA)));
+                                        dpx[3] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, cov255 + Div255(dpx[3] * invA)));
+                                    }
+                                }
+                            } else {
+                                for (int k = 0; k < spanLen; ++k, dpx += 4) {
+                                    const float cov = rowCov[covBase + k];
+                                    if (cov <= 0.002f) continue;
+                                    const std::uint32_t cov255 = static_cast<std::uint32_t>(std::clamp(cov, 0.0f, 1.0f) * 255.0f + 0.5f);
+                                    const std::uint32_t c3 = Div255(sa * cov255);
+                                    if (c3 == 0u) continue;
+                                    const std::uint32_t invA = 255u - c3;
+                                    dpx[0] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, Div255(sr * cov255) + Div255(dpx[0] * invA)));
+                                    dpx[1] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, Div255(sg * cov255) + Div255(dpx[1] * invA)));
+                                    dpx[2] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, Div255(sb * cov255) + Div255(dpx[2] * invA)));
+                                    dpx[3] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c3 + Div255(dpx[3] * invA)));
+                                }
+                            }
+                            return;
+                        }
+                        if (!drHasClips && dr.paint.style == RivPaintStyle::Linear) {
+                            const float dtDx = gdx * invGlen2;
+                            float t = ((static_cast<float>(rxStart) + 0.5f - dr.paint.gradStart.x) * gdx +
+                                       (static_cast<float>(py) + 0.5f - dr.paint.gradStart.y) * gdy) * invGlen2;
+                            for (int k = 0; k < spanLen; ++k, t += dtDx, dpx += 4) {
+                                const float cov = rowCov[covBase + k];
+                                if (cov <= 0.002f) continue;
+                                const int lutIdx = static_cast<int>(std::clamp(t, 0.0f, 1.0f) * 255.0f + 0.5f);
+                                const std::uint8_t* lpx = gradLutU8.data() + static_cast<std::size_t>(lutIdx) * 4u;
+                                if (cov >= 0.996f && lpx[3] == 255u) {
+                                    std::memcpy(dpx, lpx, 4u);
+                                    continue;
+                                }
+                                const std::uint32_t cov255 = static_cast<std::uint32_t>(std::clamp(cov, 0.0f, 1.0f) * 255.0f + 0.5f);
+                                const std::uint32_t c3 = Div255(static_cast<std::uint32_t>(lpx[3]) * cov255);
+                                if (c3 == 0u && lpx[0] == 0u && lpx[1] == 0u && lpx[2] == 0u) continue;
+                                const std::uint32_t c0 = Div255(static_cast<std::uint32_t>(lpx[0]) * cov255);
+                                const std::uint32_t c1 = Div255(static_cast<std::uint32_t>(lpx[1]) * cov255);
+                                const std::uint32_t c2 = Div255(static_cast<std::uint32_t>(lpx[2]) * cov255);
+                                const std::uint32_t invA = 255u - c3;
+                                dpx[0] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c0 + Div255(dpx[0] * invA)));
+                                dpx[1] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c1 + Div255(dpx[1] * invA)));
+                                dpx[2] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c2 + Div255(dpx[2] * invA)));
+                                dpx[3] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c3 + Div255(dpx[3] * invA)));
+                            }
+                            return;
+                        }
+                        if (!drHasClips && dr.paint.style == RivPaintStyle::Radial) {
+                            const float fy = static_cast<float>(py) + 0.5f - dr.paint.gradStart.y;
+                            const float fy2 = fy * fy;
+                            float fx = static_cast<float>(rxStart) + 0.5f - dr.paint.gradStart.x;
+                            for (int k = 0; k < spanLen; ++k, fx += 1.0f, dpx += 4) {
+                                const float cov = rowCov[covBase + k];
+                                if (cov <= 0.002f) continue;
+                                const float d2 = fx * fx + fy2;
+                                const int lutIdx = (d2 >= glen2)
+                                    ? 255
+                                    : static_cast<int>(std::clamp(std::sqrt(d2) * invGradRad, 0.0f, 1.0f) * 255.0f + 0.5f);
+                                const std::uint8_t* lpx = gradLutU8.data() + static_cast<std::size_t>(lutIdx) * 4u;
+                                if (cov >= 0.996f && lpx[3] == 255u) {
+                                    std::memcpy(dpx, lpx, 4u);
+                                    continue;
+                                }
+                                const std::uint32_t cov255 = static_cast<std::uint32_t>(std::clamp(cov, 0.0f, 1.0f) * 255.0f + 0.5f);
+                                const std::uint32_t c3 = Div255(static_cast<std::uint32_t>(lpx[3]) * cov255);
+                                if (c3 == 0u && lpx[0] == 0u && lpx[1] == 0u && lpx[2] == 0u) continue;
+                                const std::uint32_t c0 = Div255(static_cast<std::uint32_t>(lpx[0]) * cov255);
+                                const std::uint32_t c1 = Div255(static_cast<std::uint32_t>(lpx[1]) * cov255);
+                                const std::uint32_t c2 = Div255(static_cast<std::uint32_t>(lpx[2]) * cov255);
+                                const std::uint32_t invA = 255u - c3;
+                                dpx[0] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c0 + Div255(dpx[0] * invA)));
+                                dpx[1] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c1 + Div255(dpx[1] * invA)));
+                                dpx[2] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c2 + Div255(dpx[2] * invA)));
+                                dpx[3] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c3 + Div255(dpx[3] * invA)));
+                            }
+                            return;
+                        }
+                        for (int k = 0; k < spanLen; ++k, dpx += 4) {
+                            const float cov = rowCov[covBase + k];
+                            if (cov <= 0.002f) continue;
+                            std::uint32_t cov255 = static_cast<std::uint32_t>(std::clamp(cov, 0.0f, 1.0f) * 255.0f + 0.5f);
+                            if (cov255 == 0u) continue;
+                            const int px = rxStart + k;
+                            if (drHasClips) {
+                                for (const ClipMaskBuf* cb : drawClips) {
+                                    if (px < cb->x0 || px >= cb->x0 + cb->w || py < cb->y0 || py >= cb->y0 + cb->h) {
+                                        cov255 = 0u;
+                                        break;
+                                    }
+                                    const std::uint32_t m = cb->mask[
+                                        static_cast<std::size_t>(py - cb->y0) * static_cast<std::size_t>(cb->w) +
+                                        static_cast<std::size_t>(px - cb->x0)];
+                                    cov255 = Div255(cov255 * m);
+                                    if (cov255 == 0u) break;
+                                }
+                                if (cov255 == 0u) continue;
+                            }
+                            std::uint32_t c0, c1, c2, c3;
+                            if (dr.paint.style == RivPaintStyle::Solid) {
+                                c0 = Div255(static_cast<std::uint32_t>(solidPremulU8[0]) * cov255);
+                                c1 = Div255(static_cast<std::uint32_t>(solidPremulU8[1]) * cov255);
+                                c2 = Div255(static_cast<std::uint32_t>(solidPremulU8[2]) * cov255);
+                                c3 = Div255(static_cast<std::uint32_t>(solidPremulU8[3]) * cov255);
+                            } else {
+                                float t = 0.0f;
+                                const float fx = static_cast<float>(px) + 0.5f - dr.paint.gradStart.x;
+                                const float fy = static_cast<float>(py) + 0.5f - dr.paint.gradStart.y;
+                                if (dr.paint.style == RivPaintStyle::Linear) {
+                                    t = (fx * gdx + fy * gdy) * invGlen2;
+                                } else {
+                                    const float d2 = fx * fx + fy * fy;
+                                    t = (d2 >= glen2) ? 1.0f : (std::sqrt(d2) * invGradRad);
+                                }
+                                const int lutIdx = static_cast<int>(std::clamp(t, 0.0f, 1.0f) * 255.0f + 0.5f);
+                                const std::uint8_t* lpx = gradLutU8.data() + static_cast<std::size_t>(lutIdx) * 4u;
+                                c0 = Div255(static_cast<std::uint32_t>(lpx[0]) * cov255);
+                                c1 = Div255(static_cast<std::uint32_t>(lpx[1]) * cov255);
+                                c2 = Div255(static_cast<std::uint32_t>(lpx[2]) * cov255);
+                                c3 = Div255(static_cast<std::uint32_t>(lpx[3]) * cov255);
+                            }
+                            if (c3 == 0u && c0 == 0u && c1 == 0u && c2 == 0u) continue;
+                            const std::uint32_t invA = 255u - c3;
+                            dpx[0] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c0 + Div255(dpx[0] * invA)));
+                            dpx[1] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c1 + Div255(dpx[1] * invA)));
+                            dpx[2] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c2 + Div255(dpx[2] * invA)));
+                            dpx[3] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, c3 + Div255(dpx[3] * invA)));
+                        }
+                    });
+            }
+
+            static const std::array<std::uint16_t, 256u> kUnpremulScale = []() {
+                std::array<std::uint16_t, 256u> lut{};
+                lut[0] = 0u;
+                for (std::uint32_t a = 1u; a < 256u; ++a) {
+                    lut[a] = static_cast<std::uint16_t>((255u * 256u + a / 2u) / a);
+                }
+                return lut;
+            }();
+            for (int y = 1; y <= usedH; ++y) {
+                std::uint8_t* rowPtr = rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(allocW) * 4u + 4u;
+                for (int x = 0; x < usedW; ++x, rowPtr += 4) {
+                    const std::uint8_t a = rowPtr[3];
+                    if (a > 0u && a < 255u) {
+                        const std::uint32_t s = kUnpremulScale[a];
+                        rowPtr[0] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, (static_cast<std::uint32_t>(rowPtr[0]) * s + 128u) >> 8u));
+                        rowPtr[1] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, (static_cast<std::uint32_t>(rowPtr[1]) * s + 128u) >> 8u));
+                        rowPtr[2] = static_cast<std::uint8_t>(std::min<std::uint32_t>(255u, (static_cast<std::uint32_t>(rowPtr[2]) * s + 128u) >> 8u));
+                    }
+                }
+            }
+
+            const float u1 = static_cast<float>(needW) / static_cast<float>(allocW);
+            const float v1 = static_cast<float>(needH) / static_cast<float>(allocH);
+            if (!store.StoreCachedRgbaSprite(
+                    dynKey,
+                    allocW,
+                    allocH,
+                    0.0f, 0.0f, u1, v1,
+                    std::move(rgba),
+                    maskEntry,
+                    dynGroupKey,
+                    /*isDynamicSingleSlot=*/true)) {
+                dynRun.clear();
+                return;
+            }
+        }
+
+        outMaskKeys.push_back(dynKey);
+        RiveVectorCommand cmd{};
+        cmd.kind = RiveVectorCommandKind::TexturedQuad;
+        cmd.localQuad = Rect{
+            static_cast<float>(runPx0 - 1) * invArtboardScale,
+            static_cast<float>(runPy0 - 1) * invArtboardScale,
+            static_cast<float>(needW) * invArtboardScale,
+            static_cast<float>(needH) * invArtboardScale};
+        cmd.localToArtboard = Matrix2D::Identity();
+        cmd.isSolidRect = false;
+        cmd.mask = maskEntry;
+        cmd.color = Color{1.0f, 1.0f, 1.0f, 1.0f};
+        cmd.gradientBrushId = 0u;
+        outCommands.push_back(cmd);
+        dynRun.clear();
+    };
+
+    struct GpuClipReq {
+        std::uint64_t clipKey = 0u;
+        std::uint32_t srcId = 0u;
+        bool evenOdd = false;
+    };
+    struct ActiveGpuClip {
+        std::uint64_t clipKey = 0u;
+        std::uint8_t bit = 0u;
+        Rect bounds{};
+    };
+    std::vector<ActiveGpuClip> activeGpuClips;
+    std::vector<GpuClipReq> desiredGpuClips;
+
+    auto clearAllGpuClips = [&]() {
+        for (const ActiveGpuClip& ac : activeGpuClips) {
+            RiveVectorCommand clrCmd{};
+            clrCmd.kind = RiveVectorCommandKind::StencilClearClip;
+            clrCmd.localQuad = ac.bounds;
+            clrCmd.localToArtboard = Matrix2D::Identity();
+            clrCmd.stencilClipMask = ac.bit;
+            outCommands.push_back(std::move(clrCmd));
+        }
+        activeGpuClips.clear();
+    };
+
+    auto syncGpuClips = [&](const std::vector<GpuClipReq>& desired, bool& outClippedOut, std::uint8_t& outMask) -> bool {
+        outClippedOut = false;
+        outMask = 0u;
+        if (desired.size() > 3u) {
+            clearAllGpuClips();
+            return false;
+        }
+        // Check if activeGpuClips already matches desired (order-independent set equality)
+        bool sameSet = (desired.size() == activeGpuClips.size());
+        if (sameSet) {
+            for (const GpuClipReq& dq : desired) {
+                bool found = false;
+                for (const ActiveGpuClip& ac : activeGpuClips) {
+                    if (ac.clipKey == dq.clipKey) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    sameSet = false;
+                    break;
+                }
+            }
+        }
+        if (!sameSet) {
+            // Pop clips no longer needed
+            std::size_t writeIdx = 0u;
+            for (std::size_t ai = 0u; ai < activeGpuClips.size(); ++ai) {
+                bool stillNeeded = false;
+                for (const GpuClipReq& dq : desired) {
+                    if (dq.clipKey == activeGpuClips[ai].clipKey) {
+                        stillNeeded = true;
+                        break;
+                    }
+                }
+                if (!stillNeeded) {
+                    RiveVectorCommand clrCmd{};
+                    clrCmd.kind = RiveVectorCommandKind::StencilClearClip;
+                    clrCmd.localQuad = activeGpuClips[ai].bounds;
+                    clrCmd.localToArtboard = Matrix2D::Identity();
+                    clrCmd.stencilClipMask = activeGpuClips[ai].bit;
+                    outCommands.push_back(std::move(clrCmd));
+                } else {
+                    if (writeIdx != ai) {
+                        activeGpuClips[writeIdx] = activeGpuClips[ai];
+                    }
+                    ++writeIdx;
+                }
+            }
+            activeGpuClips.resize(writeIdx);
+
+            // Push new clips into free bits {0x20, 0x40, 0x80}
+            constexpr std::uint8_t kClipBits[3] = {0x20u, 0x40u, 0x80u};
+            for (const GpuClipReq& dq : desired) {
+                bool alreadyActive = false;
+                for (const ActiveGpuClip& ac : activeGpuClips) {
+                    if (ac.clipKey == dq.clipKey) {
+                        alreadyActive = true;
+                        break;
+                    }
+                }
+                if (alreadyActive) continue;
+
+                std::uint8_t freeBit = 0u;
+                for (std::uint8_t candidate : kClipBits) {
+                    bool used = false;
+                    for (const ActiveGpuClip& ac : activeGpuClips) {
+                        if (ac.bit == candidate) {
+                            used = true;
+                            break;
+                        }
+                    }
+                    if (!used) {
+                        freeBit = candidate;
+                        break;
+                    }
+                }
+                if (freeBit == 0u) {
+                    clearAllGpuClips();
+                    return false;
+                }
+
+                rsc.clipPaths.clear();
+                bool clipUsedSkin = false;
+                collectShapeSubpathsInSpace(dq.srcId, nullptr, rsc.clipPaths, clipUsedSkin, true);
+                float cMinX = 0.0f, cMinY = 0.0f, cMaxX = 0.0f, cMaxY = 0.0f;
+                if (rsc.clipPaths.empty() || !ComputeSubpathsBounds(rsc.clipPaths, cMinX, cMinY, cMaxX, cMaxY)) {
+                    outClippedOut = true;
+                    return true;
+                }
+                std::vector<Point> clipTris;
+                AppendSubpathsTriangleFan(rsc.clipPaths, clipTris);
+                if (clipTris.size() < 3u) {
+                    outClippedOut = true;
+                    return true;
+                }
+
+                const Rect clipBounds{
+                    cMinX - 2.0f,
+                    cMinY - 2.0f,
+                    (cMaxX - cMinX) + 4.0f,
+                    (cMaxY - cMinY) + 4.0f};
+                RiveVectorCommand fillCmd{};
+                fillCmd.kind = dq.evenOdd
+                    ? RiveVectorCommandKind::StencilFillEvenOdd
+                    : RiveVectorCommandKind::StencilFillNonZero;
+                fillCmd.localToArtboard = Matrix2D::Identity();
+                fillCmd.stencilClipMask = 0u;
+                fillCmd.triangleVerts = std::move(clipTris);
+                outCommands.push_back(std::move(fillCmd));
+
+                RiveVectorCommand promCmd{};
+                promCmd.kind = RiveVectorCommandKind::StencilPromoteClip;
+                promCmd.localQuad = clipBounds;
+                promCmd.localToArtboard = Matrix2D::Identity();
+                promCmd.stencilClipMask = freeBit;
+                outCommands.push_back(std::move(promCmd));
+
+                activeGpuClips.push_back(ActiveGpuClip{dq.clipKey, freeBit, clipBounds});
+            }
+        }
+        for (const ActiveGpuClip& ac : activeGpuClips) {
+            outMask |= ac.bit;
+        }
+        return true;
+    };
+
+    std::vector<std::size_t> activeClipIndices;
+    std::vector<RivSubpath> localPaths;
+    std::vector<RivSubpath> worldPxPaths;
+    std::vector<RivSubpath> artboardPaths;
+
+    auto shapeLocalGeoIsStatic = [&](std::size_t shapeIdx) -> bool {
+        bool isStatic = true;
+        auto walk = [&](auto&& self, std::size_t cur) -> void {
+            if (!isStatic || cur >= compEnd) return;
+            if (cur != shapeIdx) {
+                if (worldHidden[cur] || ov.IsDirty(cur)) {
+                    isStatic = false;
+                    return;
+                }
+            }
+            const std::int32_t pIdx = ab.pathDataIndex[cur];
+            if (pIdx >= 0) {
+                const PrebuiltPathData& pd = ab.paths[static_cast<std::size_t>(pIdx)];
+                if (pd.skinBones.size() > 1u) {
+                    isStatic = false;
+                    return;
+                }
+                for (const PrebuiltVertex& pv : pd.verts) {
+                    if (ov.IsDirty(pv.objIdx)) {
+                        isStatic = false;
+                        return;
+                    }
+                }
+            }
+            for (std::size_t sub : childrenOf[cur]) {
+                const std::uint32_t stk = tks[sub];
+                if (stk != 92u && stk != 20u && stk != 24u && stk != 42u && stk != 3u) {
+                    self(self, sub);
+                }
+            }
+        };
+        walk(walk, shapeIdx);
+        return isStatic;
+    };
+
+    for (const std::size_t i : ab.renderOrder) {
+        if (worldHidden[i] || worldOpacity[i] <= 0.002f) continue;
+        if (tks[i] == 92u) {
+            flushDynRun();
+            clearAllGpuClips();
+            for (const auto& nc : node.nestedChildren) {
+                if (nc.first == i) {
+                    const EvaluatedArtboardTree& childTree = nc.second;
+                    const PrebuiltArtboard& childAb = doc.artboards[childTree.abIndex];
+                    const RivMat2D nestedWorld = RivMat2D::Multiply(
+                        worldMats[i],
+                        RivMat2D::FromTRS(-childAb.abOx * childAb.natW, -childAb.abOy * childAb.natH, 0.0f, 1.0f, 1.0f));
+                    EmitArtboardToVectorCommands(
+                        doc, docHash, instanceId, store, childTree, nestedWorld,
+                        artboardScale, rootSurfW, rootSurfH, allowGpuVectorStencil, depth + 1, outCommands, outMaskKeys);
+                    break;
+                }
+            }
+            continue;
+        }
+
+        const std::int32_t spIdx = ab.shapePaintIndex[i];
+        if (spIdx < 0) continue;
+        const auto& paints = ab.shapePaints[static_cast<std::size_t>(spIdx)];
+        if (paints.empty()) continue;
+
+        // Check active ancestor clips
+        activeClipIndices.clear();
+        desiredGpuClips.clear();
+        bool clippedOut = false;
+        bool useGpuStencilForShape = allowGpuVectorStencil;
+        std::uint8_t curGpuClipMask = 0u;
+        if (ab.hasClipInAncestors[i] != 0u) {
+            for (std::size_t anc = i; anc != 0u && anc < compEnd; anc = ab.parentIds[anc]) {
+                for (const PrebuiltClipRef& cr : ab.nodeClips[anc]) {
+                    const bool enabled = ov.IsDirty(cr.clipObjIdx)
+                        ? (ov.GetU(cr.clipObjIdx, 94u, cr.enabled ? 1u : 0u) != 0u)
+                        : cr.enabled;
+                    if (!enabled) continue;
+                    const std::uint32_t srcId = ov.IsDirty(cr.clipObjIdx)
+                        ? ov.GetU(cr.clipObjIdx, 92u, cr.srcId)
+                        : cr.srcId;
+                    if (srcId >= compEnd) continue;
+                    const bool clipEo = ov.IsDirty(cr.clipObjIdx)
+                        ? (ov.GetU(cr.clipObjIdx, 93u, cr.evenOdd ? 1u : 0u) != 0u)
+                        : cr.evenOdd;
+                    const std::uint64_t clipKey = (static_cast<std::uint64_t>(srcId) << 1u) | (clipEo ? 1u : 0u);
+                    bool dup = false;
+                    for (const GpuClipReq& ex : desiredGpuClips) {
+                        if (ex.clipKey == clipKey) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        desiredGpuClips.push_back(GpuClipReq{clipKey, srcId, clipEo});
+                    }
+                }
+            }
+        }
+        if (useGpuStencilForShape) {
+            if (!desiredGpuClips.empty() || !activeGpuClips.empty()) {
+                flushDynRun();
+                if (!syncGpuClips(desiredGpuClips, clippedOut, curGpuClipMask)) {
+                    useGpuStencilForShape = false;
+                }
+            }
+        }
+        if (clippedOut) continue;
+        if (!useGpuStencilForShape && !desiredGpuClips.empty()) {
+            for (const GpuClipReq& dq : desiredGpuClips) {
+                std::size_t foundIdx = clipMaskCache.size();
+                for (std::size_t ci = 0u; ci < clipMaskCache.size(); ++ci) {
+                    if (clipMaskCache[ci].first == dq.clipKey) {
+                        foundIdx = ci;
+                        break;
+                    }
+                }
+                if (foundIdx == clipMaskCache.size()) {
+                    clipMaskCache.emplace_back(dq.clipKey, ClipMaskBuf{});
+                    ClipMaskBuf& newMask = clipMaskCache.back().second;
+                    rsc.clipPaths.clear();
+                    bool clipUsedSkin = false;
+                    collectShapeSubpathsInSpace(dq.srcId, &artboardToPixels, rsc.clipPaths, clipUsedSkin, true);
+                    if (!rsc.clipPaths.empty()) {
+                        RasterizeCoverageMaskIntoBuffer(
+                            rootSurfW, rootSurfH, rsc.clipPaths, dq.evenOdd,
+                            newMask.x0, newMask.y0,
+                            newMask.w, newMask.h,
+                            newMask.mask);
+                    }
+                }
+                const ClipMaskBuf& foundMask = clipMaskCache[foundIdx].second;
+                if (foundMask.w > 0 && foundMask.h > 0) {
+                    activeClipIndices.push_back(foundIdx);
+                } else {
+                    clippedOut = true;
+                    break;
+                }
+            }
+            if (clippedOut) continue;
+        }
+
+        const bool hasCpuClips = !activeClipIndices.empty();
+        const RivMat2D& shapeMat = worldMats[i];
+        const float det = shapeMat.xx * shapeMat.yy - shapeMat.xy * shapeMat.yx;
+        const float sxLen = FastHypot(shapeMat.xx, shapeMat.xy);
+        const float syLen = FastHypot(shapeMat.yx, shapeMat.yy);
+        const float shapeScale = 0.5f * (sxLen + syLen);
+        const bool isUniformScale = (std::max(sxLen, syLen) <= 1e-4f) ||
+            (std::fabs(sxLen - syLen) <= 0.05f * std::max(sxLen, syLen));
+        const bool hasSkin = shapeHasSkinBones(i);
+        const bool canTryRigid = !hasCpuClips && !hasSkin && (std::fabs(det) > 1e-6f);
+
+        bool collectedLocal = false;
+        bool collectedWorld = false;
+        bool collectedArtboard = false;
+        localPaths.clear();
+        worldPxPaths.clear();
+        artboardPaths.clear();
+        const RivMat2D invShapeMat = canTryRigid ? RivMat2D::Invert(shapeMat) : RivMat2D{};
+        bool checkedGeoStatic = false;
+        bool geoIsStatic = false;
+
+        auto ensureLocalPaths = [&]() -> bool {
+            if (collectedLocal) return !localPaths.empty();
+            collectedLocal = true;
+            bool usedSkin = false;
+            collectShapeSubpathsInSpace(i, &invShapeMat, localPaths, usedSkin, false);
+            return !localPaths.empty();
+        };
+        auto ensureWorldPxPaths = [&]() -> bool {
+            if (collectedWorld) return !worldPxPaths.empty();
+            collectedWorld = true;
+            bool usedSkin = false;
+            collectShapeSubpathsInSpace(i, &artboardToPixels, worldPxPaths, usedSkin, false);
+            return !worldPxPaths.empty();
+        };
+        auto ensureArtboardPaths = [&]() -> bool {
+            if (collectedArtboard) return !artboardPaths.empty();
+            collectedArtboard = true;
+            bool usedSkin = false;
+            collectShapeSubpathsInSpace(i, nullptr, artboardPaths, usedSkin, false);
+            return !artboardPaths.empty();
+        };
+
+        for (std::size_t paintIdx = 0u; paintIdx < paints.size(); ++paintIdx) {
+            const PrebuiltPaintDef& def = paints[paintIdx];
+            const bool enabled = ov.IsDirty(def.paintObjIdx)
+                ? (ov.GetU(def.paintObjIdx, 41u, def.enabled ? 1u : 0u) != 0u)
+                : def.enabled;
+            if (!enabled || def.style == RivPaintStyle::None) continue;
+
+            const bool useRigidForPaint = canTryRigid &&
+                (!def.isStroke || def.transformAffectsStroke || isUniformScale);
+
+            if (useRigidForPaint) {
+                if (!checkedGeoStatic) {
+                    checkedGeoStatic = true;
+                    geoIsStatic = shapeLocalGeoIsStatic(i);
+                }
+                bool paintStatic = geoIsStatic &&
+                    !ov.IsDirty(def.paintObjIdx) &&
+                    !ov.IsDirty(def.colorObjIdx);
+                if (paintStatic) {
+                    for (const auto& st : def.stops) {
+                        if (ov.IsDirty(st.stopObjIdx)) {
+                            paintStatic = false;
+                            break;
+                        }
+                    }
+                }
+                if (paintStatic) {
+                    for (const auto& tm : def.trims) {
+                        if (ov.IsDirty(tm.trimObjIdx)) {
+                            paintStatic = false;
+                            break;
+                        }
+                    }
+                }
+
+                const float curStrokeRatio = rootScale / std::max(shapeScale, 1e-4f);
+                std::uint64_t rigidCacheKey = docHash ^
+                    (reinterpret_cast<std::uintptr_t>(&store) * 11400714819323198485ULL) ^
+                    0x5249474944434D44ULL;
+                HashMix64(rigidCacheKey, (static_cast<std::uint64_t>(node.abIndex) << 32u) |
+                                         (static_cast<std::uint64_t>(i) << 8u) | paintIdx);
+
+                if (paintStatic) {
+                    const float fastEffOp = std::clamp(worldOpacity[i] * def.gradOpacity, 0.0f, 1.0f);
+                    if (fastEffOp <= 0.002f) continue;
+                    if (def.style == RivPaintStyle::Solid && ((def.solidArgb >> 24u) & 0xFFu) == 0u) continue;
+
+                    RiveRigidPaintCacheEntry cached{};
+                    bool foundCached = false;
+                    {
+                        auto& rcache = RigidPaintCmdCache();
+                        std::lock_guard<std::mutex> lock(rcache.mutex);
+                        if (const auto it = rcache.entries.find(rigidCacheKey); it != rcache.entries.end()) {
+                            cached = it->second;
+                            foundCached = true;
+                        }
+                    }
+                    if (foundCached) {
+                        const float cLocalW = cached.maxX - cached.minX;
+                        const float cLocalH = cached.maxY - cached.minY;
+                        const auto wantW = static_cast<std::uint32_t>(
+                            std::clamp<int>(static_cast<int>(std::ceil(cLocalW * sxLen * artboardScale)), 4, 1024));
+                        const auto wantH = static_cast<std::uint32_t>(
+                            std::clamp<int>(static_cast<int>(std::ceil(cLocalH * syLen * artboardScale)), 4, 1024));
+                        const bool strokeOk = !def.isStroke || def.transformAffectsStroke ||
+                            (std::fabs(curStrokeRatio - cached.strokeScaleRatio) <= 0.05f * std::max(1e-3f, cached.strokeScaleRatio));
+                        const bool bucketOk =
+                            (wantW <= cached.bucketW && wantW * 2u >= cached.bucketW) &&
+                            (wantH <= cached.bucketH && wantH * 2u >= cached.bucketH);
+                        RasterizedPathMaskEntry liveMask{};
+                        if (strokeOk && bucketOk &&
+                            store.LookupCachedPathMask(cached.maskKey, liveMask) &&
+                            (cached.gradientBrushId == 0u || store.GradientBrushes().Find(cached.gradientBrushId) != nullptr)) {
+                            if (!dynRun.empty()) {
+                                const RivMat2D toPx = RivMat2D::Multiply(artboardToPixels, shapeMat);
+                                float rMinX = 1e9f, rMinY = 1e9f, rMaxX = -1e9f, rMaxY = -1e9f;
+                                const float cx[4] = {cached.minX, cached.maxX, cached.maxX, cached.minX};
+                                const float cy[4] = {cached.minY, cached.minY, cached.maxY, cached.maxY};
+                                for (int c = 0; c < 4; ++c) {
+                                    float tx = 0.0f, ty = 0.0f;
+                                    toPx.Transform(cx[c], cy[c], tx, ty);
+                                    rMinX = std::min(rMinX, tx);
+                                    rMinY = std::min(rMinY, ty);
+                                    rMaxX = std::max(rMaxX, tx);
+                                    rMaxY = std::max(rMaxY, ty);
+                                }
+                                if (!(rMaxX <= static_cast<float>(runPx0) || rMinX >= static_cast<float>(runPx1) ||
+                                      rMaxY <= static_cast<float>(runPy0) || rMinY >= static_cast<float>(runPy1))) {
+                                    flushDynRun();
+                                }
+                            }
+                            RiveVectorCommand cmd{};
+                            cmd.kind = RiveVectorCommandKind::TexturedQuad;
+                            cmd.localQuad = cached.localQuad;
+                            cmd.localToArtboard = ToAeroMatrix2D(shapeMat);
+                            cmd.isSolidRect = false;
+                            cmd.mask = liveMask;
+                            cmd.gradientBrushId = cached.gradientBrushId;
+                            cmd.stencilClipMask = curGpuClipMask;
+                            cmd.color = Color{
+                                cached.baseColor.r,
+                                cached.baseColor.g,
+                                cached.baseColor.b,
+                                std::clamp(cached.baseColor.a * fastEffOp, 0.0f, 1.0f)};
+                            outMaskKeys.push_back(cached.maskKey);
+                            outCommands.push_back(cmd);
+                            continue;
+                        }
+                    }
+                }
+
+                if (!ensureLocalPaths()) continue;
+                shapePaint.stops.clear();
+                ResolvePrebuiltPaint(def, ov, RivMat2D{}, shapePaint);
+                const float effOp = std::clamp(worldOpacity[i] * shapePaint.gradOpacity, 0.0f, 1.0f);
+                if (effOp <= 0.002f) continue;
+                if (shapePaint.style == RivPaintStyle::Solid && ((shapePaint.solidArgb >> 24u) & 0xFFu) == 0u) continue;
+
+                const std::vector<RivSubpath>* targetPaths = &localPaths;
+                bool useEvenOdd = shapePaint.evenOdd;
+                bool anyTrimAnimated = false;
+                if (shapePaint.isStroke) {
+                    bool trimmedOut = false;
+                    bool hasPartialTrim = false;
+                    rsc.trimmedPaths.clear();
+                    for (const PrebuiltPaintTrim& tm : def.trims) {
+                        const bool tmDirty = ov.IsDirty(tm.trimObjIdx);
+                        if (tmDirty) anyTrimAnimated = true;
+                        const float ts = tmDirty ? ov.GetF(tm.trimObjIdx, 114u, tm.start) : tm.start;
+                        const float te = tmDirty ? ov.GetF(tm.trimObjIdx, 115u, tm.end) : tm.end;
+                        const float toff = tmDirty ? ov.GetF(tm.trimObjIdx, 116u, tm.offset) : tm.offset;
+                        const std::uint32_t tmode = tmDirty ? ov.GetU(tm.trimObjIdx, 117u, tm.mode) : tm.mode;
+                        if (std::fabs(te - ts) <= 1e-4f) {
+                            trimmedOut = true;
+                            break;
+                        }
+                        if (!(std::min(ts, te) <= 1e-4f && std::max(ts, te) >= 1.0f - 1e-4f)) {
+                            rsc.nextTrimmed.clear();
+                            TrimRivSubpaths(
+                                hasPartialTrim ? rsc.trimmedPaths : localPaths,
+                                ts, te, toff, tmode, rsc.nextTrimmed);
+                            rsc.trimmedPaths.swap(rsc.nextTrimmed);
+                            hasPartialTrim = true;
+                            if (rsc.trimmedPaths.empty()) {
+                                trimmedOut = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (trimmedOut) continue;
+                    const float localHalfW = shapePaint.transformAffectsStroke
+                        ? (0.5f * shapePaint.strokeThickness)
+                        : (0.5f * shapePaint.strokeThickness * rootScale / std::max(shapeScale, 1e-4f));
+                    rsc.strokeExpanded.clear();
+                    ExpandStrokeToSubpaths(
+                        hasPartialTrim ? rsc.trimmedPaths : localPaths,
+                        localHalfW, shapePaint.strokeCap, rsc, rsc.strokeExpanded);
+                    targetPaths = &rsc.strokeExpanded;
+                    useEvenOdd = false;
+                }
+
+                float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
+                if (!ComputeSubpathsBounds(*targetPaths, minX, minY, maxX, maxY)) continue;
+                const float localW = maxX - minX;
+                const float localH = maxY - minY;
+
+                const auto wantW = static_cast<std::uint32_t>(
+                    std::clamp<int>(static_cast<int>(std::ceil(localW * sxLen * artboardScale)), 4, 1024));
+                const auto wantH = static_cast<std::uint32_t>(
+                    std::clamp<int>(static_cast<int>(std::ceil(localH * syLen * artboardScale)), 4, 1024));
+
+                std::uint64_t groupKey = docHash ^ 0x5249564552494749ULL;
+                HashMix64(groupKey, (static_cast<std::uint64_t>(node.abIndex) << 32u) |
+                                    (static_cast<std::uint64_t>(i) << 8u) | paintIdx);
+                if (anyTrimAnimated) {
+                    HashMix64(groupKey, static_cast<std::uint64_t>(instanceId));
+                }
+
+                std::uint32_t bucketW = 0u, bucketH = 0u;
+                ResolveRigidBucketWithHysteresis(groupKey, wantW, wantH, bucketW, bucketH);
+                const std::uint32_t texW = bucketW + 2u;
+                const std::uint32_t texH = bucketH + 2u;
+
+                std::uint64_t maskKey = HashSubpathsQuantized(*targetPaths, 16.0f);
+                HashMix64(maskKey, docHash);
+                HashMix64(maskKey, (static_cast<std::uint64_t>(bucketW) << 32u) |
+                                   (static_cast<std::uint64_t>(bucketH) << 2u) |
+                                   (useEvenOdd ? 2u : 0u) | (shapePaint.isStroke ? 1u : 0u));
+
+                RasterizedPathMaskEntry maskEntry{};
+                if (!store.LookupCachedPathMask(maskKey, maskEntry)) {
+                    std::vector<RivSubpath> scaledPaths;
+                    scaledPaths.reserve(targetPaths->size());
+                    const float mapSx = static_cast<float>(bucketW) / localW;
+                    const float mapSy = static_cast<float>(bucketH) / localH;
+                    for (const RivSubpath& sp : *targetPaths) {
+                        RivSubpath outSp;
+                        outSp.closed = sp.closed;
+                        outSp.pts.reserve(sp.pts.size());
+                        for (const RivVec2& pt : sp.pts) {
+                            outSp.pts.push_back(RivVec2{
+                                1.0f + (pt.x - minX) * mapSx,
+                                1.0f + (pt.y - minY) * mapSy});
+                        }
+                        scaledPaths.push_back(std::move(outSp));
+                    }
+                    std::vector<std::uint8_t> alpha8(static_cast<std::size_t>(texW) * texH, 0u);
+                    RasterizeScanlinesStreaming(
+                        static_cast<int>(texW),
+                        static_cast<int>(texH),
+                        scaledPaths,
+                        useEvenOdd,
+                        [&](int py, int mx0, int mw, const float* rowCov) {
+                            std::uint8_t* dst = alpha8.data() + static_cast<std::size_t>(py) * texW + mx0;
+                            for (int rx = 0; rx < mw; ++rx) {
+                                const float c = rowCov[rx];
+                                if (c > 0.002f) {
+                                    dst[rx] = static_cast<std::uint8_t>(std::clamp(c, 0.0f, 1.0f) * 255.0f + 0.5f);
+                                }
+                            }
+                        });
+                    if (!store.StoreCachedAlpha8PathMask(
+                            maskKey,
+                            texW,
+                            texH,
+                            0.0f, 0.0f, 1.0f, 1.0f,
+                            std::move(alpha8),
+                            maskEntry,
+                            groupKey,
+                            /*allowSharedAtlasPack=*/!anyTrimAnimated,
+                            /*isDynamicSingleSlot=*/anyTrimAnimated)) {
+                        continue;
+                    }
+                }
+
+                const float padLocalX = localW / static_cast<float>(bucketW);
+                const float padLocalY = localH / static_cast<float>(bucketH);
+                RiveVectorCommand cmd{};
+                cmd.kind = RiveVectorCommandKind::TexturedQuad;
+                cmd.localQuad = Rect{
+                    minX - padLocalX,
+                    minY - padLocalY,
+                    localW + 2.0f * padLocalX,
+                    localH + 2.0f * padLocalY};
+                cmd.localToArtboard = ToAeroMatrix2D(shapeMat);
+                cmd.isSolidRect = false;
+                cmd.mask = maskEntry;
+                cmd.stencilClipMask = curGpuClipMask;
+
+                if (shapePaint.style == RivPaintStyle::Solid) {
+                    cmd.color = ArgbToAeroColor(shapePaint.solidArgb, effOp);
+                } else {
+                    bool gradDirty = ov.IsDirty(def.colorObjIdx);
+                    if (!gradDirty) {
+                        for (const auto& st : def.stops) {
+                            if (ov.IsDirty(st.stopObjIdx)) {
+                                gradDirty = true;
+                                break;
+                            }
+                        }
+                    }
+                    std::uint64_t gKey = groupKey ^ 0x4752414400000001ULL;
+                    HashMix64(gKey, static_cast<std::uint64_t>(instanceId));
+                    cmd.gradientBrushId = ResolveRivePaintGradientBrush(
+                        store, shapePaint, cmd.localQuad, gradDirty || anyTrimAnimated, gKey);
+                    if (cmd.gradientBrushId == 0u) {
+                        if (shapePaint.stops.empty()) continue;
+                        cmd.color = ArgbToAeroColor(shapePaint.stops.front().argb, effOp);
+                    } else {
+                        cmd.color = Color{1.0f, 1.0f, 1.0f, effOp};
+                    }
+                }
+                if (paintStatic) {
+                    RiveRigidPaintCacheEntry entry{};
+                    entry.minX = minX;
+                    entry.minY = minY;
+                    entry.maxX = maxX;
+                    entry.maxY = maxY;
+                    entry.bucketW = bucketW;
+                    entry.bucketH = bucketH;
+                    entry.maskKey = maskKey;
+                    entry.localQuad = cmd.localQuad;
+                    entry.gradientBrushId = cmd.gradientBrushId;
+                    entry.strokeScaleRatio = curStrokeRatio;
+                    if (cmd.gradientBrushId > 0u) {
+                        entry.baseColor = Color{1.0f, 1.0f, 1.0f, 1.0f};
+                    } else if (shapePaint.style == RivPaintStyle::Solid) {
+                        entry.baseColor = ArgbToAeroColor(shapePaint.solidArgb, 1.0f);
+                    } else if (!shapePaint.stops.empty()) {
+                        entry.baseColor = ArgbToAeroColor(shapePaint.stops.front().argb, 1.0f);
+                    }
+                    auto& rcache = RigidPaintCmdCache();
+                    std::lock_guard<std::mutex> lock(rcache.mutex);
+                    if (rcache.entries.size() >= 4096u) {
+                        rcache.entries.clear();
+                    }
+                    rcache.entries[rigidCacheKey] = entry;
+                }
+                if (!dynRun.empty()) {
+                    const RivMat2D toPx = RivMat2D::Multiply(artboardToPixels, shapeMat);
+                    float rMinX = 1e9f, rMinY = 1e9f, rMaxX = -1e9f, rMaxY = -1e9f;
+                    const float cx[4] = {minX, maxX, maxX, minX};
+                    const float cy[4] = {minY, minY, maxY, maxY};
+                    for (int c = 0; c < 4; ++c) {
+                        float tx = 0.0f, ty = 0.0f;
+                        toPx.Transform(cx[c], cy[c], tx, ty);
+                        rMinX = std::min(rMinX, tx);
+                        rMinY = std::min(rMinY, ty);
+                        rMaxX = std::max(rMaxX, tx);
+                        rMaxY = std::max(rMaxY, ty);
+                    }
+                    if (!(rMaxX <= static_cast<float>(runPx0) || rMinX >= static_cast<float>(runPx1) ||
+                          rMaxY <= static_cast<float>(runPy0) || rMinY >= static_cast<float>(runPy1))) {
+                        flushDynRun();
+                    }
+                }
+                outMaskKeys.push_back(maskKey);
+                outCommands.push_back(cmd);
+            } else if (useGpuStencilForShape) {
+                // Phase 2 GPU Stencil-Then-Cover path: zero CPU scanline rasterization, zero texture uploads!
+                if (!ensureArtboardPaths()) continue;
+                shapePaint.stops.clear();
+                ResolvePrebuiltPaint(def, ov, shapeMat, shapePaint);
+                const float effOp = std::clamp(worldOpacity[i] * shapePaint.gradOpacity, 0.0f, 1.0f);
+                if (effOp <= 0.002f) continue;
+                if (shapePaint.style == RivPaintStyle::Solid && ((shapePaint.solidArgb >> 24u) & 0xFFu) == 0u) continue;
+
+                const std::vector<RivSubpath>* targetPaths = &artboardPaths;
+                bool useEvenOdd = shapePaint.evenOdd;
+                if (shapePaint.isStroke) {
+                    bool trimmedOut = false;
+                    bool hasPartialTrim = false;
+                    rsc.trimmedPaths.clear();
+                    for (const PrebuiltPaintTrim& tm : def.trims) {
+                        const bool tmDirty = ov.IsDirty(tm.trimObjIdx);
+                        const float ts = tmDirty ? ov.GetF(tm.trimObjIdx, 114u, tm.start) : tm.start;
+                        const float te = tmDirty ? ov.GetF(tm.trimObjIdx, 115u, tm.end) : tm.end;
+                        const float toff = tmDirty ? ov.GetF(tm.trimObjIdx, 116u, tm.offset) : tm.offset;
+                        const std::uint32_t tmode = tmDirty ? ov.GetU(tm.trimObjIdx, 117u, tm.mode) : tm.mode;
+                        if (std::fabs(te - ts) <= 1e-4f) {
+                            trimmedOut = true;
+                            break;
+                        }
+                        if (!(std::min(ts, te) <= 1e-4f && std::max(ts, te) >= 1.0f - 1e-4f)) {
+                            rsc.nextTrimmed.clear();
+                            TrimRivSubpaths(
+                                hasPartialTrim ? rsc.trimmedPaths : artboardPaths,
+                                ts, te, toff, tmode, rsc.nextTrimmed);
+                            rsc.trimmedPaths.swap(rsc.nextTrimmed);
+                            hasPartialTrim = true;
+                            if (rsc.trimmedPaths.empty()) {
+                                trimmedOut = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (trimmedOut) continue;
+                    const float effScale = shapePaint.transformAffectsStroke ? shapeScale : rootScale;
+                    const float halfW = 0.5f * shapePaint.strokeThickness * effScale;
+                    rsc.strokeExpanded.clear();
+                    ExpandStrokeToSubpaths(
+                        hasPartialTrim ? rsc.trimmedPaths : artboardPaths,
+                        halfW, shapePaint.strokeCap, rsc, rsc.strokeExpanded);
+                    targetPaths = &rsc.strokeExpanded;
+                    useEvenOdd = false;
+                }
+
+                float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
+                if (!ComputeSubpathsBounds(*targetPaths, minX, minY, maxX, maxY)) continue;
+
+                std::vector<Point> fanVerts;
+                AppendSubpathsTriangleFan(*targetPaths, fanVerts);
+                if (fanVerts.size() < 3u) continue;
+
+                flushDynRun();
+
+                const Rect coverQuad = (shapePaint.style == RivPaintStyle::Solid)
+                    ? Rect{minX - 2.0f, minY - 2.0f, (maxX - minX) + 4.0f, (maxY - minY) + 4.0f}
+                    : QuantizeCoverQuadForGradient(minX, minY, maxX, maxY);
+
+                Color coverColor{1.0f, 1.0f, 1.0f, effOp};
+                std::uint32_t gradId = 0u;
+                if (shapePaint.style == RivPaintStyle::Solid) {
+                    coverColor = ArgbToAeroColor(shapePaint.solidArgb, effOp);
+                    if (coverColor.a <= 0.002f) continue;
+                } else {
+                    std::uint64_t gKey = docHash ^ 0x4752414453544E32ULL;
+                    HashMix64(gKey, (static_cast<std::uint64_t>(instanceId) << 32u) |
+                                    (static_cast<std::uint64_t>(node.abIndex) << 20u) |
+                                    (static_cast<std::uint64_t>(i) << 6u) | paintIdx);
+                    gradId = ResolveRivePaintGradientBrush(store, shapePaint, coverQuad, /*isDynamic=*/true, gKey);
+                    if (gradId == 0u) {
+                        if (shapePaint.stops.empty()) continue;
+                        coverColor = ArgbToAeroColor(shapePaint.stops.front().argb, effOp);
+                    }
+                }
+
+                RiveVectorCommand fillCmd{};
+                fillCmd.kind = useEvenOdd
+                    ? RiveVectorCommandKind::StencilFillEvenOdd
+                    : RiveVectorCommandKind::StencilFillNonZero;
+                fillCmd.localToArtboard = Matrix2D::Identity();
+                fillCmd.stencilClipMask = curGpuClipMask;
+                fillCmd.triangleVerts = std::move(fanVerts);
+                outCommands.push_back(std::move(fillCmd));
+
+                RiveVectorCommand coverCmd{};
+                coverCmd.kind = RiveVectorCommandKind::StencilCover;
+                coverCmd.localQuad = coverQuad;
+                coverCmd.localToArtboard = Matrix2D::Identity();
+                coverCmd.color = coverColor;
+                coverCmd.gradientBrushId = gradId;
+                coverCmd.stencilClipMask = 0u;
+                outCommands.push_back(std::move(coverCmd));
+            } else {
+                // Fallback when GPU stencil is unavailable: batch into contiguous dynamic RGBA8 sprite runs
+                if (!ensureWorldPxPaths()) continue;
+                shapePaint.stops.clear();
+                ResolvePrebuiltPaint(def, ov, RivMat2D::Multiply(artboardToPixels, shapeMat), shapePaint);
+                const float effOp = std::clamp(worldOpacity[i] * shapePaint.gradOpacity, 0.0f, 1.0f);
+                if (effOp <= 0.002f) continue;
+                if (shapePaint.style == RivPaintStyle::Solid && ((shapePaint.solidArgb >> 24u) & 0xFFu) == 0u) continue;
+
+                const std::vector<RivSubpath>* targetPaths = &worldPxPaths;
+                bool useEvenOdd = shapePaint.evenOdd;
+                if (shapePaint.isStroke) {
+                    bool trimmedOut = false;
+                    bool hasPartialTrim = false;
+                    rsc.trimmedPaths.clear();
+                    for (const PrebuiltPaintTrim& tm : def.trims) {
+                        const bool tmDirty = ov.IsDirty(tm.trimObjIdx);
+                        const float ts = tmDirty ? ov.GetF(tm.trimObjIdx, 114u, tm.start) : tm.start;
+                        const float te = tmDirty ? ov.GetF(tm.trimObjIdx, 115u, tm.end) : tm.end;
+                        const float toff = tmDirty ? ov.GetF(tm.trimObjIdx, 116u, tm.offset) : tm.offset;
+                        const std::uint32_t tmode = tmDirty ? ov.GetU(tm.trimObjIdx, 117u, tm.mode) : tm.mode;
+                        if (std::fabs(te - ts) <= 1e-4f) {
+                            trimmedOut = true;
+                            break;
+                        }
+                        if (!(std::min(ts, te) <= 1e-4f && std::max(ts, te) >= 1.0f - 1e-4f)) {
+                            rsc.nextTrimmed.clear();
+                            TrimRivSubpaths(
+                                hasPartialTrim ? rsc.trimmedPaths : worldPxPaths,
+                                ts, te, toff, tmode, rsc.nextTrimmed);
+                            rsc.trimmedPaths.swap(rsc.nextTrimmed);
+                            hasPartialTrim = true;
+                            if (rsc.trimmedPaths.empty()) {
+                                trimmedOut = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (trimmedOut) continue;
+                    const float effScale = (shapePaint.transformAffectsStroke ? shapeScale : rootScale) * artboardScale;
+                    const float halfW = 0.5f * shapePaint.strokeThickness * effScale;
+                    rsc.strokeExpanded.clear();
+                    ExpandStrokeToSubpaths(
+                        hasPartialTrim ? rsc.trimmedPaths : worldPxPaths,
+                        halfW, shapePaint.strokeCap, rsc, rsc.strokeExpanded);
+                    targetPaths = &rsc.strokeExpanded;
+                    useEvenOdd = false;
+                }
+
+                float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
+                if (!ComputeSubpathsBounds(*targetPaths, minX, minY, maxX, maxY)) continue;
+
+                int px0 = std::clamp(static_cast<int>(std::floor(minX)), 0, rootSurfW);
+                int py0 = std::clamp(static_cast<int>(std::floor(minY)), 0, rootSurfH);
+                int px1 = std::clamp(static_cast<int>(std::ceil(maxX)), 0, rootSurfW);
+                int py1 = std::clamp(static_cast<int>(std::ceil(maxY)), 0, rootSurfH);
+                for (std::size_t ci : activeClipIndices) {
+                    const ClipMaskBuf& cb = clipMaskCache[ci].second;
+                    px0 = std::max(px0, cb.x0);
+                    py0 = std::max(py0, cb.y0);
+                    px1 = std::min(px1, cb.x0 + cb.w);
+                    py1 = std::min(py1, cb.y0 + cb.h);
+                }
+                if (px1 <= px0 || py1 <= py0) continue;
+
+                if (!dynRun.empty()) {
+                    const int mX0 = std::min(runPx0, px0);
+                    const int mY0 = std::min(runPy0, py0);
+                    const int mX1 = std::max(runPx1, px1);
+                    const int mY1 = std::max(runPy1, py1);
+                    const int mW = mX1 - mX0;
+                    const int mH = mY1 - mY0;
+                    const std::int64_t mArea = static_cast<std::int64_t>(mW) * mH;
+                    const std::int64_t prevArea = static_cast<std::int64_t>(runPx1 - runPx0) * (runPy1 - runPy0);
+                    const std::int64_t curArea = static_cast<std::int64_t>(px1 - px0) * (py1 - py0);
+                    if (mW > 640 || mH > 640 || mArea > (prevArea + curArea) * 2 + 24576) {
+                        flushDynRun();
+                    }
+                }
+
+                PendingDynDraw dr{};
+                dr.paths = *targetPaths;
+                dr.useEvenOdd = useEvenOdd;
+                dr.paint = shapePaint;
+                dr.effOp = effOp;
+                dr.clipIndices = activeClipIndices;
+                dr.shapeIdx = i;
+                dr.paintIdx = paintIdx;
+                dr.drawHash = HashSubpathsQuantized(dr.paths, 8.0f);
+                HashMix64(dr.drawHash, HashRivPaintState(dr.paint, dr.effOp));
+                HashMix64(dr.drawHash, useEvenOdd ? 1u : 0u);
+                for (std::size_t ci : activeClipIndices) {
+                    const ClipMaskBuf& cb = clipMaskCache[ci].second;
+                    HashMix64(dr.drawHash, clipMaskCache[ci].first);
+                    HashMix64(dr.drawHash, (static_cast<std::uint64_t>(cb.x0) << 32u) ^
+                                           (static_cast<std::uint64_t>(cb.y0) << 16u) ^
+                                           (static_cast<std::uint64_t>(cb.w) << 8u) ^ cb.h);
+                }
+
+                if (dynRun.empty()) {
+                    runPx0 = px0; runPy0 = py0; runPx1 = px1; runPy1 = py1;
+                } else {
+                    runPx0 = std::min(runPx0, px0);
+                    runPy0 = std::min(runPy0, py0);
+                    runPx1 = std::max(runPx1, px1);
+                    runPy1 = std::max(runPy1, py1);
+                }
+                dynRun.push_back(std::move(dr));
+            }
+        }
+    }
+    flushDynRun();
+    clearAllGpuClips();
+}
+
+} // namespace
+
+bool QueryRiveNaturalSize(
+    std::string_view assetPath,
+    const ImageAtlas& atlas,
+    std::string_view localBaseDir,
+    float& outWidth,
+    float& outHeight) {
+    outWidth = 0.0f;
+    outHeight = 0.0f;
+    std::string_view filePart = assetPath;
+    if (filePart.size() >= 7u && filePart.substr(0u, 7u) == "rive://") {
+        filePart.remove_prefix(7u);
+    }
+    if (const std::size_t q = filePart.find('?'); q != std::string_view::npos) {
+        filePart = filePart.substr(0u, q);
+    }
+    if (filePart.empty()) return false;
+    std::string docIdentityKey;
+    const auto docPtr = LoadOrGetPrebuiltRiveDocument(filePart, atlas, localBaseDir, docIdentityKey);
+    if (!docPtr || docPtr->artboards.empty()) {
+        return false;
+    }
+    const PrebuiltArtboard& mainAb = docPtr->artboards[0];
+    if (mainAb.natW <= 0.0f || mainAb.natH <= 0.0f) {
+        return false;
+    }
+    outWidth = mainAb.natW;
+    outHeight = mainAb.natH;
+    return true;
+}
+
+bool HitTestCachedRive(
+    std::uint32_t instanceId,
+    std::string_view assetPath,
+    const UIResourceStore& store,
+    const Rect& localBox,
+    Stretch stretch,
+    StretchDirection stretchDir,
+    Point localPt,
+    bool& outHit) {
+    outHit = false;
+    auto& scache = EvaluatedRiveSceneCache();
+    std::lock_guard<std::mutex> lock(scache.mutex);
+    const RiveCachedSceneSlot* matched = nullptr;
+    for (const auto& kv : scache.slots) {
+        const RiveCachedSceneSlot& slot = kv.second;
+        if (slot.storePtr == &store &&
+            slot.instanceId == instanceId &&
+            slot.assetPath == assetPath) {
+            matched = &slot;
+            break;
+        }
+    }
+    if (!matched || matched->natW <= 0.0f || matched->natH <= 0.0f) {
+        return false;
+    }
+
+    const ImageStretchPlacement place = ComputeImageStretchPlacement(
+        localBox,
+        matched->natW,
+        matched->natH,
+        stretch,
+        stretchDir);
+    if (!place.valid ||
+        localPt.x < place.destRect.x ||
+        localPt.y < place.destRect.y ||
+        localPt.x > place.destRect.x + place.destRect.width ||
+        localPt.y > place.destRect.y + place.destRect.height ||
+        place.destRect.width <= 1e-4f ||
+        place.destRect.height <= 1e-4f) {
+        outHit = false;
+        return true;
+    }
+
+    const float spanU = std::max(1e-5f, place.u1 - place.u0);
+    const float spanV = std::max(1e-5f, place.v1 - place.v0);
+    const float virtualW = place.destRect.width / spanU;
+    const float virtualH = place.destRect.height / spanV;
+    const float vx = place.destRect.x - place.u0 * virtualW;
+    const float vy = place.destRect.y - place.v0 * virtualH;
+    const float abX = (localPt.x - vx) * (matched->natW / virtualW);
+    const float abY = (localPt.y - vy) * (matched->natH / virtualH);
+
+    auto edgeCross = [](Point a, Point b, Point p) noexcept -> float {
+        return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    };
+    auto evalFanInside = [&](const std::vector<Point>& verts, bool evenOdd, Point p) noexcept -> bool {
+        int winding = 0;
+        int parity = 0;
+        const std::size_t n = (verts.size() / 3u) * 3u;
+        for (std::size_t k = 0u; k < n; k += 3u) {
+            const Point a = verts[k];
+            const Point b = verts[k + 1u];
+            const Point c = verts[k + 2u];
+            const float area = edgeCross(a, b, c);
+            if (std::fabs(area) <= 1e-7f) continue;
+            const float e0 = edgeCross(a, b, p);
+            const float e1 = edgeCross(b, c, p);
+            const float e2 = edgeCross(c, a, p);
+            if (area > 0.0f) {
+                if (e0 >= 0.0f && e1 >= 0.0f && e2 >= 0.0f) {
+                    winding += 1;
+                    parity ^= 1;
+                }
+            } else {
+                if (e0 <= 0.0f && e1 <= 0.0f && e2 <= 0.0f) {
+                    winding -= 1;
+                    parity ^= 1;
+                }
+            }
+        }
+        return evenOdd ? (parity != 0) : (winding != 0);
+    };
+
+    const ImageAtlas& atlas = store.Images();
+    std::uint8_t activeClipPassBits = 0u;
+    bool pendingFillInside = false;
+
+    for (const RiveVectorCommand& cmd : matched->commands) {
+        if (cmd.kind == RiveVectorCommandKind::StencilFillNonZero ||
+            cmd.kind == RiveVectorCommandKind::StencilFillEvenOdd) {
+            const std::uint8_t reqMask = static_cast<std::uint8_t>(cmd.stencilClipMask & 0xE0u);
+            if ((activeClipPassBits & reqMask) != reqMask) {
+                pendingFillInside = false;
+            } else {
+                pendingFillInside = evalFanInside(
+                    cmd.triangleVerts,
+                    cmd.kind == RiveVectorCommandKind::StencilFillEvenOdd,
+                    Point{abX, abY});
+            }
+            continue;
+        }
+        if (cmd.kind == RiveVectorCommandKind::StencilPromoteClip) {
+            const std::uint8_t bit = static_cast<std::uint8_t>(cmd.stencilClipMask & 0xE0u);
+            if (pendingFillInside) {
+                activeClipPassBits |= bit;
+            } else {
+                activeClipPassBits &= static_cast<std::uint8_t>(~bit);
+            }
+            pendingFillInside = false;
+            continue;
+        }
+        if (cmd.kind == RiveVectorCommandKind::StencilClearClip) {
+            const std::uint8_t bit = static_cast<std::uint8_t>(cmd.stencilClipMask & 0xE0u);
+            activeClipPassBits &= static_cast<std::uint8_t>(~bit);
+            continue;
+        }
+        if (cmd.kind == RiveVectorCommandKind::StencilCover) {
+            const bool inside = pendingFillInside;
+            pendingFillInside = false;
+            if (inside && cmd.color.a >= 0.03f) {
+                outHit = true;
+                return true;
+            }
+            continue;
+        }
+
+        const std::uint8_t reqMask = static_cast<std::uint8_t>(cmd.stencilClipMask & 0xE0u);
+        if ((activeClipPassBits & reqMask) != reqMask) {
+            continue;
+        }
+        if (cmd.color.a < 0.03f || cmd.localQuad.width <= 1e-4f || cmd.localQuad.height <= 1e-4f) {
+            continue;
+        }
+        const Matrix2D& m = cmd.localToArtboard;
+        const float det = m.m00 * m.m11 - m.m01 * m.m10;
+        if (std::fabs(det) <= 1e-7f) continue;
+        const float dx = abX - m.tx;
+        const float dy = abY - m.ty;
+        const float lx = (m.m11 * dx - m.m01 * dy) / det;
+        const float ly = (-m.m10 * dx + m.m00 * dy) / det;
+        if (lx < cmd.localQuad.x || ly < cmd.localQuad.y ||
+            lx > cmd.localQuad.x + cmd.localQuad.width ||
+            ly > cmd.localQuad.y + cmd.localQuad.height) {
+            continue;
+        }
+        if (cmd.kind == RiveVectorCommandKind::SolidRect || cmd.isSolidRect) {
+            outHit = true;
+            return true;
+        }
+        const float rx = (lx - cmd.localQuad.x) / cmd.localQuad.width;
+        const float ry = (ly - cmd.localQuad.y) / cmd.localQuad.height;
+        const float u = cmd.mask.u0 + rx * (cmd.mask.u1 - cmd.mask.u0);
+        const float v = cmd.mask.v0 + ry * (cmd.mask.v1 - cmd.mask.v0);
+        const Color px = atlas.SampleBilinearRgba(cmd.mask.textureId, u, v);
+        if (px.a * cmd.color.a >= 0.03f) {
+            outHit = true;
+            return true;
+        }
+    }
+
+    outHit = false;
+    return true;
+}
+
+bool EvaluateRiveToVectorCommands(
+    const RiveRenderRequest& request,
+    UIResourceStore& store,
+    std::string_view localBaseDir,
+    RiveEvaluatedScene& outScene) {
+    outScene.natW = 0.0f;
+    outScene.natH = 0.0f;
+    outScene.commands.clear();
+
+    std::string_view filePart = request.assetPath;
+    if (filePart.size() >= 7u && filePart.substr(0u, 7u) == "rive://") {
+        filePart.remove_prefix(7u);
+    }
+    if (const std::size_t q = filePart.find('?'); q != std::string_view::npos) {
+        filePart = filePart.substr(0u, q);
+    }
+    if (filePart.empty()) return false;
+
+    std::string docIdentityKey;
+    const auto docPtr = LoadOrGetPrebuiltRiveDocument(filePart, store.Images(), localBaseDir, docIdentityKey);
+    if (!docPtr || docPtr->artboards.empty()) {
+        return false;
+    }
+
+    const PrebuiltRiveDocument& doc = *docPtr;
+    const PrebuiltArtboard& mainAb = doc.artboards[0];
+    const float natW = mainAb.natW;
+    const float natH = mainAb.natH;
+    if (natW <= 0.0f || natH <= 0.0f) return false;
+
+    RivInputPairs inputs;
+    if (request.inputs != nullptr && request.inputCount > 0u) {
+        inputs.reserve(request.inputCount);
+        for (std::size_t i = 0u; i < request.inputCount; ++i) {
+            inputs.emplace_back(request.inputs[i].first, request.inputs[i].second);
+        }
+    }
+    const float tLoopSec = std::max(0.0f, request.tLoopSec);
+    const float tStateSec = std::max(0.0f, request.tStateSec);
+
+#if defined(__EMSCRIPTEN__)
+    constexpr float kMaxDynArtboardDim = 800.0f;
+#else
+    constexpr float kMaxDynArtboardDim = 1600.0f;
+#endif
+    float artboardScale = 1.0f;
+    if (request.reqW >= 16.0f && request.reqH >= 16.0f) {
+        const float maxW = std::max(64.0f, request.reqW);
+        const float maxH = std::max(64.0f, request.reqH);
+        artboardScale = (request.stretch == Stretch::UniformToFill)
+            ? std::max(maxW / natW, maxH / natH)
+            : std::min(maxW / natW, maxH / natH);
+    }
+    const float maxDim = std::max(natW * artboardScale, natH * artboardScale);
+    if (maxDim > kMaxDynArtboardDim) {
+        artboardScale *= kMaxDynArtboardDim / maxDim;
+    }
+    artboardScale = std::max(0.1f, artboardScale);
+    const int rootSurfW = std::clamp(static_cast<int>(std::lround(natW * artboardScale)), 1, static_cast<int>(kMaxDynArtboardDim));
+    const int rootSurfH = std::clamp(static_cast<int>(std::lround(natH * artboardScale)), 1, static_cast<int>(kMaxDynArtboardDim));
+
+    std::uint64_t docHash = 14695981039346656037ULL;
+    for (const char ch : docIdentityKey) {
+        docHash ^= static_cast<unsigned char>(ch);
+        docHash *= 1099511628211ULL;
+    }
+
+    std::uint64_t poseHash = docHash;
+    EvaluatedArtboardTree evalRoot{};
+    BuildEvaluatedTreeRecursive(
+        doc, 0u, RivMat2D{}, 1.0f,
+        tLoopSec, tStateSec, inputs, 0,
+        evalRoot, poseHash);
+
+    std::uint64_t sceneSlotKey = docHash ^ (reinterpret_cast<std::uintptr_t>(&store) * 11400714819323198485ULL);
+    HashMix64(sceneSlotKey, static_cast<std::uint64_t>(request.instanceId));
+
+    bool sceneCacheHit = false;
+    {
+        auto& scache = EvaluatedRiveSceneCache();
+        std::lock_guard<std::mutex> lock(scache.mutex);
+        if (const auto it = scache.slots.find(sceneSlotKey); it != scache.slots.end()) {
+            const RiveCachedSceneSlot& slot = it->second;
+            if (slot.poseHash == poseHash &&
+                slot.rootSurfW == rootSurfW &&
+                slot.rootSurfH == rootSurfH &&
+                slot.gpuVectorStencil == request.allowGpuVectorStencil &&
+                store.TouchCachedPathMasks(slot.maskKeys.data(), slot.maskKeys.size())) {
+                outScene.natW = slot.natW;
+                outScene.natH = slot.natH;
+                outScene.commands = slot.commands;
+                sceneCacheHit = true;
+            }
+        }
+    }
+
+    if (!sceneCacheHit) {
+        outScene.natW = natW;
+        outScene.natH = natH;
+        outScene.commands.reserve(mainAb.renderOrder.size() + 2u);
+        std::vector<std::uint64_t> maskKeys;
+        maskKeys.reserve(mainAb.renderOrder.size());
+        EmitArtboardToVectorCommands(
+            doc, docHash, request.instanceId, store, evalRoot, RivMat2D{},
+            artboardScale, rootSurfW, rootSurfH, request.allowGpuVectorStencil, 0, outScene.commands, maskKeys);
+        {
+            auto& scache = EvaluatedRiveSceneCache();
+            std::lock_guard<std::mutex> lock(scache.mutex);
+            if (scache.slots.size() >= 64u) {
+                scache.slots.clear();
+            }
+            RiveCachedSceneSlot& slot = scache.slots[sceneSlotKey];
+            slot.storePtr = &store;
+            slot.instanceId = request.instanceId;
+            slot.assetPath.assign(request.assetPath);
+            slot.poseHash = poseHash;
+            slot.rootSurfW = rootSurfW;
+            slot.rootSurfH = rootSurfH;
+            slot.gpuVectorStencil = request.allowGpuVectorStencil;
+            slot.natW = natW;
+            slot.natH = natH;
+            slot.commands = outScene.commands;
+            slot.maskKeys = std::move(maskKeys);
+        }
+    }
+    return true;
 }
 
 bool RenderRiveUriToImage(

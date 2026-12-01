@@ -28,15 +28,26 @@ void SetError(std::string* outErr, const char* msg) {
     if (path.empty()) {
         return false;
     }
+#if defined(__EMSCRIPTEN__)
+    // Under Emscripten (-sFILESYSTEM=0), std::fopen() stubs may return a dummy non-null FILE*
+    // whose subsequent seek/read fails; treat local disk probes as absent so IStreamProvider (ARPK) runs.
+    return false;
+#else
     std::FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) {
         return false;
     }
     std::fclose(fp);
     return true;
+#endif
 }
 
 [[nodiscard]] bool ReadAllFileBytes(const std::string& path, std::vector<std::uint8_t>& outBytes) {
+#if defined(__EMSCRIPTEN__)
+    (void)path;
+    outBytes.clear();
+    return false;
+#else
     std::FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) {
         return false;
@@ -58,6 +69,7 @@ void SetError(std::string* outErr, const char* msg) {
     const std::size_t nRead = std::fread(outBytes.data(), 1u, outBytes.size(), fp);
     std::fclose(fp);
     return nRead == outBytes.size();
+#endif
 }
 
 } // namespace
@@ -425,66 +437,124 @@ bool ImageAtlas::TryPackMaskIntoSharedAtlas(
     float& outU0,
     float& outV0,
     float& outU1,
-    float& outV1) {
+    float& outV1,
+    std::uint32_t* outTextureId) {
     if (width == 0u || height == 0u || rgbaPixels == nullptr ||
         byteSize < static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u) {
         return false;
     }
     std::lock_guard<std::mutex> lock(mutex_);
     if (const auto it = packedMasks_.find(maskKey); it != packedMasks_.end()) {
-        if (it->second.width == width && it->second.height == height) {
+        if (it->second.width == width && it->second.height == height &&
+            (outTextureId != nullptr || it->second.textureId == kSharedUiAtlasTextureId)) {
             outU0 = it->second.u0;
             outV0 = it->second.v0;
             outU1 = it->second.u1;
             outV1 = it->second.v1;
+            if (outTextureId != nullptr) {
+                *outTextureId = it->second.textureId;
+            }
             return true;
         }
     }
 
+    const std::uint32_t maxPageDim = (outTextureId != nullptr) ? kDefaultMaxSharedAtlasSize : sharedAtlasSize_;
     if (width > maxPackableWidth_ ||
         height > maxPackableHeight_ ||
-        (width + 2u) > sharedAtlasSize_ ||
-        (height + 2u) > sharedAtlasSize_ ||
-        packedMasks_.size() >= 1024u) {
+        (width + 2u) > maxPageDim ||
+        (height + 2u) > maxPageDim ||
+        packedMasks_.size() >= 2048u) {
         return false;
     }
 
     const std::size_t reqArea = static_cast<std::size_t>(width + 2u) * static_cast<std::size_t>(height + 2u);
-    const std::size_t maxMaskBudget =
-        (static_cast<std::size_t>(sharedAtlasSize_) * static_cast<std::size_t>(sharedAtlasSize_)) / 2u;
+    const std::size_t maxMaskBudget = (outTextureId != nullptr)
+        ? (4u * 1024u * 1024u)
+        : ((static_cast<std::size_t>(sharedAtlasSize_) * static_cast<std::size_t>(sharedAtlasSize_) * 3u) / 4u);
     if (packedMaskAreaTexels_ + reqArea > maxMaskBudget) {
         return false;
     }
 
     EnsureSharedAtlasAllocatedLocked();
-    std::uint32_t paddedX = 0u;
-    std::uint32_t paddedY = 0u;
-    if (!TryAllocateSkylineRectLocked(width + 2u, height + 2u, paddedX, paddedY)) {
-        return false;
+    const std::uint32_t reqW = width + 2u;
+    const std::uint32_t reqH = height + 2u;
+
+    auto packIntoPage = [&](SharedAtlasPage& pg) -> bool {
+        if (reqW > pg.size || reqH > pg.size) {
+            return false;
+        }
+        std::uint32_t paddedX = 0u;
+        std::uint32_t paddedY = 0u;
+        if (!pg.skyline.TryAllocate(reqW, reqH, paddedX, paddedY)) {
+            return false;
+        }
+        const std::uint32_t innerX = paddedX + 1u;
+        const std::uint32_t innerY = paddedY + 1u;
+        TextureSlotBuffer& sharedBuf = textureSlots_[pg.textureId];
+        BlitWithExtrudedBorderLocked(sharedBuf, innerX, innerY, width, height, rgbaPixels);
+
+        const float invAtlas = 1.0f / static_cast<float>(pg.size);
+        PackedMaskUvEntry entry{};
+        entry.textureId = pg.textureId;
+        entry.width = width;
+        entry.height = height;
+        entry.u0 = static_cast<float>(innerX) * invAtlas;
+        entry.v0 = static_cast<float>(innerY) * invAtlas;
+        entry.u1 = static_cast<float>(innerX + width) * invAtlas;
+        entry.v1 = static_cast<float>(innerY + height) * invAtlas;
+        packedMasks_[maskKey] = entry;
+        packedMaskAreaTexels_ += reqArea;
+
+        outU0 = entry.u0;
+        outV0 = entry.v0;
+        outU1 = entry.u1;
+        outV1 = entry.v1;
+        if (outTextureId != nullptr) {
+            *outTextureId = entry.textureId;
+        }
+        return true;
+    };
+
+    if (outTextureId == nullptr) {
+        return !sharedAtlasPages_.empty() && packIntoPage(sharedAtlasPages_[0]);
     }
 
-    const std::uint32_t innerX = paddedX + 1u;
-    const std::uint32_t innerY = paddedY + 1u;
-    TextureSlotBuffer& sharedBuf = textureSlots_[kSharedUiAtlasTextureId];
-    BlitWithExtrudedBorderLocked(sharedBuf, innerX, innerY, width, height, rgbaPixels);
+    for (SharedAtlasPage& pg : sharedAtlasPages_) {
+        if (packIntoPage(pg)) {
+            return true;
+        }
+    }
 
-    const float invAtlasW = 1.0f / static_cast<float>(sharedAtlasSize_);
-    const float invAtlasH = 1.0f / static_cast<float>(sharedAtlasSize_);
-    PackedMaskUvEntry entry{};
-    entry.width = width;
-    entry.height = height;
-    entry.u0 = static_cast<float>(innerX) * invAtlasW;
-    entry.v0 = static_cast<float>(innerY) * invAtlasH;
-    entry.u1 = static_cast<float>(innerX + width) * invAtlasW;
-    entry.v1 = static_cast<float>(innerY + height) * invAtlasH;
-    packedMasks_[maskKey] = entry;
-    packedMaskAreaTexels_ += reqArea;
+    if (sharedAtlasPages_.size() < kMaxSharedAtlasPages) {
+        std::uint32_t nextSize = std::max<std::uint32_t>(1024u, sharedAtlasSize_);
+        const std::uint32_t needExtent = std::max(reqW, reqH);
+        while (nextSize < needExtent && nextSize < kDefaultMaxSharedAtlasSize) {
+            nextSize *= 2u;
+        }
+        nextSize = std::min(nextSize, kDefaultMaxSharedAtlasSize);
+        if (needExtent <= nextSize) {
+            const std::uint32_t pageTexId = AllocateStandaloneTextureIdLocked();
+            TextureSlotBuffer pageSlot{};
+            pageSlot.textureId = pageTexId;
+            pageSlot.width = nextSize;
+            pageSlot.height = nextSize;
+            pageSlot.dirtyRevision = 1u;
+            pageSlot.isAtlas = true;
+            EnsureWritableAtlasPixelsLocked(pageSlot, nextSize);
+            pageSlot.pixelSnapshot.reset();
+            pageSlot.hasDirtyRect = false;
+            pageSlot.dirtyBaseRevision = 1u;
+            textureSlots_.emplace(pageTexId, std::move(pageSlot));
 
-    outU0 = entry.u0;
-    outV0 = entry.v0;
-    outU1 = entry.u1;
-    outV1 = entry.v1;
-    return true;
+            SharedAtlasPage newPage{};
+            newPage.textureId = pageTexId;
+            newPage.size = nextSize;
+            newPage.skyline.Reset(nextSize, nextSize);
+            sharedAtlasPages_.push_back(std::move(newPage));
+            return packIntoPage(sharedAtlasPages_.back());
+        }
+    }
+    return false;
 }
 
 const ImageAtlasEntry* ImageAtlas::InsertDecodedLocked(
@@ -1934,6 +2004,7 @@ const ImageAtlasEntry* ImageAtlas::LoadOrGet(
             ? NormalizeImageUriPath(clean, localBaseDir)
             : std::string{};
         const bool loadedFromStream =
+            streamProvider->ReadAll(uri, streamBytes) ||
             streamProvider->ReadAll(clean, streamBytes) ||
             (!localJoined.empty() && streamProvider->ReadAll(localJoined, streamBytes));
         if (loadedFromStream && !streamBytes.empty()) {
@@ -2116,25 +2187,33 @@ bool ImageAtlas::TryReloadEvictedSlotPixels(std::uint32_t textureId) const noexc
 
     DecodedImage decoded{};
     bool ok = false;
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
+#endif
         if (!memBytes.empty()) {
             ok = DecodeImageFromMemory(memBytes.data(), memBytes.size(), decoded);
         } else if (!filePath.empty()) {
             ok = DecodeImageFromFile(filePath, decoded);
         }
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (...) {
         return false;
     }
+#endif
     if (!ok || !decoded.Valid() || decoded.width != expectedW || decoded.height != expectedH) {
         return false;
     }
 
     std::shared_ptr<const std::vector<std::uint8_t>> snap;
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
+#endif
         snap = std::make_shared<const std::vector<std::uint8_t>>(std::move(decoded.rgbaPixels));
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (...) {
         return false;
     }
+#endif
 
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = textureSlots_.find(textureId);
@@ -2192,12 +2271,16 @@ bool ImageAtlas::TryGetTextureSlotSnapshot(
                     ? std::static_pointer_cast<const std::vector<std::uint8_t>>(slot.cowAtlasPixels)
                     : slot.pixelSnapshot;
             if (!snap && !slot.rgbaPixels.empty()) {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
                 try {
+#endif
                     snap = std::make_shared<const std::vector<std::uint8_t>>(slot.rgbaPixels);
                     slot.pixelSnapshot = snap;
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
                 } catch (...) {
                     snap.reset();
                 }
+#endif
             }
             const std::size_t bpp = slot.isAlpha8 ? 1u : 4u;
             const std::size_t expectedBytes = static_cast<std::size_t>(slot.width) * slot.height * bpp;
@@ -2527,12 +2610,16 @@ Color ImageAtlas::SampleBilinearRgba(std::uint32_t textureId, float u, float v) 
                         ? std::static_pointer_cast<const std::vector<std::uint8_t>>(sBuf.cowAtlasPixels)
                         : sBuf.pixelSnapshot;
                 if (!snap && !sBuf.rgbaPixels.empty()) {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
                     try {
+#endif
                         snap = std::make_shared<const std::vector<std::uint8_t>>(sBuf.rgbaPixels);
                         sBuf.pixelSnapshot = snap;
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
                     } catch (...) {
                         snap.reset();
                     }
+#endif
                 }
                 const std::size_t bpp = sBuf.isAlpha8 ? 1u : 4u;
                 if (sBuf.width > 0u && sBuf.height > 0u && snap &&

@@ -2,9 +2,9 @@
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   xmlns:d="http://schemas.microsoft.com/expression/blend/2008" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d"
-  xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+  xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
   xmlns:system="clr-namespace:System;assembly=mscorlib"
-  xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+  xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
   Foreground="White" FontFamily="Fonts/#Multicolore "
   Title="NoesisGUI - Tic Tac Toe"
   d:DataContext="Test">
@@ -838,7 +838,7 @@
       </Storyboard>
 
       <Storyboard x:Key="BoardFlip1Anim">
-        <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(noesis:Element.Transform3D).(noesis:CompositeTransform3D.RotationY)" Storyboard.TargetName="Board">
+        <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(aero:Element.Transform3D).(aero:CompositeTransform3D.RotationY)" Storyboard.TargetName="Board">
           <EasingDoubleKeyFrame KeyTime="0:0:0.1" Value="-90">
             <EasingDoubleKeyFrame.EasingFunction>
               <ExponentialEase EasingMode="EaseInOut"/>
@@ -847,7 +847,7 @@
         </DoubleAnimationUsingKeyFrames>
       </Storyboard>
       <Storyboard x:Key="BoardFlip2Anim">
-        <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(noesis:Element.Transform3D).(noesis:CompositeTransform3D.RotationY)" Storyboard.TargetName="Board">
+        <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(aero:Element.Transform3D).(aero:CompositeTransform3D.RotationY)" Storyboard.TargetName="Board">
           <EasingDoubleKeyFrame KeyTime="0:0:0.3" Value="-360">
             <EasingDoubleKeyFrame.EasingFunction>
               <ExponentialEase EasingMode="EaseInOut"/>
@@ -984,11 +984,11 @@
     </ResourceDictionary>
   </Page.Resources>
 
-  <b:Interaction.Triggers>
-    <b:EventTrigger x:Name="OnLoadPlayIntro" EventName="Loaded">
-      <b:ControlStoryboardAction Storyboard="{StaticResource Intro}"/>
-    </b:EventTrigger>
-  </b:Interaction.Triggers>
+  <tk:Interaction.Triggers>
+    <tk:EventTrigger x:Name="OnLoadPlayIntro" EventName="Loaded">
+      <tk:ControlStoryboardAction Storyboard="{StaticResource Intro}"/>
+    </tk:EventTrigger>
+  </tk:Interaction.Triggers>
 
   <Grid x:Name="LayoutRoot">
     <Grid x:Name="BackgroundGrid" Background="{StaticResource TicTacToe.Brush.SkyGradient}">
@@ -1756,48 +1756,48 @@
                 <TranslateTransform/>
               </TransformGroup>
             </TextBlock.RenderTransform>
-            <b:Interaction.Triggers>
-              <b:EventTrigger x:Name="OnLoadFadeInStatus" EventName="Loaded">
-                <b:ControlStoryboardAction Storyboard="{StaticResource StatusAnim}"/>
-              </b:EventTrigger>
-              <b:PropertyChangedTrigger x:Name="OnStatusChangedFade" Binding="{Binding Text, ElementName=Status}">
-                <b:ControlStoryboardAction Storyboard="{StaticResource StatusAnim}"/>
-              </b:PropertyChangedTrigger>
-              <b:DataTrigger x:Name="UpdateStatusPlayer1" Binding="{Binding State}" Value="Player1">
-                <b:ChangePropertyAction PropertyName="Text" Value="PLAYER 1 TURN"/>
-                <b:ChangePropertyAction PropertyName="Tag" Value="1"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="UpdateStatusPlayer2" Binding="{Binding State}" Value="Player2">
-                <b:ChangePropertyAction PropertyName="Text" Value="PLAYER 2 TURN"/>
-                <b:ChangePropertyAction PropertyName="Tag" Value="2"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="UpdateStatusTie" Binding="{Binding State}" Value="Tie">
-                <b:ChangePropertyAction PropertyName="Text" Value="GAME TIED!"/>
-                <b:PlaySoundAction Source="Sounds/TieEffect.mp3" Volume="0.3"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="UpdateStatusWinPlayer1" Binding="{Binding State}" Comparison="GreaterThanOrEqual" Value="WinRow0">
-                <b:Interaction.Behaviors>
-                  <b:ConditionBehavior>
-                    <b:ConditionalExpression>
-                      <b:ComparisonCondition LeftOperand="{Binding Tag, ElementName=Status}" RightOperand="1"/>
-                    </b:ConditionalExpression>
-                  </b:ConditionBehavior>
-                </b:Interaction.Behaviors>
-                <b:ChangePropertyAction PropertyName="Text" Value="PLAYER 1 WON!"/>
-                <b:PlaySoundAction Source="Sounds/WinEffect.mp3" Volume="0.3"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="UpdateStatusWinPlayer2" Binding="{Binding State}" Comparison="GreaterThanOrEqual" Value="WinRow0">
-                <b:Interaction.Behaviors>
-                  <b:ConditionBehavior>
-                    <b:ConditionalExpression>
-                      <b:ComparisonCondition LeftOperand="{Binding Tag, ElementName=Status}" RightOperand="2"/>
-                    </b:ConditionalExpression>
-                  </b:ConditionBehavior>
-                </b:Interaction.Behaviors>
-                <b:ChangePropertyAction PropertyName="Text" Value="PLAYER 2 WON!"/>
-                <b:PlaySoundAction Source="Sounds/WinEffect.mp3" Volume="0.3"/>
-              </b:DataTrigger>
-            </b:Interaction.Triggers>
+            <tk:Interaction.Triggers>
+              <tk:EventTrigger x:Name="OnLoadFadeInStatus" EventName="Loaded">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource StatusAnim}"/>
+              </tk:EventTrigger>
+              <tk:PropertyChangedTrigger x:Name="OnStatusChangedFade" Binding="{Binding Text, ElementName=Status}">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource StatusAnim}"/>
+              </tk:PropertyChangedTrigger>
+              <tk:DataTrigger x:Name="UpdateStatusPlayer1" Binding="{Binding State}" Value="Player1">
+                <tk:ChangePropertyAction PropertyName="Text" Value="PLAYER 1 TURN"/>
+                <tk:ChangePropertyAction PropertyName="Tag" Value="1"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="UpdateStatusPlayer2" Binding="{Binding State}" Value="Player2">
+                <tk:ChangePropertyAction PropertyName="Text" Value="PLAYER 2 TURN"/>
+                <tk:ChangePropertyAction PropertyName="Tag" Value="2"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="UpdateStatusTie" Binding="{Binding State}" Value="Tie">
+                <tk:ChangePropertyAction PropertyName="Text" Value="GAME TIED!"/>
+                <tk:PlaySoundAction Source="Sounds/TieEffect.mp3" Volume="0.3"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="UpdateStatusWinPlayer1" Binding="{Binding State}" Comparison="GreaterThanOrEqual" Value="WinRow0">
+                <tk:Interaction.Behaviors>
+                  <tk:ConditionBehavior>
+                    <tk:ConditionalExpression>
+                      <tk:ComparisonCondition LeftOperand="{Binding Tag, ElementName=Status}" RightOperand="1"/>
+                    </tk:ConditionalExpression>
+                  </tk:ConditionBehavior>
+                </tk:Interaction.Behaviors>
+                <tk:ChangePropertyAction PropertyName="Text" Value="PLAYER 1 WON!"/>
+                <tk:PlaySoundAction Source="Sounds/WinEffect.mp3" Volume="0.3"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="UpdateStatusWinPlayer2" Binding="{Binding State}" Comparison="GreaterThanOrEqual" Value="WinRow0">
+                <tk:Interaction.Behaviors>
+                  <tk:ConditionBehavior>
+                    <tk:ConditionalExpression>
+                      <tk:ComparisonCondition LeftOperand="{Binding Tag, ElementName=Status}" RightOperand="2"/>
+                    </tk:ConditionalExpression>
+                  </tk:ConditionBehavior>
+                </tk:Interaction.Behaviors>
+                <tk:ChangePropertyAction PropertyName="Text" Value="PLAYER 2 WON!"/>
+                <tk:PlaySoundAction Source="Sounds/WinEffect.mp3" Volume="0.3"/>
+              </tk:DataTrigger>
+            </tk:Interaction.Triggers>
           </TextBlock>
         </Border>
       </Viewbox>
@@ -1811,44 +1811,44 @@
               <TranslateTransform/>
             </TransformGroup>
           </Grid.RenderTransform>
-          <noesis:Element.Transform3D>
-            <noesis:CompositeTransform3D CenterX="100" CenterY="100"/>
-          </noesis:Element.Transform3D>
+          <aero:Element.Transform3D>
+            <aero:CompositeTransform3D CenterX="100" CenterY="100"/>
+          </aero:Element.Transform3D>
           <Path x:Name="BoardPath" Data="{StaticResource ResourceKey=TicTacToe.Geometry.BoardCorners}" HorizontalAlignment="Right" Stretch="Fill" Width="200">
             <Path.Fill>
               <SolidColorBrush Color="White" Opacity="0.25"/>
             </Path.Fill>
           </Path>
           <UniformGrid x:Name="Cells" Rows="3" Columns="3" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Cycle">
-            <b:Interaction.Triggers>
-              <b:DataTrigger x:Name="LaunchWinRow0Anim" Binding="{Binding State, Mode=OneWay}" Value="WinRow0">
-                <b:ControlStoryboardAction Storyboard="{StaticResource WinRow0Anim}"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="LaunchWinRow1Anim" Binding="{Binding State, Mode=OneWay}" Value="WinRow1">
-                <b:ControlStoryboardAction Storyboard="{StaticResource WinRow1Anim}"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="LaunchWinRow2Anim" Binding="{Binding State, Mode=OneWay}" Value="WinRow2">
-                <b:ControlStoryboardAction Storyboard="{StaticResource WinRow2Anim}"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="LaunchWinCol0Anim" Binding="{Binding State, Mode=OneWay}" Value="WinCol0">
-                <b:ControlStoryboardAction Storyboard="{StaticResource WinCol0Anim}"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="LaunchWinCol1Anim" Binding="{Binding State, Mode=OneWay}" Value="WinCol1">
-                <b:ControlStoryboardAction Storyboard="{StaticResource WinCol1Anim}"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="LaunchWinCol2Anim" Binding="{Binding State, Mode=OneWay}" Value="WinCol2">
-                <b:ControlStoryboardAction Storyboard="{StaticResource WinCol2Anim}"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="LaunchWinDiag1Anim" Binding="{Binding State, Mode=OneWay}" Value="WinDiag1">
-                <b:ControlStoryboardAction Storyboard="{StaticResource WinDiag1Anim}"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="LaunchWinDiag2Anim" Binding="{Binding State, Mode=OneWay}" Value="WinDiag2">
-                <b:ControlStoryboardAction Storyboard="{StaticResource WinDiag2Anim}"/>
-              </b:DataTrigger>
-              <b:DataTrigger x:Name="LaunchTieAnim" Binding="{Binding State, Mode=OneWay}" Value="Tie">
-                <b:ControlStoryboardAction Storyboard="{StaticResource TieAnim}"/>
-              </b:DataTrigger>
-            </b:Interaction.Triggers>
+            <tk:Interaction.Triggers>
+              <tk:DataTrigger x:Name="LaunchWinRow0Anim" Binding="{Binding State, Mode=OneWay}" Value="WinRow0">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource WinRow0Anim}"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="LaunchWinRow1Anim" Binding="{Binding State, Mode=OneWay}" Value="WinRow1">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource WinRow1Anim}"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="LaunchWinRow2Anim" Binding="{Binding State, Mode=OneWay}" Value="WinRow2">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource WinRow2Anim}"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="LaunchWinCol0Anim" Binding="{Binding State, Mode=OneWay}" Value="WinCol0">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource WinCol0Anim}"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="LaunchWinCol1Anim" Binding="{Binding State, Mode=OneWay}" Value="WinCol1">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource WinCol1Anim}"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="LaunchWinCol2Anim" Binding="{Binding State, Mode=OneWay}" Value="WinCol2">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource WinCol2Anim}"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="LaunchWinDiag1Anim" Binding="{Binding State, Mode=OneWay}" Value="WinDiag1">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource WinDiag1Anim}"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="LaunchWinDiag2Anim" Binding="{Binding State, Mode=OneWay}" Value="WinDiag2">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource WinDiag2Anim}"/>
+              </tk:DataTrigger>
+              <tk:DataTrigger x:Name="LaunchTieAnim" Binding="{Binding State, Mode=OneWay}" Value="Tie">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource TieAnim}"/>
+              </tk:DataTrigger>
+            </tk:Interaction.Triggers>
             <ToggleButton x:Name="Cell0" Content="{Binding Path=Cell0, Mode=OneWay}" Custom.Index_Int32="0"/>
             <ToggleButton x:Name="Cell1" Content="{Binding Path=Cell1, Mode=OneWay}" Custom.Index_Int32="1"/>
             <ToggleButton x:Name="Cell2" Content="{Binding Path=Cell2, Mode=OneWay}" Custom.Index_Int32="2"/>
@@ -1865,41 +1865,41 @@
                 <Border Background="#00FF0000"/>
               </ControlTemplate>
             </Button.Template>
-            <b:Interaction.Triggers>
-              <b:DataTrigger x:Name="OnGameFinishedEnableStartButton" Binding="{Binding State}" Comparison="GreaterThanOrEqual" Value="Tie">
-                <b:ChangePropertyAction PropertyName="Visibility" Value="Visible"/>
-                <b:ChangePropertyAction PropertyName="IsEnabled" Value="False" TargetName="Cells"/>
-                <noesis:SetFocusAction/>
-              </b:DataTrigger>
-              <b:EventTrigger x:Name="OnClickFlipBoard" EventName="Click">
-                <b:PlaySoundAction Source="Sounds/ClickEffect.mp3" Volume="0.5"/>
-                <b:ChangePropertyAction PropertyName="Visibility" Value="Collapsed"/>
-                <b:ControlStoryboardAction Storyboard="{StaticResource BoardFlip1Anim}"/>
-              </b:EventTrigger>
-              <b:StoryboardCompletedTrigger x:Name="OnFlipResetBoardAndStart" Storyboard="{StaticResource BoardFlip1Anim}">
-                <b:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell0"/>
-                <b:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell1"/>
-                <b:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell2"/>
-                <b:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell3"/>
-                <b:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell4"/>
-                <b:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell5"/>
-                <b:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell6"/>
-                <b:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell7"/>
-                <b:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell8"/>
-                <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell0"/>
-                <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell1"/>
-                <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell2"/>
-                <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell3"/>
-                <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell4"/>
-                <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell5"/>
-                <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell6"/>
-                <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell7"/>
-                <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell8"/>
-                <b:ControlStoryboardAction Storyboard="{StaticResource BoardFlip2Anim}"/>
-                <b:InvokeCommandAction Command="{Binding StartCommand}"/>
-                <b:ChangePropertyAction PropertyName="IsEnabled" Value="True" TargetName="Cells"/>
-              </b:StoryboardCompletedTrigger>
-            </b:Interaction.Triggers>
+            <tk:Interaction.Triggers>
+              <tk:DataTrigger x:Name="OnGameFinishedEnableStartButton" Binding="{Binding State}" Comparison="GreaterThanOrEqual" Value="Tie">
+                <tk:ChangePropertyAction PropertyName="Visibility" Value="Visible"/>
+                <tk:ChangePropertyAction PropertyName="IsEnabled" Value="False" TargetName="Cells"/>
+                <tk:SetFocusAction/>
+              </tk:DataTrigger>
+              <tk:EventTrigger x:Name="OnClickFlipBoard" EventName="Click">
+                <tk:PlaySoundAction Source="Sounds/ClickEffect.mp3" Volume="0.5"/>
+                <tk:ChangePropertyAction PropertyName="Visibility" Value="Collapsed"/>
+                <tk:ControlStoryboardAction Storyboard="{StaticResource BoardFlip1Anim}"/>
+              </tk:EventTrigger>
+              <tk:StoryboardCompletedTrigger x:Name="OnFlipResetBoardAndStart" Storyboard="{StaticResource BoardFlip1Anim}">
+                <tk:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell0"/>
+                <tk:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell1"/>
+                <tk:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell2"/>
+                <tk:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell3"/>
+                <tk:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell4"/>
+                <tk:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell5"/>
+                <tk:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell6"/>
+                <tk:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell7"/>
+                <tk:ChangePropertyAction PropertyName="Content" Value="" TargetName="Cell8"/>
+                <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell0"/>
+                <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell1"/>
+                <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell2"/>
+                <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell3"/>
+                <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell4"/>
+                <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell5"/>
+                <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell6"/>
+                <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell7"/>
+                <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Cell8"/>
+                <tk:ControlStoryboardAction Storyboard="{StaticResource BoardFlip2Anim}"/>
+                <tk:InvokeCommandAction Command="{Binding StartCommand}"/>
+                <tk:ChangePropertyAction PropertyName="IsEnabled" Value="True" TargetName="Cells"/>
+              </tk:StoryboardCompletedTrigger>
+            </tk:Interaction.Triggers>
           </Button>
         </Grid>
       </Viewbox>
@@ -2033,11 +2033,11 @@
             </TextBlock.RenderTransform>
           </TextBlock>
           <TextBlock x:Name="ScorePlayer1" Text="{Binding ScorePlayer1, FallbackValue=0}" Foreground="White" Grid.Row="1" Grid.Column="0" FontSize="30" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
-            <b:Interaction.Triggers>
-              <b:DataTrigger x:Name="LaunchScorePlayer1Anim" Binding="{Binding Text, ElementName=ScorePlayer1}" Comparison="NotEqual" Value="0">
-                <b:ControlStoryboardAction Storyboard="{StaticResource ScorePlayer1ChangedAnim}"/>
-              </b:DataTrigger>
-            </b:Interaction.Triggers>
+            <tk:Interaction.Triggers>
+              <tk:DataTrigger x:Name="LaunchScorePlayer1Anim" Binding="{Binding Text, ElementName=ScorePlayer1}" Comparison="NotEqual" Value="0">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource ScorePlayer1ChangedAnim}"/>
+              </tk:DataTrigger>
+            </tk:Interaction.Triggers>
             <TextBlock.RenderTransform>
               <TransformGroup>
                 <ScaleTransform/>
@@ -2048,11 +2048,11 @@
             </TextBlock.RenderTransform>
           </TextBlock>
           <TextBlock x:Name="ScoreTies" Text="{Binding ScoreTies, FallbackValue=0}" Foreground="White" Grid.Row="1" Grid.Column="1" FontSize="30" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
-            <b:Interaction.Triggers>
-              <b:DataTrigger x:Name="LaunchScoreTiesAnim" Binding="{Binding Text, ElementName=ScoreTies}" Comparison="NotEqual" Value="0">
-                <b:ControlStoryboardAction Storyboard="{StaticResource ScoreTiesChangedAnim}"/>
-              </b:DataTrigger>
-            </b:Interaction.Triggers>
+            <tk:Interaction.Triggers>
+              <tk:DataTrigger x:Name="LaunchScoreTiesAnim" Binding="{Binding Text, ElementName=ScoreTies}" Comparison="NotEqual" Value="0">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource ScoreTiesChangedAnim}"/>
+              </tk:DataTrigger>
+            </tk:Interaction.Triggers>
             <TextBlock.RenderTransform>
               <TransformGroup>
                 <ScaleTransform/>
@@ -2063,11 +2063,11 @@
             </TextBlock.RenderTransform>
           </TextBlock>
           <TextBlock x:Name="ScorePlayer2" Text="{Binding ScorePlayer2, FallbackValue=0}" Foreground="White" Grid.Row="1" Grid.Column="2" FontSize="30" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
-            <b:Interaction.Triggers>
-              <b:DataTrigger x:Name="LaunchScorePlayer2Anim" Binding="{Binding Text, ElementName=ScorePlayer2}" Comparison="NotEqual" Value="0">
-                <b:ControlStoryboardAction Storyboard="{StaticResource ScorePlayer2ChangedAnim}"/>
-              </b:DataTrigger>
-            </b:Interaction.Triggers>
+            <tk:Interaction.Triggers>
+              <tk:DataTrigger x:Name="LaunchScorePlayer2Anim" Binding="{Binding Text, ElementName=ScorePlayer2}" Comparison="NotEqual" Value="0">
+                <tk:ControlStoryboardAction Storyboard="{StaticResource ScorePlayer2ChangedAnim}"/>
+              </tk:DataTrigger>
+            </tk:Interaction.Triggers>
             <TextBlock.RenderTransform>
               <TransformGroup>
                 <ScaleTransform/>

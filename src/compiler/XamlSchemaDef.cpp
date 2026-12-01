@@ -3,12 +3,477 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <sstream>
 #include <unordered_map>
 #include <vector>
 
 #include "aero/core/StringUtils.hpp"
+#include "realscript/compiler/PrecompiledModule.h"
+#include "realscript/semantic/Semantic.h"
 
 namespace aero {
+
+namespace {
+
+thread_local const XamlSemanticSchema* gActiveSemanticSchema = nullptr;
+
+[[nodiscard]] std::string StripTypeNamespace(std::string_view raw) {
+    raw = aero::str::Trim(raw);
+    if (const std::size_t colons = raw.rfind("::"); colons != std::string_view::npos) {
+        raw = raw.substr(colons + 2u);
+    }
+    if (const std::size_t dot = raw.rfind('.'); dot != std::string_view::npos) {
+        raw = raw.substr(dot + 1u);
+    }
+    if (const std::size_t colon = raw.rfind(':'); colon != std::string_view::npos) {
+        raw = raw.substr(colon + 1u);
+    }
+    return std::string(aero::str::Trim(raw));
+}
+
+[[nodiscard]] XamlSemanticPropKind ClassifyPropKind(
+    realscript::semantic::PrimitiveType prim,
+    std::string_view rawTypeName,
+    const std::unordered_set<std::string>& knownEnums) {
+    using PT = realscript::semantic::PrimitiveType;
+    if (prim == PT::Float || prim == PT::Double) return XamlSemanticPropKind::Float;
+    if (prim == PT::Int || prim == PT::Short || prim == PT::Byte || prim == PT::SByte ||
+        prim == PT::Long || prim == PT::UInt || prim == PT::UShort || prim == PT::ULong) {
+        return XamlSemanticPropKind::Int;
+    }
+    if (prim == PT::Bool) return XamlSemanticPropKind::Bool;
+    if (prim == PT::String) return XamlSemanticPropKind::String;
+    const std::string shortType = StripTypeNamespace(rawTypeName);
+    if (prim == PT::Enum || (!shortType.empty() && knownEnums.count(shortType) > 0u)) {
+        return XamlSemanticPropKind::Enum;
+    }
+    if (shortType == "float" || shortType == "double") return XamlSemanticPropKind::Float;
+    if (shortType == "int" || shortType == "long" || shortType == "short") return XamlSemanticPropKind::Int;
+    if (shortType == "bool") return XamlSemanticPropKind::Bool;
+    if (shortType == "string") return XamlSemanticPropKind::String;
+    if (shortType == "Brush" || shortType == "SolidColorBrush" ||
+        shortType == "LinearGradientBrush" || shortType == "RadialGradientBrush" ||
+        shortType == "ImageBrush" || shortType == "VisualBrush") {
+        return XamlSemanticPropKind::Brush;
+    }
+    if (shortType == "Thickness") return XamlSemanticPropKind::Thickness;
+    if (shortType == "CornerRadius") return XamlSemanticPropKind::CornerRadius;
+    if (shortType == "Visibility" || shortType == "Orientation" ||
+        shortType == "HorizontalAlignment" || shortType == "VerticalAlignment" ||
+        shortType == "Stretch" || shortType == "StretchDirection" ||
+        shortType == "ExpandDirection" || shortType == "Dock" ||
+        shortType == "ClickMode" || shortType == "SelectionMode" ||
+        shortType == "TabStripPlacement" || shortType == "ScrollBarVisibility" ||
+        shortType == "TextWrapping" || shortType == "TextAlignment" ||
+        shortType == "TextTrimming" || shortType == "CursorKind") {
+        return XamlSemanticPropKind::Enum;
+    }
+    return XamlSemanticPropKind::Object;
+}
+
+} // namespace
+
+ScopedXamlSemanticSchema::ScopedXamlSemanticSchema(const XamlSemanticSchema* schema) noexcept
+    : prev_(gActiveSemanticSchema) {
+    gActiveSemanticSchema = schema;
+}
+
+ScopedXamlSemanticSchema::~ScopedXamlSemanticSchema() noexcept {
+    gActiveSemanticSchema = prev_;
+}
+
+const XamlSemanticSchema* ActiveXamlSemanticSchema() noexcept {
+    return gActiveSemanticSchema;
+}
+
+void XamlSemanticSchema::IngestPrecompiledModule(
+    const realscript::compiler::PrecompiledModuleFrontend& mod) {
+    namespace rs_sem = realscript::semantic;
+    finalized_ = false;
+    for (const auto& ts : mod.types) {
+        if (ts.kind == rs_sem::TypeKind::Enum && !ts.name.empty()) {
+            enumTypeNames_.insert(ts.name);
+        }
+    }
+    for (const auto& ts : mod.types) {
+        if (ts.name.empty() || ts.delegateType || ts.interfaceType) {
+            continue;
+        }
+        auto& info = types_[ts.name];
+        if (!ts.moduleName.empty()) info.moduleName = ts.moduleName;
+        else if (!mod.name.empty()) info.moduleName = mod.name;
+        info.name = ts.name;
+        if (ts.kind == rs_sem::TypeKind::Enum) {
+            info.isEnum = true;
+            continue;
+        }
+        if (!ts.baseTypeName.empty()) {
+            info.baseTypeName = StripTypeNamespace(ts.baseTypeName);
+        }
+        for (const auto& prop : ts.properties) {
+            if (prop.accessibility != rs_sem::Accessibility::Public || prop.staticProperty || prop.name.empty()) {
+                continue;
+            }
+            XamlSemanticPropInfo pi;
+            pi.name = prop.name;
+            pi.typeName = StripTypeNamespace(prop.typeName);
+            pi.kind = ClassifyPropKind(prop.type, prop.typeName, enumTypeNames_);
+            pi.readable = prop.getter.has_value();
+            pi.writable = prop.setter.has_value();
+            info.properties[pi.name] = std::move(pi);
+        }
+        for (const auto& fld : ts.fields) {
+            if (fld.accessibility != rs_sem::Accessibility::Public ||
+                fld.synthetic || fld.staticField || fld.constField || fld.name.empty()) {
+                continue;
+            }
+            if (info.properties.count(fld.name) > 0u) continue;
+            XamlSemanticPropInfo fi;
+            fi.name = fld.name;
+            fi.typeName = StripTypeNamespace(fld.typeName);
+            fi.kind = ClassifyPropKind(fld.type, fld.typeName, enumTypeNames_);
+            fi.readable = true;
+            fi.writable = !fld.readonlyField;
+            info.properties[fi.name] = std::move(fi);
+        }
+        for (const auto& ev : ts.events) {
+            if (ev.accessibility == rs_sem::Accessibility::Public && !ev.name.empty()) {
+                info.events.insert(ev.name);
+            }
+        }
+        for (const auto& fn : ts.methods) {
+            if (fn.accessibility == rs_sem::Accessibility::Public &&
+                fn.staticMethod && fn.name.size() > 3u &&
+                aero::str::StartsWith(fn.name, "Set") && fn.parameters.size() == 2u) {
+                const std::string pName = fn.name.substr(3u);
+                XamlSemanticAttachedSetterInfo asi;
+                asi.propName = pName;
+                asi.typeName = StripTypeNamespace(fn.parameters[1].typeName);
+                asi.kind = ClassifyPropKind(fn.parameters[1].type, fn.parameters[1].typeName, enumTypeNames_);
+                info.attachedSetters[pName] = std::move(asi);
+            }
+        }
+    }
+
+    for (const auto& attr : mod.nativeAttributes) {
+        const std::string attrShort = StripTypeNamespace(attr.name);
+        if (attrShort == "ContentProperty" || attrShort == "ContentPropertyAttribute") {
+            const std::string targetShort = StripTypeNamespace(attr.target);
+            if (auto it = types_.find(targetShort); it != types_.end() && !attr.arguments.empty()) {
+                it->second.contentProperty = attr.arguments[0].value;
+            }
+        } else if (attrShort == "DefaultBindingMode" || attrShort == "DefaultBindingModeAttribute" ||
+                   attrShort == "TwoWayByDefault" || attrShort == "TwoWayByDefaultAttribute") {
+            const std::size_t dot = attr.target.rfind('.');
+            if (dot != std::string::npos) {
+                const std::string ownerShort = StripTypeNamespace(attr.target.substr(0u, dot));
+                const std::string propShort = std::string(aero::str::Trim(attr.target.substr(dot + 1u)));
+                if (auto it = types_.find(ownerShort); it != types_.end()) {
+                    if (auto pit = it->second.properties.find(propShort); pit != it->second.properties.end()) {
+                        if (attrShort.find("TwoWay") != std::string::npos) {
+                            pit->second.defaultBindingMode = 1;
+                        } else if (!attr.arguments.empty()) {
+                            pit->second.defaultBindingMode = MapXamlBindingMode(attr.arguments[0].value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void XamlSemanticSchema::IngestPrecompiledPack(
+    const realscript::compiler::PrecompiledFrontendPack& pack) {
+    for (const auto& mod : pack.modules) {
+        IngestPrecompiledModule(mod);
+    }
+}
+
+void XamlSemanticSchema::IngestRawScriptSource(std::string_view content) {
+    finalized_ = false;
+    std::string currentModule;
+    std::string currentClass;
+    std::string pendingContentProp;
+    int braceDepth = 0;
+    int classBraceDepth = -1;
+
+    std::istringstream iss{std::string(content)};
+    std::string line;
+    while (std::getline(iss, line)) {
+        std::string_view t = aero::str::Trim(line);
+        if (const std::size_t cmt = t.find("//"); cmt != std::string_view::npos) {
+            t = aero::str::Trim(t.substr(0u, cmt));
+        }
+        if (t.empty()) continue;
+
+        if (aero::str::StartsWith(t, "module ") && currentClass.empty()) {
+            const std::size_t semi = t.find(';');
+            if (semi != std::string_view::npos) {
+                currentModule = std::string(aero::str::Trim(t.substr(7u, semi - 7u)));
+            }
+        }
+        if (t.front() == '[' && t.find("ContentProperty") != std::string_view::npos) {
+            const std::size_t q1 = t.find('"');
+            const std::size_t q2 = (q1 != std::string_view::npos) ? t.find('"', q1 + 1u) : std::string_view::npos;
+            if (q1 != std::string_view::npos && q2 != std::string_view::npos) {
+                pendingContentProp = std::string(t.substr(q1 + 1u, q2 - q1 - 1u));
+            }
+        }
+
+        if (currentClass.empty()) {
+            if (const std::size_t enumPos = t.find("public enum "); enumPos != std::string_view::npos) {
+                std::string_view rest = aero::str::Trim(t.substr(enumPos + 12u));
+                std::size_t end = 0u;
+                while (end < rest.size() && (std::isalnum(static_cast<unsigned char>(rest[end])) || rest[end] == '_')) {
+                    ++end;
+                }
+                if (end > 0u) {
+                    const std::string ename(rest.substr(0u, end));
+                    enumTypeNames_.insert(ename);
+                    auto& ei = types_[ename];
+                    ei.moduleName = currentModule;
+                    ei.name = ename;
+                    ei.isEnum = true;
+                }
+            } else if (t.find("class ") != std::string_view::npos &&
+                       (aero::str::StartsWith(t, "public ") || aero::str::StartsWith(t, "internal "))) {
+                const std::size_t clsKw = t.find("class ");
+                std::string_view rest = aero::str::Trim(t.substr(clsKw + 6u));
+                std::size_t nameEnd = 0u;
+                while (nameEnd < rest.size() &&
+                       (std::isalnum(static_cast<unsigned char>(rest[nameEnd])) || rest[nameEnd] == '_')) {
+                    ++nameEnd;
+                }
+                if (nameEnd > 0u) {
+                    currentClass = std::string(rest.substr(0u, nameEnd));
+                    auto& ci = types_[currentClass];
+                    if (ci.moduleName.empty()) ci.moduleName = currentModule;
+                    ci.name = currentClass;
+                    if (!pendingContentProp.empty()) {
+                        ci.contentProperty = std::move(pendingContentProp);
+                        pendingContentProp.clear();
+                    }
+                    if (const std::size_t colon = rest.find(':', nameEnd); colon != std::string_view::npos) {
+                        std::string_view basePart = aero::str::Trim(rest.substr(colon + 1u));
+                        std::size_t bEnd = 0u;
+                        while (bEnd < basePart.size() && basePart[bEnd] != '{' && basePart[bEnd] != ',') {
+                            ++bEnd;
+                        }
+                        const std::string baseShort = StripTypeNamespace(basePart.substr(0u, bEnd));
+                        if (!baseShort.empty()) {
+                            ci.baseTypeName = baseShort;
+                        }
+                    }
+                    classBraceDepth = braceDepth + 1;
+                }
+            }
+        } else if (braceDepth == classBraceDepth && aero::str::StartsWith(t, "public ")) {
+            auto& ci = types_[currentClass];
+            std::string_view rest = aero::str::Trim(t.substr(7u));
+            if (aero::str::StartsWith(rest, "event ")) {
+                rest = aero::str::Trim(rest.substr(6u));
+                const std::size_t sp = rest.find(' ');
+                if (sp != std::string_view::npos) {
+                    std::string_view evRest = aero::str::Trim(rest.substr(sp + 1u));
+                    std::size_t evEnd = 0u;
+                    while (evEnd < evRest.size() &&
+                           (std::isalnum(static_cast<unsigned char>(evRest[evEnd])) || evRest[evEnd] == '_')) {
+                        ++evEnd;
+                    }
+                    if (evEnd > 0u) {
+                        ci.events.insert(std::string(evRest.substr(0u, evEnd)));
+                    }
+                }
+            } else if (!aero::str::StartsWith(rest, "static ") &&
+                       !aero::str::StartsWith(rest, "const ") &&
+                       !aero::str::StartsWith(rest, "override ") &&
+                       !aero::str::StartsWith(rest, "virtual ") &&
+                       rest.find('(') == std::string_view::npos) {
+                const std::size_t sp = rest.find(' ');
+                if (sp != std::string_view::npos) {
+                    const std::string typeTok = StripTypeNamespace(rest.substr(0u, sp));
+                    std::string_view namePart = aero::str::Trim(rest.substr(sp + 1u));
+                    std::size_t nEnd = 0u;
+                    while (nEnd < namePart.size() &&
+                           (std::isalnum(static_cast<unsigned char>(namePart[nEnd])) || namePart[nEnd] == '_')) {
+                        ++nEnd;
+                    }
+                    if (nEnd > 0u && typeTok != "class" && typeTok != "enum" && typeTok != "delegate") {
+                        const std::string mName(namePart.substr(0u, nEnd));
+                        if (mName != currentClass && ci.properties.count(mName) == 0u) {
+                            XamlSemanticPropInfo pi;
+                            pi.name = mName;
+                            pi.typeName = typeTok;
+                            pi.kind = ClassifyPropKind(
+                                realscript::semantic::PrimitiveType::Error, typeTok, enumTypeNames_);
+                            pi.readable = true;
+                            pi.writable = true;
+                            ci.properties[mName] = std::move(pi);
+                        }
+                    }
+                }
+            }
+        }
+
+        for (char c : t) {
+            if (c == '{') ++braceDepth;
+            else if (c == '}') {
+                --braceDepth;
+                if (!currentClass.empty() && braceDepth < classBraceDepth) {
+                    currentClass.clear();
+                    classBraceDepth = -1;
+                }
+            }
+        }
+    }
+}
+
+void XamlSemanticSchema::FinalizeHierarchy() {
+    if (finalized_) return;
+    // Re-classify any properties whose enum declaration appeared later in the module
+    for (auto& [tName, tInfo] : types_) {
+        for (auto& [pName, pInfo] : tInfo.properties) {
+            if (pInfo.kind == XamlSemanticPropKind::Object &&
+                !pInfo.typeName.empty() && enumTypeNames_.count(pInfo.typeName) > 0u) {
+                pInfo.kind = XamlSemanticPropKind::Enum;
+            }
+        }
+        for (auto& [pName, aInfo] : tInfo.attachedSetters) {
+            if (aInfo.kind == XamlSemanticPropKind::Object &&
+                !aInfo.typeName.empty() && enumTypeNames_.count(aInfo.typeName) > 0u) {
+                aInfo.kind = XamlSemanticPropKind::Enum;
+            }
+        }
+    }
+
+    auto resolveTypeChain = [&](XamlSemanticTypeInfo& leaf) {
+        std::vector<std::string> chain;
+        std::unordered_set<std::string> visited;
+        std::string cur = leaf.name;
+        while (!cur.empty() && visited.insert(cur).second) {
+            chain.push_back(cur);
+            if (cur == "UIElement" || cur == "FrameworkElement" || cur == "CustomDrawElement" ||
+                cur == "Decorator" || cur == "Border" || cur == "TextBlock" || cur == "Image") {
+                leaf.isUIElement = true;
+            }
+            if (cur == "Control") {
+                leaf.isControl = true;
+                leaf.isUIElement = true;
+            }
+            if (cur == "ContentControl" || cur == "UserControl" || cur == "Page" ||
+                cur == "Window" || cur == "ScrollViewer" || cur == "ButtonBase" ||
+                cur == "Button" || cur == "ToggleButton" || cur == "Label" || cur == "ToolTip") {
+                leaf.isContentControl = true;
+                leaf.isControl = true;
+                leaf.isUIElement = true;
+            }
+            if (cur == "HeaderedContentControl" || cur == "GroupBox" ||
+                cur == "Expander" || cur == "TabItem") {
+                leaf.isHeaderedContentControl = true;
+                leaf.isContentControl = true;
+                leaf.isControl = true;
+                leaf.isUIElement = true;
+            }
+            if (cur == "ItemsControl" || cur == "HeaderedItemsControl" ||
+                cur == "Selector" || cur == "ListBox" || cur == "ListView" ||
+                cur == "ComboBox" || cur == "TabControl" || cur == "TreeView" || cur == "MenuBase") {
+                leaf.isItemsControl = true;
+                leaf.isControl = true;
+                leaf.isUIElement = true;
+            }
+            if (cur == "Panel" || cur == "Grid" || cur == "StackPanel" ||
+                cur == "Canvas" || cur == "DockPanel" || cur == "WrapPanel" || cur == "UniformGrid") {
+                leaf.isPanel = true;
+                leaf.isUIElement = true;
+            }
+            if (cur == "Shape" || cur == "Path" || cur == "Rectangle" || cur == "Ellipse" || cur == "Line") {
+                leaf.isShape = true;
+                leaf.isUIElement = true;
+            }
+            if (cur == "RangeBase" || cur == "Slider" || cur == "ProgressBar" || cur == "ScrollBar") {
+                leaf.isRangeBase = true;
+                leaf.isControl = true;
+                leaf.isUIElement = true;
+            }
+            if (cur == "ToggleButton" || cur == "CheckBox" || cur == "RadioButton") {
+                leaf.isToggleButton = true;
+                leaf.isContentControl = true;
+                leaf.isControl = true;
+                leaf.isUIElement = true;
+            }
+            if (cur == "SelectableItem" || cur == "ListBoxItem" ||
+                cur == "ComboBoxItem" || cur == "ListViewItem") {
+                leaf.isSelectableItem = true;
+                leaf.isContentControl = true;
+                leaf.isControl = true;
+                leaf.isUIElement = true;
+            }
+            if (cur == "Selector" || cur == "ListBox" || cur == "ListView" ||
+                cur == "ComboBox" || cur == "TabControl") {
+                leaf.isSelector = true;
+            }
+
+            const auto it = types_.find(cur);
+            if (it == types_.end() || it->second.baseTypeName.empty()) {
+                break;
+            }
+            cur = it->second.baseTypeName;
+        }
+        // Inherit base properties, events, and contentProperty from ancestors (without overwriting overrides)
+        for (std::size_t i = 1u; i < chain.size(); ++i) {
+            const auto ancIt = types_.find(chain[i]);
+            if (ancIt == types_.end()) continue;
+            const auto& anc = ancIt->second;
+            if (leaf.contentProperty.empty() && !anc.contentProperty.empty()) {
+                leaf.contentProperty = anc.contentProperty;
+            }
+            for (const auto& [pn, pv] : anc.properties) {
+                leaf.properties.emplace(pn, pv);
+            }
+            for (const auto& ev : anc.events) {
+                leaf.events.insert(ev);
+            }
+        }
+    };
+
+    for (auto& [name, info] : types_) {
+        if (!info.isEnum) {
+            resolveTypeChain(info);
+        }
+    }
+    finalized_ = true;
+}
+
+const XamlSemanticTypeInfo* XamlSemanticSchema::FindType(std::string_view typeName) const noexcept {
+    if (typeName.empty()) return nullptr;
+    const std::string key = StripTypeNamespace(typeName);
+    const auto it = types_.find(key);
+    return (it != types_.end()) ? &it->second : nullptr;
+}
+
+const XamlSemanticPropInfo* XamlSemanticSchema::FindProperty(
+    std::string_view typeName,
+    std::string_view propName) const noexcept {
+    const auto* ti = FindType(typeName);
+    if (!ti) return nullptr;
+    const auto pit = ti->properties.find(std::string(propName));
+    return (pit != ti->properties.end()) ? &pit->second : nullptr;
+}
+
+const XamlSemanticAttachedSetterInfo* XamlSemanticSchema::FindAttachedSetter(
+    std::string_view ownerType,
+    std::string_view propName) const noexcept {
+    const auto* ti = FindType(ownerType);
+    if (!ti) return nullptr;
+    const auto ait = ti->attachedSetters.find(std::string(propName));
+    return (ait != ti->attachedSetters.end()) ? &ait->second : nullptr;
+}
+
+bool XamlSemanticSchema::HasEvent(std::string_view typeName, std::string_view eventName) const noexcept {
+    const auto* ti = FindType(typeName);
+    if (!ti) return false;
+    return ti->events.count(std::string(eventName)) > 0u;
+}
 
 float ParseXamlDurationSeconds(std::string_view raw) {
     std::string_view s = aero::str::Trim(raw);
@@ -285,13 +750,17 @@ int MapXamlBindingMode(std::string_view mode) noexcept {
 }
 
 int ResolveDefaultBindingMode(std::string_view targetType, std::string_view propName) noexcept {
+    if (gActiveSemanticSchema != nullptr) {
+        if (const auto* pi = gActiveSemanticSchema->FindProperty(targetType, propName);
+            pi != nullptr && pi->defaultBindingMode >= 0) {
+            return pi->defaultBindingMode;
+        }
+    }
     if ((targetType == "TextBox" && propName == "Text") ||
         (targetType == "PasswordBox" && propName == "Password") ||
-        (targetType == "Slider" && propName == "Value") ||
-        ((targetType == "CheckBox" || targetType == "ToggleButton" || targetType == "RadioButton") &&
-         propName == "IsChecked") ||
-        ((targetType == "ComboBox" || targetType == "ListBox" || targetType == "Selector" ||
-          targetType == "ListView" || targetType == "TabControl") &&
+        (IsXamlRangeBaseType(targetType) && propName == "Value") ||
+        (IsXamlToggleButtonType(targetType) && propName == "IsChecked") ||
+        (IsXamlSelectorType(targetType) &&
          (propName == "SelectedItem" || propName == "SelectedIndex" || propName == "SelectedValue"))) {
         return 1;
     }
@@ -324,6 +793,19 @@ const char* LookupXamlEnumType(std::string_view propName) {
     return (it != kEnumProps.end()) ? it->second : nullptr;
 }
 
+std::string LookupXamlEnumTypeFor(std::string_view targetType, std::string_view propName) {
+    if (const char* builtin = LookupXamlEnumType(propName)) {
+        return std::string(builtin);
+    }
+    if (gActiveSemanticSchema != nullptr && !targetType.empty()) {
+        if (const auto* pi = gActiveSemanticSchema->FindProperty(targetType, propName);
+            pi != nullptr && pi->kind == XamlSemanticPropKind::Enum && !pi->typeName.empty()) {
+            return pi->typeName;
+        }
+    }
+    return {};
+}
+
 bool IsXamlFloatProperty(std::string_view prop) {
     static const std::unordered_set<std::string_view> kFloatProps = {
         "Width", "Height", "MinWidth", "MaxWidth", "MinHeight", "MaxHeight",
@@ -331,7 +813,6 @@ bool IsXamlFloatProperty(std::string_view prop) {
         "SmallChange", "LargeChange", "StrokeThickness", "RadiusX", "RadiusY",
         "X1", "Y1", "X2", "Y2", "CenterX", "CenterY", "Radius", "BlurRadius",
         "ShadowDepth", "Direction", "Angle", "AngleX", "AngleY", "ScaleX", "ScaleY",
-        "TickLength", "TickWidth", "MinAngle", "MaxAngle", "Volume",
         "LineHeight", "CharacterSpacing",
         "ViewportSize", "MaxDropDownHeight", "HorizontalOffset", "VerticalOffset",
         "OffsetX", "OffsetY", "Spread", "ItemWidth", "ItemHeight"
@@ -341,8 +822,7 @@ bool IsXamlFloatProperty(std::string_view prop) {
 
 bool IsXamlIntProperty(std::string_view prop) {
     static const std::unordered_set<std::string_view> kIntProps = {
-        "ZIndex", "MaxLines", "TabIndex", "SelectedIndex", "Rows", "Columns", "FirstColumn", "MaxLength",
-        "Year", "Month", "Day", "Hour", "Minute", "Second"
+        "ZIndex", "MaxLines", "TabIndex", "SelectedIndex", "Rows", "Columns", "FirstColumn", "MaxLength"
     };
     return kIntProps.count(prop) > 0;
 }
@@ -352,7 +832,7 @@ bool IsXamlBoolProperty(std::string_view prop) {
         "IsEnabled", "IsHitTestVisible", "Focusable", "ClipToBounds", "IsChecked",
         "IsThreeState", "IsExpanded", "IsSelected", "IsReadOnly", "LastChildFill",
         "IsOpen", "IsCheckable", "IsDefault", "IsCancel", "ShowGridLines",
-        "StaysOpen", "IsEditable", "IsMuted", "ShowDate", "ShowTime", "UseSystemTime",
+        "StaysOpen", "IsEditable",
         "IsDirectionReversed", "IsTabStop", "IsMouseOver", "IsPressed", "IsDragging",
         "IsFocused", "IsKeyboardFocused", "HasItems", "IsDropDownOpen", "CanContentScroll",
         "Inside", "IsItemsHost"
@@ -364,10 +844,40 @@ bool IsXamlThicknessProperty(std::string_view prop) noexcept {
     return prop == "Margin" || prop == "Padding" || prop == "BorderThickness";
 }
 
+bool IsXamlThicknessPropertyFor(std::string_view targetType, std::string_view prop) noexcept {
+    if (IsXamlThicknessProperty(prop)) return true;
+    if (gActiveSemanticSchema != nullptr && !targetType.empty()) {
+        if (const auto* pi = gActiveSemanticSchema->FindProperty(targetType, prop)) {
+            return pi->kind == XamlSemanticPropKind::Thickness;
+        }
+    }
+    return false;
+}
+
+bool IsXamlCornerRadiusPropertyFor(std::string_view targetType, std::string_view prop) noexcept {
+    if (prop == "CornerRadius") return true;
+    if (gActiveSemanticSchema != nullptr && !targetType.empty()) {
+        if (const auto* pi = gActiveSemanticSchema->FindProperty(targetType, prop)) {
+            return pi->kind == XamlSemanticPropKind::CornerRadius;
+        }
+    }
+    return false;
+}
+
 bool IsXamlBrushProperty(std::string_view prop) noexcept {
     return prop == "Background" || prop == "Foreground" || prop == "BorderBrush" ||
            prop == "Fill" || prop == "Stroke" || prop == "CaretBrush" ||
            prop == "SelectionBrush" || prop == "Brush" || prop == "OpacityMask";
+}
+
+bool IsXamlBrushPropertyFor(std::string_view targetType, std::string_view prop) noexcept {
+    if (IsXamlBrushProperty(prop)) return true;
+    if (gActiveSemanticSchema != nullptr && !targetType.empty()) {
+        if (const auto* pi = gActiveSemanticSchema->FindProperty(targetType, prop)) {
+            return pi->kind == XamlSemanticPropKind::Brush;
+        }
+    }
+    return false;
 }
 
 bool IsXamlBrushElementTag(std::string_view tagName) noexcept {
@@ -385,10 +895,17 @@ bool IsXamlEventAttribute(std::string_view prop) {
         "KeyDown", "KeyUp", "MouseDown", "MouseUp", "MouseEnter", "MouseLeave",
         "MouseLeftButtonDown", "MouseLeftButtonUp", "MouseRightButtonDown",
         "MouseRightButtonUp", "MouseMove", "RequestNavigate", "Expanded",
-        "Collapsed", "Opened", "Closed", "DragDelta", "MediaEnded", "MediaOpened",
-        "PasswordChanged"
+        "Collapsed", "Opened", "Closed", "DragDelta", "PasswordChanged"
     };
     return kEvents.count(prop) > 0;
+}
+
+bool IsXamlEventAttributeFor(std::string_view targetType, std::string_view prop) {
+    if (IsXamlEventAttribute(prop)) return true;
+    if (gActiveSemanticSchema != nullptr && !targetType.empty()) {
+        return gActiveSemanticSchema->HasEvent(targetType, prop);
+    }
+    return false;
 }
 
 bool IsXamlDirectUIProperty(std::string_view prop) {
@@ -410,9 +927,7 @@ bool IsXamlDirectUIProperty(std::string_view prop) {
         "HorizontalScrollBarVisibility", "VerticalScrollBarVisibility",
         "RenderTransform", "LayoutTransform", "RenderTransformOrigin", "Effect", "OpacityMask", "Style",
         "ShowGridLines", "Rows", "Columns", "FirstColumn",
-        "TickLength", "TickWidth", "MinAngle", "MaxAngle", "Brush",
-        "Volume", "IsMuted", "LoadedBehavior", "Password", "PasswordChar",
-        "Year", "Month", "Day", "Hour", "Minute", "Second", "Format", "UseSystemTime",
+        "Password", "PasswordChar",
         "LineHeight", "CharacterSpacing", "MaxLines",
         "IsDirectionReversed", "IsTabStop", "TabIndex", "ViewportSize", "MaxDropDownHeight",
         "FontStyle", "IsItemsHost", "FlowDirection", "ItemWidth", "ItemHeight", "Cursor"
@@ -426,10 +941,15 @@ bool IsXamlContentControlType(std::string_view typeName) {
         "UserControl", "ScrollViewer", "ButtonBase", "Button",
         "RepeatButton", "ToggleButton", "CheckBox", "RadioButton", "GroupBox",
         "Expander", "TabItem", "MenuItem", "ListBoxItem", "ComboBoxItem",
-        "ListViewItem", "StatusBarItem", "ToolTip", "Label", "GridViewColumnHeader",
-        "ViewportSurface", "DockPane"
+        "ListViewItem", "StatusBarItem", "ToolTip", "Label", "GridViewColumnHeader"
     };
-    return kCC.count(typeName) > 0;
+    if (kCC.count(typeName) > 0) return true;
+    if (gActiveSemanticSchema != nullptr) {
+        if (const auto* ti = gActiveSemanticSchema->FindType(typeName)) {
+            return ti->isContentControl;
+        }
+    }
+    return false;
 }
 
 bool IsXamlItemsControlType(std::string_view typeName) {
@@ -438,7 +958,13 @@ bool IsXamlItemsControlType(std::string_view typeName) {
         "ComboBox", "TabControl", "Menu", "MenuItem", "ContextMenu",
         "ToolBar", "StatusBar", "TreeView", "TreeViewItem"
     };
-    return kIC.count(typeName) > 0;
+    if (kIC.count(typeName) > 0) return true;
+    if (gActiveSemanticSchema != nullptr) {
+        if (const auto* ti = gActiveSemanticSchema->FindType(typeName)) {
+            return ti->isItemsControl;
+        }
+    }
+    return false;
 }
 
 bool IsXamlPanelType(std::string_view typeName) {
@@ -447,34 +973,78 @@ bool IsXamlPanelType(std::string_view typeName) {
         "VirtualizingWrapGrid", "TabPanel", "ToolBarPanel", "DockPanel", "WrapPanel",
         "ToolBarOverflowPanel", "UniformGrid", "Canvas"
     };
-    return kPanels.count(typeName) > 0;
+    if (kPanels.count(typeName) > 0) return true;
+    if (gActiveSemanticSchema != nullptr) {
+        if (const auto* ti = gActiveSemanticSchema->FindType(typeName)) {
+            return ti->isPanel;
+        }
+    }
+    return false;
 }
 
 bool IsXamlShapeType(std::string_view typeName) {
     static const std::unordered_set<std::string_view> kShapes = {
         "Shape", "Rectangle", "Ellipse", "Line", "Path", "Polygon", "Polyline"
     };
-    return kShapes.count(typeName) > 0;
+    if (kShapes.count(typeName) > 0) return true;
+    if (gActiveSemanticSchema != nullptr) {
+        if (const auto* ti = gActiveSemanticSchema->FindType(typeName)) {
+            return ti->isShape;
+        }
+    }
+    return false;
 }
 
 bool IsXamlRangeBaseType(std::string_view typeName) noexcept {
-    return typeName == "RangeBase" || typeName == "Slider" ||
-           typeName == "ProgressBar" || typeName == "ScrollBar";
+    if (typeName == "RangeBase" || typeName == "Slider" ||
+        typeName == "ProgressBar" || typeName == "ScrollBar") {
+        return true;
+    }
+    if (gActiveSemanticSchema != nullptr) {
+        if (const auto* ti = gActiveSemanticSchema->FindType(typeName)) {
+            return ti->isRangeBase;
+        }
+    }
+    return false;
 }
 
 bool IsXamlToggleButtonType(std::string_view typeName) noexcept {
-    return typeName == "ToggleButton" || typeName == "CheckBox" || typeName == "RadioButton";
+    if (typeName == "ToggleButton" || typeName == "CheckBox" || typeName == "RadioButton") {
+        return true;
+    }
+    if (gActiveSemanticSchema != nullptr) {
+        if (const auto* ti = gActiveSemanticSchema->FindType(typeName)) {
+            return ti->isToggleButton;
+        }
+    }
+    return false;
 }
 
 bool IsXamlSelectableItemType(std::string_view typeName) noexcept {
-    return typeName == "SelectableItem" || typeName == "ListBoxItem" ||
-           typeName == "ComboBoxItem" || typeName == "ListViewItem" ||
-           typeName == "TabItem" || typeName == "TreeViewItem";
+    if (typeName == "SelectableItem" || typeName == "ListBoxItem" ||
+        typeName == "ComboBoxItem" || typeName == "ListViewItem" ||
+        typeName == "TabItem" || typeName == "TreeViewItem") {
+        return true;
+    }
+    if (gActiveSemanticSchema != nullptr) {
+        if (const auto* ti = gActiveSemanticSchema->FindType(typeName)) {
+            return ti->isSelectableItem;
+        }
+    }
+    return false;
 }
 
 bool IsXamlSelectorType(std::string_view typeName) noexcept {
-    return typeName == "Selector" || typeName == "ListBox" ||
-           typeName == "ListView" || typeName == "ComboBox" || typeName == "TabControl";
+    if (typeName == "Selector" || typeName == "ListBox" ||
+        typeName == "ListView" || typeName == "ComboBox" || typeName == "TabControl") {
+        return true;
+    }
+    if (gActiveSemanticSchema != nullptr) {
+        if (const auto* ti = gActiveSemanticSchema->FindType(typeName)) {
+            return ti->isSelector;
+        }
+    }
+    return false;
 }
 
 bool IsXamlControlType(std::string_view typeName) {
@@ -487,13 +1057,15 @@ bool IsXamlControlType(std::string_view typeName) {
         "HeaderedItemsControl", "SelectableItem", "ListBoxItem", "ComboBoxItem",
         "ListViewItem", "Selector", "ListBox", "ListView", "ComboBox", "TabControl",
         "TabItem", "MenuBase", "Menu", "ContextMenu", "MenuItem", "ToolBar",
-        "StatusBar", "StatusBarItem", "TreeView", "TreeViewItem", "GridViewColumnHeader",
-        "DateTimeControl", "RiveControl",
-        "NumericScrubber", "Vector2Field", "Vector3Field", "ColorPicker", "ViewportSurface",
-        "DockPane", "DockTabGroup", "DockSplitNode", "DockingWorkspace",
-        "CodeEditorView", "PropertyGrid", "NodeGraphCanvas"
+        "StatusBar", "StatusBarItem", "TreeView", "TreeViewItem", "GridViewColumnHeader"
     };
-    return kControls.count(typeName) > 0;
+    if (kControls.count(typeName) > 0) return true;
+    if (gActiveSemanticSchema != nullptr) {
+        if (const auto* ti = gActiveSemanticSchema->FindType(typeName)) {
+            return ti->isControl;
+        }
+    }
+    return false;
 }
 
 bool IsXamlNonUIElementType(std::string_view typeName) {
@@ -517,10 +1089,15 @@ bool IsXamlKnownUIElementType(std::string_view typeName) {
         "UIElement", "FrameworkElement", "Decorator", "Border", "BoxShadow",
         "Viewbox", "LayoutScaler", "TextBlock", "Image", "ContentPresenter",
         "ScrollContentPresenter", "Track", "TickBar", "Popup", "CustomDrawElement",
-        "RadialTicks", "RadialNeedle", "MediaElement", "GridViewHeaderRowPresenter",
-        "GridViewRowPresenter"
+        "GridViewHeaderRowPresenter", "GridViewRowPresenter"
     };
-    return kOtherUi.count(typeName) > 0;
+    if (kOtherUi.count(typeName) > 0) return true;
+    if (gActiveSemanticSchema != nullptr) {
+        if (const auto* ti = gActiveSemanticSchema->FindType(typeName)) {
+            return ti->isUIElement;
+        }
+    }
+    return false;
 }
 
 bool IsXamlCommonUIElementDirectProperty(std::string_view prop) {
@@ -536,6 +1113,21 @@ bool IsXamlCommonUIElementDirectProperty(std::string_view prop) {
 }
 
 bool IsXamlDirectUIPropertyFor(std::string_view targetType, std::string_view prop) {
+    if (gActiveSemanticSchema != nullptr && !targetType.empty()) {
+        if (const auto* pi = gActiveSemanticSchema->FindProperty(targetType, prop)) {
+            if (pi->writable &&
+                (pi->kind == XamlSemanticPropKind::Float ||
+                 pi->kind == XamlSemanticPropKind::Int ||
+                 pi->kind == XamlSemanticPropKind::Bool ||
+                 pi->kind == XamlSemanticPropKind::String ||
+                 pi->kind == XamlSemanticPropKind::Brush ||
+                 pi->kind == XamlSemanticPropKind::Thickness ||
+                 pi->kind == XamlSemanticPropKind::CornerRadius ||
+                 pi->kind == XamlSemanticPropKind::Enum)) {
+                return true;
+            }
+        }
+    }
     if (!IsXamlDirectUIProperty(prop)) {
         return false;
     }
@@ -594,8 +1186,7 @@ bool IsXamlDirectUIPropertyFor(std::string_view targetType, std::string_view pro
     }
     if (prop == "Stretch") {
         return targetType == "Viewbox" || targetType == "LayoutScaler" ||
-               targetType == "Image" || IsXamlShapeType(targetType) ||
-               targetType == "RiveControl" || targetType == "MediaElement";
+               targetType == "Image" || IsXamlShapeType(targetType);
     }
     if (prop == "StretchDirection") {
         return targetType == "Viewbox" || targetType == "LayoutScaler" || targetType == "Image";
@@ -615,14 +1206,14 @@ bool IsXamlDirectUIPropertyFor(std::string_view targetType, std::string_view pro
     }
     if (prop == "Password" || prop == "PasswordChar") return targetType == "PasswordBox";
     if (prop == "Source") {
-        return targetType == "Image" || targetType == "RiveControl" || targetType == "MediaElement";
+        return targetType == "Image";
     }
     if (prop == "Data") return targetType == "Path";
     if (prop == "Fill") {
-        return IsXamlShapeType(targetType) || targetType == "TickBar" || targetType == "RadialNeedle";
+        return IsXamlShapeType(targetType) || targetType == "TickBar";
     }
     if (prop == "Stroke") {
-        return IsXamlShapeType(targetType) || targetType == "TextBlock" || targetType == "RadialTicks";
+        return IsXamlShapeType(targetType) || targetType == "TextBlock";
     }
     if (prop == "StrokeThickness") {
         return IsXamlShapeType(targetType) || targetType == "TextBlock";
@@ -637,11 +1228,10 @@ bool IsXamlDirectUIPropertyFor(std::string_view targetType, std::string_view pro
     if (prop == "RadiusX" || prop == "RadiusY") return targetType == "Rectangle";
     if (prop == "X1" || prop == "Y1" || prop == "X2" || prop == "Y2") return targetType == "Line";
     if (prop == "Minimum" || prop == "Maximum") {
-        return IsXamlRangeBaseType(targetType) || targetType == "Track" || targetType == "TickBar" ||
-               targetType == "RadialTicks" || targetType == "RadialNeedle";
+        return IsXamlRangeBaseType(targetType) || targetType == "Track" || targetType == "TickBar";
     }
     if (prop == "Value") {
-        return IsXamlRangeBaseType(targetType) || targetType == "Track" || targetType == "RadialNeedle";
+        return IsXamlRangeBaseType(targetType) || targetType == "Track";
     }
     if (prop == "SmallChange" || prop == "LargeChange") return IsXamlRangeBaseType(targetType);
     if (prop == "IsDirectionReversed") {
@@ -661,18 +1251,6 @@ bool IsXamlDirectUIPropertyFor(std::string_view targetType, std::string_view pro
     }
     if (prop == "IsCheckable") return targetType == "MenuItem";
     if (prop == "MaxDropDownHeight") return targetType == "ComboBox";
-    if (prop == "Volume" || prop == "IsMuted" || prop == "LoadedBehavior") {
-        return targetType == "MediaElement";
-    }
-    if (prop == "TickLength" || prop == "TickWidth" || prop == "MinAngle" || prop == "MaxAngle") {
-        return targetType == "RadialTicks" || targetType == "RadialNeedle";
-    }
-    if (prop == "Brush") return targetType == "RadialTicks";
-    if (prop == "Year" || prop == "Month" || prop == "Day" ||
-        prop == "Hour" || prop == "Minute" || prop == "Second" ||
-        prop == "Format" || prop == "UseSystemTime") {
-        return targetType == "DateTimeControl";
-    }
     return false;
 }
 
@@ -680,6 +1258,11 @@ bool IsXamlFloatPropertyFor(
     std::string_view targetType,
     std::string_view prop,
     std::string_view rawVal) {
+    if (gActiveSemanticSchema != nullptr && !targetType.empty()) {
+        if (const auto* pi = gActiveSemanticSchema->FindProperty(targetType, prop)) {
+            return pi->kind == XamlSemanticPropKind::Float;
+        }
+    }
     if (!IsXamlFloatProperty(prop)) {
         return false;
     }
@@ -727,26 +1310,21 @@ bool IsXamlFloatPropertyFor(
                    targetType == "VirtualizingUniformGrid" || targetType == "VirtualizingWrapGrid" ||
                    targetType == "TabPanel" || targetType == "ToolBarPanel" ||
                    targetType == "WrapPanel" || targetType == "ToolBarOverflowPanel" ||
-                   targetType == "UniformGrid" || targetType == "RadialTicks";
+                   targetType == "UniformGrid";
         }
         if (prop == "ItemWidth" || prop == "ItemHeight") {
             return targetType == "WrapPanel" || targetType == "VirtualizingWrapGrid";
         }
         if (prop == "Minimum" || prop == "Maximum") {
-            return IsXamlRangeBaseType(targetType) || targetType == "Track" || targetType == "TickBar" ||
-                   targetType == "RadialTicks" || targetType == "RadialNeedle";
+            return IsXamlRangeBaseType(targetType) || targetType == "Track" || targetType == "TickBar";
         }
         if (prop == "Value") {
-            return IsXamlRangeBaseType(targetType) || targetType == "Track" || targetType == "RadialNeedle";
+            return IsXamlRangeBaseType(targetType) || targetType == "Track";
         }
         if (prop == "SmallChange" || prop == "LargeChange") return IsXamlRangeBaseType(targetType);
         if (prop == "StrokeThickness") return IsXamlShapeType(targetType) || targetType == "TextBlock";
         if (prop == "RadiusX" || prop == "RadiusY") return targetType == "Rectangle";
         if (prop == "X1" || prop == "Y1" || prop == "X2" || prop == "Y2") return targetType == "Line";
-        if (prop == "TickLength" || prop == "TickWidth" || prop == "MinAngle" || prop == "MaxAngle") {
-            return targetType == "RadialTicks" || targetType == "RadialNeedle";
-        }
-        if (prop == "Volume") return targetType == "MediaElement";
         if (prop == "LineHeight" || prop == "CharacterSpacing") return targetType == "TextBlock";
         if (prop == "ViewportSize") return targetType == "ScrollBar" || targetType == "Track";
         if (prop == "MaxDropDownHeight") return targetType == "ComboBox";
@@ -761,7 +1339,7 @@ bool IsXamlFloatPropertyFor(
     }
 
     if (prop == "Value" || prop == "Direction" || prop == "Radius" ||
-        prop == "Angle" || prop == "Volume" || prop == "Spacing") {
+        prop == "Angle" || prop == "Spacing") {
         if (!rawVal.empty()) {
             float parsed = 0.0f;
             return aero::str::TryParseFloat32(rawVal, parsed);
@@ -775,6 +1353,11 @@ bool IsXamlIntPropertyFor(
     std::string_view targetType,
     std::string_view prop,
     std::string_view rawVal) {
+    if (gActiveSemanticSchema != nullptr && !targetType.empty()) {
+        if (const auto* pi = gActiveSemanticSchema->FindProperty(targetType, prop)) {
+            return pi->kind == XamlSemanticPropKind::Int;
+        }
+    }
     if (!IsXamlIntProperty(prop)) {
         return false;
     }
@@ -789,10 +1372,6 @@ bool IsXamlIntPropertyFor(
         }
         if (prop == "TabIndex") return !IsXamlNonUIElementType(targetType);
         if (prop == "SelectedIndex") return IsXamlSelectorType(targetType);
-        if (prop == "Year" || prop == "Month" || prop == "Day" ||
-            prop == "Hour" || prop == "Minute" || prop == "Second") {
-            return targetType == "DateTimeControl";
-        }
         return false;
     }
     if ((prop == "Rows" || prop == "Columns" || prop == "FirstColumn") && !rawVal.empty()) {
@@ -811,6 +1390,11 @@ bool IsXamlBoolPropertyFor(
     std::string_view targetType,
     std::string_view prop,
     std::string_view rawVal) {
+    if (gActiveSemanticSchema != nullptr && !targetType.empty()) {
+        if (const auto* pi = gActiveSemanticSchema->FindProperty(targetType, prop)) {
+            return pi->kind == XamlSemanticPropKind::Bool;
+        }
+    }
     if (!IsXamlBoolProperty(prop)) {
         return false;
     }
@@ -837,10 +1421,6 @@ bool IsXamlBoolPropertyFor(
         }
         if (prop == "ShowGridLines") return targetType == "Grid";
         if (prop == "IsEditable" || prop == "IsDropDownOpen") return targetType == "ComboBox";
-        if (prop == "IsMuted") return targetType == "MediaElement";
-        if (prop == "ShowDate" || prop == "ShowTime" || prop == "UseSystemTime") {
-            return targetType == "DateTimeControl";
-        }
         if (prop == "IsDirectionReversed") {
             return targetType == "Slider" || targetType == "ScrollBar" ||
                    targetType == "Track" || targetType == "TickBar";
@@ -869,6 +1449,15 @@ void ExpandXamlControlHierarchy(std::unordered_set<std::string>& usedTypes) {
     bool changed = true;
     while (changed) {
         changed = false;
+        if (gActiveSemanticSchema != nullptr) {
+            std::vector<std::string> snapshot(usedTypes.begin(), usedTypes.end());
+            for (const auto& tn : snapshot) {
+                if (const auto* ti = gActiveSemanticSchema->FindType(tn);
+                    ti != nullptr && !ti->baseTypeName.empty()) {
+                    changed |= add(ti->baseTypeName);
+                }
+            }
+        }
         const auto has = [&](std::string_view n) -> bool {
             return usedTypes.count(std::string(n)) > 0u;
         };
@@ -963,44 +1552,6 @@ void ExpandXamlControlHierarchy(std::unordered_set<std::string>& usedTypes) {
         if (has("Slider") || has("ScrollBar")) {
             changed |= add("Thumb");
             changed |= add("RepeatButton");
-        }
-        if (has("ViewportSurface") || has("DockPane")) {
-            changed |= add("ContentControl");
-            changed |= add("Grid");
-            changed |= add("Border");
-            changed |= add("Image");
-            changed |= add("TextBlock");
-            changed |= add("CustomDrawElement");
-        }
-        if (has("DockingWorkspace") || has("DockSplitNode") || has("DockTabGroup")) {
-            changed |= add("DockSplitNode");
-            changed |= add("DockTabGroup");
-            changed |= add("DockPane");
-            changed |= add("Control");
-            changed |= add("Grid");
-            changed |= add("Border");
-            changed |= add("StackPanel");
-            changed |= add("TextBlock");
-            changed |= add("Thumb");
-        }
-        if (has("PropertyGrid") || has("ColorPicker") || has("Vector3Field") || has("Vector2Field") || has("NumericScrubber")) {
-            changed |= add("NumericScrubber");
-            changed |= add("Vector2Field");
-            changed |= add("Vector3Field");
-            changed |= add("ColorPicker");
-            changed |= add("Control");
-            changed |= add("Grid");
-            changed |= add("Border");
-            changed |= add("StackPanel");
-            changed |= add("ScrollViewer");
-            changed |= add("TextBlock");
-            changed |= add("TextBox");
-            changed |= add("CheckBox");
-            changed |= add("Button");
-        }
-        if (has("CodeEditorView") || has("NodeGraphCanvas")) {
-            changed |= add("Control");
-            changed |= add("CustomDrawElement");
         }
     }
 }

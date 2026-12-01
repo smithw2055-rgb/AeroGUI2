@@ -26,6 +26,9 @@ public:
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
     [[nodiscard]] static std::unique_ptr<IDisplaySurface> CreateCocoaSurface();
 #endif
+#if defined(__EMSCRIPTEN__)
+    [[nodiscard]] static std::unique_ptr<IDisplaySurface> CreateEmscriptenSurface();
+#endif
 };
 
 } // namespace aero

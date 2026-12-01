@@ -1,0 +1,7 @@
+{
+  "name": "Aero.UI.Toolkit",
+  "version": "3.0.0",
+  "description": "AeroGUI official extension toolkit: Behaviors, Triggers, Actions, Navigation, DragDrop, RichText, RiveControl, and MediaElement",
+  "sources": ["src"],
+  "resources": "Resources"
+}

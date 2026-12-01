@@ -22,11 +22,13 @@
 #endif
 #include <realscript/semantic/Semantic.h>
 
-#include "aero/core/ArbcCodec.hpp"
+#include "aero/asset/AeroResourcePack.hpp"
 #include "aero/core/ArbcCodec.hpp"
 #include "aero/core/StringUtils.hpp"
 #include "aero/render/FontAtlas.hpp"
 #include "aero/render/ImageAtlas.hpp"
+#include "aero/runtime/AssemblyRuntimeRegistry.hpp"
+#include "aero/visual/NativeXmlDomBridge.hpp"
 #include "aero/visual/VisualHostBindings.hpp"
 
 #ifdef _WIN32
@@ -85,11 +87,132 @@ namespace {
     return DecodeArbcBundle(data, size, outModules, /*allowSingleModuleFallback=*/true, &outError);
 }
 
+void RegisterMountedPackAssetsIntoStore(
+    const AeroResourcePackView& pack,
+    UIResourceStore* store,
+    std::string_view scopePrefix = {}) {
+    if (!store) {
+        return;
+    }
+    const std::uint32_t count = pack.EntryCount();
+    const AeroResourceEntry* entries = pack.EntriesData();
+    if (!entries || count == 0u) {
+        return;
+    }
+    if (scopePrefix.empty() && (pack.Flags() & AeroResPackFlag_HasSampleCatalog) != 0u) {
+        return;
+    }
+
+    std::string lowerScopeSlash;
+    if (!scopePrefix.empty()) {
+        lowerScopeSlash.reserve(scopePrefix.size() + 1u);
+        for (char ch : scopePrefix) {
+            if (ch == '\\') ch = '/';
+            else if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            lowerScopeSlash.push_back(ch);
+        }
+        if (!lowerScopeSlash.empty() && lowerScopeSlash.back() != '/') {
+            lowerScopeSlash.push_back('/');
+        }
+    }
+    auto matchesScope = [&](std::string_view entryUri) noexcept -> bool {
+        if (lowerScopeSlash.empty()) {
+            return true;
+        }
+        if (entryUri.size() >= lowerScopeSlash.size() &&
+            aero::str::EqualsIgnoreCase(entryUri.substr(0u, lowerScopeSlash.size()), lowerScopeSlash)) {
+            return true;
+        }
+        if (entryUri.size() >= 6u &&
+            aero::str::EqualsIgnoreCase(entryUri.substr(0u, 6u), "Theme/")) {
+            return true;
+        }
+        return false;
+    };
+
+    struct FontRef {
+        std::string uri;
+        const AeroResourceEntry* entry = nullptr;
+    };
+    std::vector<FontRef> fontRefs;
+    std::unordered_set<std::uint64_t> seenFontOffsets;
+    std::unordered_set<std::uint64_t> seenMtsdfOffsets;
+
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        const AeroResourceEntry& e = entries[i];
+        const std::string_view eUri = pack.EntryUri(e);
+        if (!matchesScope(eUri)) {
+            continue;
+        }
+        if (e.kind == static_cast<std::uint8_t>(AeroResKind::Font)) {
+            if (seenFontOffsets.insert(e.payloadOffset).second) {
+                fontRefs.push_back(FontRef{std::string(eUri), &e});
+            }
+        } else if (e.kind == static_cast<std::uint8_t>(AeroResKind::MtsdfPack)) {
+            if (seenMtsdfOffsets.insert(e.payloadOffset).second) {
+                const std::uint8_t* ptr = nullptr;
+                std::size_t sz = 0u;
+                std::vector<std::uint8_t> decoded;
+                if (!pack.TryGetZeroCopyPayload(e, ptr, sz)) {
+                    if (pack.ExtractPayload(e, decoded)) {
+                        ptr = decoded.data();
+                        sz = decoded.size();
+                    }
+                }
+                if (ptr && sz > 0u) {
+                    std::vector<AxbMtsdfPathEntry> mtsdfEntries;
+                    if (DecodeMtsdfPackPayload(ptr, sz, mtsdfEntries)) {
+                        for (const auto& me : mtsdfEntries) {
+                            store->RegisterMtsdfPath(me);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!fontRefs.empty()) {
+        auto isRegular = [](const std::string& p) {
+            return p.find("Regular") != std::string::npos || p.find("regular") != std::string::npos;
+        };
+        std::sort(fontRefs.begin(), fontRefs.end(), [&](const FontRef& a, const FontRef& b) {
+            const bool aReg = isRegular(a.uri);
+            const bool bReg = isRegular(b.uri);
+            if (aReg != bReg) return !aReg;
+            return a.uri < b.uri;
+        });
+        FontAtlas& fonts = store->Fonts();
+        for (const auto& fr : fontRefs) {
+            const std::uint8_t* ptr = nullptr;
+            std::size_t sz = 0u;
+            std::vector<std::uint8_t> decoded;
+            if (!pack.TryGetZeroCopyPayload(*fr.entry, ptr, sz)) {
+                if (pack.ExtractPayload(*fr.entry, decoded)) {
+                    ptr = decoded.data();
+                    sz = decoded.size();
+                }
+            }
+            if (ptr && sz > 0u) {
+                (void)fonts.LoadTrueTypeFontFromMemory(ptr, sz);
+            }
+        }
+        if (fonts.DefaultFontFamily().empty()) {
+            if (fonts.HasFontFamily("PT Root UI")) {
+                fonts.SetDefaultFontFamily("PT Root UI");
+            } else if (fonts.HasFontFamily("Roboto")) {
+                fonts.SetDefaultFontFamily("Roboto");
+            }
+        }
+    }
+}
+
 } // namespace
 
 AeroAppHost::AeroAppHost(const AeroAppHostConfig& config)
     : config_(config)
     , resourceStore_(std::make_shared<UIResourceStore>())
+    , hostFileStreamProvider_()
+    , packStreamProvider_(&AeroResourceRegistry::Global(), &hostFileStreamProvider_)
     , domains_()
     , world_(&domains_.nativeHandles(), resourceStore_.get(), &domains_.uiHeap())
     , drawBuffer_()
@@ -101,6 +224,7 @@ AeroAppHost::AeroAppHost(const AeroAppHostConfig& config)
     , windowHost_()
     , bindings_(std::make_shared<BindingRegistry>()) {
     ViewConfig vc{};
+    resourceStore_->SetStreamProvider(&packStreamProvider_);
     vc.resourceStore = resourceStore_;
     vc.viewportWidth = std::max<std::uint32_t>(1u, config_.viewportWidth);
     vc.viewportHeight = std::max<std::uint32_t>(1u, config_.viewportHeight);
@@ -123,6 +247,7 @@ void AeroAppHost::RegisterAssetDirectoryInternal(std::string_view dir) {
     const bool alreadyAdded = std::find(existing.begin(), existing.end(), dirStr) != existing.end();
     resourceStore_->AddAssetSearchDirectory(dirStr);
     resourceStore_->Images().AddSearchDirectory(dirStr);
+    hostFileStreamProvider_.AddSearchDirectory(dirStr);
     if (alreadyAdded) {
         return;
     }
@@ -201,7 +326,322 @@ void AeroAppHost::SetLastErrorMessage(std::string message) {
     lastError_ = std::move(message);
 }
 
+bool AeroAppHost::MountResourcePackFile(
+    const std::filesystem::path& packPath,
+    std::string_view assemblyAlias,
+    bool isAppPrimaryPack) {
+    std::string err;
+    auto view = AeroResourcePackView::MountFromFile(packPath, &err);
+    if (!view) {
+        lastError_ = err.empty() ? ("Failed to mount ARPK file: " + packPath.generic_string()) : std::move(err);
+        return false;
+    }
+    RegisterMountedPackAssetsIntoStore(*view, resourceStore_.get());
+    AeroResourceRegistry::Global().MountPack(std::move(view), assemblyAlias, isAppPrimaryPack, this);
+    return true;
+}
+
+bool AeroAppHost::MountResourcePackMemory(
+    const std::uint8_t* data,
+    std::size_t size,
+    std::string_view assemblyAlias,
+    bool isAppPrimaryPack) {
+    std::string err;
+    std::shared_ptr<const void> pin;
+    const std::uint8_t* mountPtr = data;
+    if ((reinterpret_cast<std::uintptr_t>(data) & 3u) != 0u && data != nullptr && size > 0u) {
+        auto alignedCopy = std::make_shared<std::vector<std::uint8_t>>(data, data + size);
+        mountPtr = alignedCopy->data();
+        pin = alignedCopy;
+    }
+    auto view = AeroResourcePackView::MountFromMemory(mountPtr, size, std::move(pin), &err);
+    if (!view) {
+        lastError_ = err.empty() ? "Failed to mount in-memory ARPK resource pack" : std::move(err);
+        return false;
+    }
+    RegisterMountedPackAssetsIntoStore(*view, resourceStore_.get());
+    AeroResourceRegistry::Global().MountPack(std::move(view), assemblyAlias, isAppPrimaryPack, this);
+    return true;
+}
+
+bool AeroAppHost::LoadAssemblyDll(const std::filesystem::path& dllPath) {
+    std::string err;
+    auto loaded = AssemblyRuntimeRegistry::Global().LoadAssemblyDll(dllPath, &err);
+    if (!loaded) {
+        lastError_ = err.empty() ? ("Failed to load Assembly DLL: " + dllPath.generic_string()) : std::move(err);
+        return false;
+    }
+    if (loaded->resourcePack) {
+        RegisterMountedPackAssetsIntoStore(*loaded->resourcePack, resourceStore_.get());
+    }
+    return true;
+}
+
+bool AeroAppHost::ListSamplesInAssemblyDll(
+    const std::filesystem::path& dllPath,
+    std::vector<AeroSampleCatalogEntry>& outSamples,
+    std::string* outError) {
+    outSamples.clear();
+    std::string err;
+    auto loaded = AssemblyRuntimeRegistry::Global().LoadAssemblyDll(dllPath, &err);
+    if (!loaded) {
+        if (outError) {
+            *outError = err.empty()
+                ? ("Failed to load Assembly DLL: " + dllPath.generic_string())
+                : std::move(err);
+        }
+        return false;
+    }
+    if (!loaded->resourcePack) {
+        if (outError) {
+            *outError = "Assembly DLL '" + loaded->assemblyName + "' has no .aerors resource pack";
+        }
+        return false;
+    }
+    const AeroResourceEntry* catEntry = loaded->resourcePack->FindEntry(kAeroSampleCatalogPackUri);
+    if (!catEntry) {
+        if (outError) {
+            *outError = "Assembly DLL '" + loaded->assemblyName + "' does not contain a multi-sample catalog";
+        }
+        return false;
+    }
+    const std::uint8_t* ptr = nullptr;
+    std::size_t sz = 0u;
+    std::vector<std::uint8_t> decoded;
+    if (!loaded->resourcePack->TryGetZeroCopyPayload(*catEntry, ptr, sz)) {
+        if (!loaded->resourcePack->ExtractPayload(*catEntry, decoded)) {
+            if (outError) *outError = "Failed to read sample catalog payload";
+            return false;
+        }
+        ptr = decoded.data();
+        sz = decoded.size();
+    }
+    const std::string_view tsv(reinterpret_cast<const char*>(ptr), sz);
+    if (!DecodeSampleCatalogTsv(tsv, outSamples)) {
+        if (outError) *outError = "Sample catalog in '" + loaded->assemblyName + "' is empty or malformed";
+        return false;
+    }
+    return true;
+}
+
+bool AeroAppHost::LoadSampleFromAssemblyDll(
+    const std::filesystem::path& dllPath,
+    std::string_view sampleNameOrId,
+    std::string_view stdlibDllPath,
+    std::string_view entryOverride) {
+    lastDllLoadMetrics_ = AeroDllLoadMetrics{};
+
+    const auto tAsm0 = std::chrono::steady_clock::now();
+    std::string asmErr;
+    auto loadedAsm = AssemblyRuntimeRegistry::Global().LoadAssemblyDll(dllPath, &asmErr);
+    const double asmLoadMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tAsm0).count();
+    if (!loadedAsm) {
+        lastError_ = asmErr.empty()
+            ? ("Failed to load sample Assembly DLL: " + dllPath.generic_string())
+            : std::move(asmErr);
+        return false;
+    }
+
+    // Locate and load Aero.Stdlib DLL for its LazyBytecodeBundle
+    const auto tStd0 = std::chrono::steady_clock::now();
+    std::shared_ptr<const LoadedAeroAssembly> stdlibAsm;
+    std::string stdErr;
+    if (!stdlibDllPath.empty()) {
+        stdlibAsm = AssemblyRuntimeRegistry::Global().LoadAssemblyDll(
+            std::filesystem::path(stdlibDllPath), &stdErr);
+    } else {
+        stdlibAsm = AssemblyRuntimeRegistry::Global().FindLoadedByName("Aero.Stdlib");
+        if (!stdlibAsm && dllPath.has_parent_path()) {
+            AssemblyRuntimeRegistry::Global().AddAssemblySearchDirectory(
+                dllPath.parent_path().generic_string());
+        }
+        if (!stdlibAsm) {
+            stdlibAsm = AssemblyRuntimeRegistry::Global().LoadAssemblyDll(
+                std::filesystem::path("aerogui_stdlib"), &stdErr);
+        }
+    }
+    const double stdLoadMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tStd0).count();
+    if (!stdlibAsm || !stdlibAsm->lazyBytecodeBundle) {
+        lastError_ = "LoadSampleFromAssemblyDll: unable to load aerogui_stdlib DLL" +
+            (stdErr.empty() ? std::string{} : (": " + stdErr));
+        return false;
+    }
+
+    std::vector<rs_bc::Module> userModules;
+    std::string preferredRootClass;
+    std::string activeSampleId;
+
+    const AeroResourceEntry* catEntry = loadedAsm->resourcePack
+        ? loadedAsm->resourcePack->FindEntry(kAeroSampleCatalogPackUri)
+        : nullptr;
+
+    if (catEntry != nullptr) {
+        const std::uint8_t* catPtr = nullptr;
+        std::size_t catSz = 0u;
+        std::vector<std::uint8_t> catDecoded;
+        if (!loadedAsm->resourcePack->TryGetZeroCopyPayload(*catEntry, catPtr, catSz)) {
+            if (loadedAsm->resourcePack->ExtractPayload(*catEntry, catDecoded)) {
+                catPtr = catDecoded.data();
+                catSz = catDecoded.size();
+            }
+        }
+        std::vector<AeroSampleCatalogEntry> catalog;
+        if (!catPtr || !DecodeSampleCatalogTsv(
+                std::string_view(reinterpret_cast<const char*>(catPtr), catSz), catalog)) {
+            lastError_ = "LoadSampleFromAssemblyDll: corrupted sample catalog in '" +
+                         loadedAsm->assemblyName + "'";
+            return false;
+        }
+
+        auto normalizeQuery = [](std::string_view q) {
+            std::string s(str::Trim(q));
+            std::replace(s.begin(), s.end(), '\\', '/');
+            while (s.size() >= 2u && s[0] == '.' && s[1] == '/') s.erase(0u, 2u);
+            while (!s.empty() && s.front() == '/') s.erase(0u, 1u);
+            while (!s.empty() && s.back() == '/') s.pop_back();
+            if (s.size() > 8u && str::EqualsIgnoreCase(std::string_view(s).substr(0u, 8u), "samples/")) {
+                s.erase(0u, 8u);
+            }
+            return s;
+        };
+        auto stripLeadingIndex = [](std::string_view shortName) -> std::string_view {
+            std::size_t p = 0u;
+            while (p < shortName.size() && shortName[p] >= '0' && shortName[p] <= '9') {
+                ++p;
+            }
+            if (p > 0u && p < shortName.size() && shortName[p] == '_') {
+                return shortName.substr(p + 1u);
+            }
+            return shortName;
+        };
+
+        const std::string query = normalizeQuery(sampleNameOrId.empty() ? entryOverride : sampleNameOrId);
+        const AeroSampleCatalogEntry* matched = nullptr;
+        if (query.empty()) {
+            if (catalog.size() == 1u) {
+                matched = &catalog.front();
+            } else {
+                std::ostringstream oss;
+                oss << "Assembly '" << loadedAsm->assemblyName << "' contains " << catalog.size()
+                    << " samples; pass --sample <Name> (or --list-samples). Available samples: ";
+                for (std::size_t i = 0u; i < catalog.size() && i < 10u; ++i) {
+                    if (i > 0u) oss << ", ";
+                    oss << catalog[i].sampleId;
+                }
+                if (catalog.size() > 10u) oss << ", ...";
+                lastError_ = oss.str();
+                return false;
+            }
+        } else {
+            for (const auto& item : catalog) {
+                if (str::EqualsIgnoreCase(item.sampleId, query)) {
+                    matched = &item;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (const auto& item : catalog) {
+                    if (str::EqualsIgnoreCase(item.shortName, query) ||
+                        str::EqualsIgnoreCase(stripLeadingIndex(item.shortName), query) ||
+                        (!item.rootClassName.empty() && str::EqualsIgnoreCase(item.rootClassName, query))) {
+                        matched = &item;
+                        break;
+                    }
+                }
+            }
+            if (!matched) {
+                lastError_ = "Sample '" + query + "' not found in '" + loadedAsm->assemblyName +
+                             "' (run with --list-samples to view all " + std::to_string(catalog.size()) +
+                             " packaged samples)";
+                return false;
+            }
+        }
+
+        activeSampleId = matched->sampleId;
+        preferredRootClass = matched->rootClassName;
+        if (!matched->windowTitle.empty() && config_.windowTitle == "AeroGUI 3.0") {
+            config_.windowTitle = matched->windowTitle;
+        }
+
+        const std::string arbcUri = MakeSampleProgramArbcUri(activeSampleId);
+        const AeroResourceEntry* arbcEntry = loadedAsm->resourcePack->FindEntry(arbcUri);
+        if (!arbcEntry) {
+            lastError_ = "Missing precompiled bytecode entry '" + arbcUri + "' in '" +
+                         loadedAsm->assemblyName + "'";
+            return false;
+        }
+        const std::uint8_t* bcPtr = nullptr;
+        std::size_t bcSz = 0u;
+        std::vector<std::uint8_t> bcDecoded;
+        if (!loadedAsm->resourcePack->TryGetZeroCopyPayload(*arbcEntry, bcPtr, bcSz)) {
+            if (loadedAsm->resourcePack->ExtractPayload(*arbcEntry, bcDecoded)) {
+                bcPtr = bcDecoded.data();
+                bcSz = bcDecoded.size();
+            }
+        }
+        std::string bcErr;
+        if (!bcPtr || !DecodeArbcBundle(bcPtr, bcSz, userModules, /*allowSingleModuleFallback=*/true, &bcErr)) {
+            lastError_ = "Failed to decode sample bytecode '" + arbcUri + "': " + bcErr;
+            return false;
+        }
+
+        AeroResourceRegistry::Global().SetActiveScopePrefix(activeSampleId);
+        RegisterMountedPackAssetsIntoStore(*loadedAsm->resourcePack, resourceStore_.get(), activeSampleId);
+    } else {
+        // Standard single-app / extension Assembly DLL
+        if (loadedAsm->extensionModules.empty()) {
+            lastError_ = "Assembly DLL '" + loadedAsm->assemblyName + "' contains no executable bytecode modules";
+            return false;
+        }
+        userModules = loadedAsm->extensionModules;
+        activeSampleId = loadedAsm->assemblyName;
+        AeroResourceRegistry::Global().SetActiveScopePrefix({});
+        if (loadedAsm->resourcePack) {
+            RegisterMountedPackAssetsIntoStore(*loadedAsm->resourcePack, resourceStore_.get());
+        }
+    }
+
+    AssemblyRuntimeRegistry::Global().AppendLoadedExtensionModules(userModules);
+
+    const auto tLink0 = std::chrono::steady_clock::now();
+    rs_rt::RuntimeError linkErr{};
+    auto linked = ProgramImage::linkLayered(
+        stdlibAsm->lazyBytecodeBundle,
+        std::move(userModules),
+        linkErr,
+        /*verifyUserModules=*/false);
+    const double linkMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tLink0).count();
+    if (!linked.has_value()) {
+        lastError_ = "ProgramImage::linkLayered failed for '" + activeSampleId + "': " + linkErr.message;
+        return false;
+    }
+    linked->compactForRuntime();
+
+    lastDllLoadMetrics_.usedSampleDll = true;
+    lastDllLoadMetrics_.assemblyName = loadedAsm->assemblyName;
+    lastDllLoadMetrics_.sampleId = activeSampleId;
+    lastDllLoadMetrics_.sampleDllLoadMs = asmLoadMs > 0.0 ? asmLoadMs : loadedAsm->loadMs;
+    lastDllLoadMetrics_.stdlibDllLoadMs = stdLoadMs > 0.0 ? stdLoadMs : stdlibAsm->loadMs;
+    lastDllLoadMetrics_.linkMs = linkMs;
+
+    return LoadProgramImageInternal(
+        std::make_shared<const ProgramImage>(std::move(*linked)),
+        entryOverride,
+        preferredRootClass);
+}
+
+void AeroAppHost::UnmountHostResourcePacks() noexcept {
+    UnmountPinnedBamlStreamsByOwner(this);
+    AeroResourceRegistry::Global().SetActiveScopePrefix({});
+    AeroResourceRegistry::Global().UnmountByOwner(this);
+    activeProgramBackingPin_.reset();
+}
+
 AeroAppHost::~AeroAppHost() {
+    UnmountHostResourcePacks();
     Shutdown();
     SetDevCompileResultOpaque(nullptr, nullptr);
 }
@@ -299,6 +739,7 @@ bool AeroAppHost::InitializeRuntime() {
 
     NativeWindowConfig winCfg{};
     winCfg.title = config_.windowTitle;
+    winCfg.canvasSelector = config_.canvasSelector.empty() ? "#canvas" : config_.canvasSelector;
     winCfg.width = std::max<std::uint32_t>(1u, config_.viewportWidth);
     winCfg.height = std::max<std::uint32_t>(1u, config_.viewportHeight);
     winCfg.clearColor = config_.clearColor;
@@ -387,6 +828,14 @@ std::string AeroAppHost::ResolveSoundAssetPath(std::string_view uri) const {
         return {};
     }
 
+#if defined(__EMSCRIPTEN__)
+    // Under Emscripten (-sFILESYSTEM=0), never probe/write host filesystem temp files;
+    // return an in-memory ARPK URI directly when present in mounted packs.
+    if (packStreamProvider_.Exists(clean)) {
+        return "arpk://" + clean;
+    }
+    return {};
+#else
     std::error_code ec;
     const std::filesystem::path directRaw{std::string(uri)};
     if (directRaw.is_absolute() && std::filesystem::is_regular_file(directRaw, ec)) {
@@ -419,7 +868,50 @@ std::string AeroAppHost::ResolveSoundAssetPath(std::string_view uri) const {
             }
         }
     }
+
+    // Fallback to mounted ARPK / Assembly .aerors audio streams when running without loose files
+    if (auto stream = packStreamProvider_.OpenRead(clean)) {
+        if (config_.headless) {
+            return "arpk://" + clean;
+        }
+        const std::uint8_t* viewPtr = stream->TryDataView();
+        const std::size_t viewSz = stream->Size();
+        if (viewSz > 0u && viewSz <= 16u * 1024u * 1024u) {
+            std::vector<std::uint8_t> scratch;
+            if (!viewPtr) {
+                scratch.resize(viewSz);
+                if (stream->Read(scratch.data(), viewSz) == viewSz) {
+                    viewPtr = scratch.data();
+                }
+            }
+            if (viewPtr != nullptr) {
+                std::uint64_t h = 14695981039346656037ULL;
+                for (std::size_t i = 0u; i < viewSz; ++i) {
+                    h ^= static_cast<std::uint64_t>(viewPtr[i]);
+                    h *= 1099511628211ULL;
+                }
+                char hexBuf[24]{};
+                std::snprintf(hexBuf, sizeof(hexBuf), "%016llx", static_cast<unsigned long long>(h));
+                const std::string ext = relPath.extension().string();
+                const std::filesystem::path cacheDir =
+                    std::filesystem::temp_directory_path(ec) / "AeroGUI2" / "audio_cache";
+                std::filesystem::create_directories(cacheDir, ec);
+                const std::filesystem::path cachedAudio = cacheDir / (std::string(hexBuf) + ext);
+                if (!std::filesystem::is_regular_file(cachedAudio, ec)) {
+                    std::ofstream ofs(cachedAudio, std::ios::binary | std::ios::trunc);
+                    if (ofs.is_open()) {
+                        ofs.write(reinterpret_cast<const char*>(viewPtr), static_cast<std::streamsize>(viewSz));
+                    }
+                }
+                if (std::filesystem::is_regular_file(cachedAudio, ec)) {
+                    return cachedAudio.lexically_normal().string();
+                }
+            }
+        }
+        return "arpk://" + clean;
+    }
     return {};
+#endif
 }
 
 void AeroAppHost::ResetLoadedProgramState() noexcept {
@@ -495,10 +987,6 @@ void AeroAppHost::ResolveDispatchSymbols() {
     symbols_.applyTemplateSubtree = find("UIElement::ApplyTemplateSubtree");
     symbols_.ensureLoadedSubtree = find("UIElement::EnsureLoadedSubtree");
     symbols_.popupSetOverlayHost = find("PopupService::SetOverlayHost");
-    symbols_.registerWorkbenchFactories = find("Aero.UI::__RegisterWorkbenchXamlFactories");
-    if (symbols_.registerWorkbenchFactories == 0u) {
-        symbols_.registerWorkbenchFactories = find("__RegisterWorkbenchXamlFactories");
-    }
     symbols_.registerCompiledXamlCatalog = find("__AeroCompiledXamlCatalogInit::RegisterAll");
 }
 
@@ -520,14 +1008,59 @@ bool AeroAppHost::LoadProgramImageBytes(
     std::size_t size,
     std::string_view entryClassOrFn,
     std::string_view preferredEntryClass) {
-    std::vector<rs_bc::Module> modules;
+    ArbcDecodedContainer container;
     std::string decodeErr;
-    if (!DecodeProgramBundleBytes(data, size, modules, decodeErr)) {
+    if (!DecodeArbcContainer(data, size, container, /*allowSingleModuleFallback=*/true, &decodeErr)) {
         lastError_ = std::move(decodeErr);
         return false;
     }
+    if (container.embeddedArpkData != nullptr && container.embeddedArpkSize > 0u) {
+        std::shared_ptr<const void> arpkPin = activeProgramBackingPin_;
+        const std::uint8_t* mountPtr = container.embeddedArpkData;
+        if (!arpkPin || (reinterpret_cast<std::uintptr_t>(mountPtr) & 3u) != 0u) {
+            auto ownedSlice = std::make_shared<std::vector<std::uint8_t>>(
+                container.embeddedArpkData, container.embeddedArpkData + container.embeddedArpkSize);
+            mountPtr = ownedSlice->data();
+            arpkPin = ownedSlice;
+        }
+        std::string arpkErr;
+        auto packView = AeroResourcePackView::MountFromMemory(
+            mountPtr, container.embeddedArpkSize, std::move(arpkPin), &arpkErr);
+        if (!packView) {
+            lastError_ = "LoadProgramImageBytes: invalid embedded ARPK section: " + arpkErr;
+            return false;
+        }
+        RegisterMountedPackAssetsIntoStore(*packView, resourceStore_.get());
+        AeroResourceRegistry::Global().MountPack(std::move(packView), {}, /*isAppPrimaryPack=*/true, this);
+    }
+    for (const auto& depAsm : container.assemblyDependencies) {
+        if (!depAsm.empty() && !AssemblyRuntimeRegistry::Global().FindLoadedByName(depAsm)) {
+            std::string depErr;
+            auto loadedDep = AssemblyRuntimeRegistry::Global().LoadAssemblyDll(std::filesystem::path(depAsm), &depErr);
+            if (!loadedDep) {
+                std::string safeInit = "__AeroAssemblyInit_";
+                for (char c : depAsm) {
+                    safeInit.push_back(((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) ? c : '_');
+                }
+                bool selfContained = false;
+                for (const auto& cm : container.modules) {
+                    if (cm.name == depAsm || cm.name == safeInit) {
+                        selfContained = true;
+                        break;
+                    }
+                }
+                if (!selfContained) {
+                    lastError_ = "LoadProgramImageBytes: missing required Assembly '" + depAsm + "': " + depErr;
+                    return false;
+                }
+            } else if (loadedDep->resourcePack) {
+                RegisterMountedPackAssetsIntoStore(*loadedDep->resourcePack, resourceStore_.get());
+            }
+        }
+    }
+    AssemblyRuntimeRegistry::Global().AppendLoadedExtensionModules(container.modules);
     rs_rt::RuntimeError linkErr{};
-    auto linked = ProgramImage::link(std::move(modules), linkErr, /*verifyModules=*/false);
+    auto linked = ProgramImage::link(std::move(container.modules), linkErr, /*verifyModules=*/false);
     if (!linked.has_value()) {
         lastError_ = "ProgramImage::link failed: " + linkErr.message;
         return false;
@@ -542,23 +1075,14 @@ bool AeroAppHost::LoadProgramImageFile(
     const std::filesystem::path& filePath,
     std::string_view entryClassOrFn,
     std::string_view preferredEntryClass) {
-    std::ifstream in(filePath, std::ios::binary | std::ios::ate);
-    if (!in.is_open()) {
-        lastError_ = "LoadProgramImageFile: cannot open file: " + filePath.string();
+    std::string mapErr;
+    auto mapped = MappedReadOnlyFile::Open(filePath, &mapErr);
+    if (!mapped || mapped->Size() == 0u) {
+        lastError_ = "LoadProgramImageFile: " + (mapErr.empty() ? ("cannot open " + filePath.string()) : mapErr);
         return false;
     }
-    const std::streamoff endPos = in.tellg();
-    if (endPos <= 0) {
-        lastError_ = "LoadProgramImageFile: empty bytecode file: " + filePath.string();
-        return false;
-    }
-    in.seekg(0, std::ios::beg);
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(endPos));
-    if (!in.read(reinterpret_cast<char*>(bytes.data()), endPos)) {
-        lastError_ = "LoadProgramImageFile: failed reading file: " + filePath.string();
-        return false;
-    }
-    return LoadProgramImageBytes(bytes.data(), bytes.size(), entryClassOrFn, preferredEntryClass);
+    activeProgramBackingPin_ = mapped;
+    return LoadProgramImageBytes(mapped->Data(), mapped->Size(), entryClassOrFn, preferredEntryClass);
 }
 
 bool AeroAppHost::LoadProgramImageInternal(
@@ -989,19 +1513,27 @@ bool AeroAppHost::InstantiateAndMountEntry(std::string_view entryHint) {
     }
     domains_.setActiveDomain(DomainKind::UiPresentation);
 
-    if (symbols_.registerWorkbenchFactories != 0u) {
-        (void)InvokeSymbol(
-            symbols_.registerWorkbenchFactories,
-            rs_rt::ValueSpan{},
-            nullptr,
-            DomainKind::UiPresentation);
-    }
     if (symbols_.registerCompiledXamlCatalog != 0u) {
         (void)InvokeSymbol(
             symbols_.registerCompiledXamlCatalog,
             rs_rt::ValueSpan{},
             nullptr,
             DomainKind::UiPresentation);
+    }
+    if (programImage_) {
+        for (const auto& mod : programImage_->modules()) {
+            if (mod.name.rfind("__AeroAssemblyInit_", 0u) == 0u) {
+                const SymbolId initSym = FindBytecodeFunctionSymbol(
+                    *programImage_, mod.name + "::RegisterAll");
+                if (initSym != 0u) {
+                    (void)InvokeSymbol(
+                        initSym,
+                        rs_rt::ValueSpan{},
+                        nullptr,
+                        DomainKind::UiPresentation);
+                }
+            }
+        }
     }
 
     auto tryInvokeCandidateFn = [&](SymbolId fnId, ObjectRef& outObj) -> bool {

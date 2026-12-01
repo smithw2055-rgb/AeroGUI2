@@ -97,6 +97,37 @@ public:
         RasterizedPathMaskEntry& outEntry,
         std::uint64_t groupHash = 0u);
 
+    [[nodiscard]] bool TouchCachedPathMasks(
+        const std::uint64_t* keys,
+        std::size_t count) noexcept;
+
+    [[nodiscard]] bool StoreCachedAlpha8PathMask(
+        std::uint64_t key,
+        std::uint32_t texW,
+        std::uint32_t texH,
+        float u0,
+        float v0,
+        float u1,
+        float v1,
+        std::vector<std::uint8_t>&& alpha8,
+        RasterizedPathMaskEntry& outEntry,
+        std::uint64_t groupHash = 0u,
+        bool allowSharedAtlasPack = true,
+        bool isDynamicSingleSlot = false);
+
+    [[nodiscard]] bool StoreCachedRgbaSprite(
+        std::uint64_t key,
+        std::uint32_t texW,
+        std::uint32_t texH,
+        float u0,
+        float v0,
+        float u1,
+        float v1,
+        std::vector<std::uint8_t>&& rgba8,
+        RasterizedPathMaskEntry& outEntry,
+        std::uint64_t groupHash = 0u,
+        bool isDynamicSingleSlot = true);
+
     [[nodiscard]] bool GetOrRasterizePathMask(
         std::uint64_t pathHash,
         std::string_view pathData,

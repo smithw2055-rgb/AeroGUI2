@@ -12,7 +12,10 @@
 #if defined(__EMSCRIPTEN__) || defined(AERO_BUILD_PORTABLE_WEBGL2)
 #include "aero/render/rhi/WebGl2RenderDevice.hpp"
 #endif
-#if defined(__EMSCRIPTEN__) || defined(AERO_BUILD_PORTABLE_WEBGPU)
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/html5_webgl.h>
+#endif
+#if defined(AERO_HAS_WEBGPU_RHI) || defined(AERO_BUILD_PORTABLE_WEBGPU)
 #include "aero/render/rhi/WebGpuRenderDevice.hpp"
 #endif
 
@@ -308,6 +311,7 @@ public:
         pfd.iPixelType = PFD_TYPE_RGBA;
         pfd.cColorBits = 32;
         pfd.cAlphaBits = 8;
+        pfd.cStencilBits = 8;
         const int pf = ChoosePixelFormat(targetHdc, &pfd);
         if (pf == 0 || SetPixelFormat(targetHdc, pf, &pfd) == FALSE) {
             diagnostics_ = "Win32 OpenGL SetPixelFormat failed.";
@@ -2089,7 +2093,222 @@ private:
 };
 #endif
 
-#if defined(__EMSCRIPTEN__) || defined(AERO_BUILD_PORTABLE_WEBGPU)
+#if defined(__EMSCRIPTEN__)
+class WebGl2RenderContext final : public IRenderContext {
+public:
+    ~WebGl2RenderContext() override { Shutdown(); }
+
+    bool Initialize(const RenderContextConfig& config, std::string* outDiag) override {
+        Shutdown();
+        surface_ = config.surface;
+        isWindowed_ = (surface_ != nullptr && surface_->NativeHandle().IsWindowed());
+        const bool useSurfaceSize = isWindowed_;
+        const std::uint32_t targetW = useSurfaceSize
+            ? surface_->Width()
+            : (config.width > 0u ? config.width : (surface_ ? surface_->Width() : 1u));
+        const std::uint32_t targetH = useSurfaceSize
+            ? surface_->Height()
+            : (config.height > 0u ? config.height : (surface_ ? surface_->Height() : 1u));
+        width_ = std::max<std::uint32_t>(1u, targetW);
+        height_ = std::max<std::uint32_t>(1u, targetH);
+        outputEncoding_ = config.outputEncoding;
+        paperWhiteNits_ = config.paperWhiteNits;
+
+        const char* selector =
+            (surface_ && surface_->NativeHandle().canvasSelector && surface_->NativeHandle().canvasSelector[0] != '\0')
+                ? surface_->NativeHandle().canvasSelector
+                : "#canvas";
+        canvasSelector_ = selector;
+
+        EmscriptenWebGLContextAttributes attrs{};
+        emscripten_webgl_init_context_attributes(&attrs);
+        attrs.majorVersion = 2;
+        attrs.minorVersion = 0;
+        attrs.alpha = EM_TRUE;
+        attrs.depth = EM_FALSE;
+        attrs.stencil = EM_TRUE;
+        attrs.antialias = EM_TRUE;
+        attrs.premultipliedAlpha = EM_TRUE;
+        attrs.preserveDrawingBuffer = EM_FALSE;
+        attrs.powerPreference = EM_WEBGL_POWER_PREFERENCE_HIGH_PERFORMANCE;
+
+        webglCtx_ = emscripten_webgl_create_context(canvasSelector_.c_str(), &attrs);
+        if (webglCtx_ <= 0) {
+            diagnostics_ = "WebGl2RenderContext: emscripten_webgl_create_context failed for '" + canvasSelector_ + "'.";
+            Shutdown();
+            if (outDiag) *outDiag = diagnostics_;
+            return false;
+        }
+        if (emscripten_webgl_make_context_current(webglCtx_) != EMSCRIPTEN_RESULT_SUCCESS) {
+            diagnostics_ = "WebGl2RenderContext: emscripten_webgl_make_context_current failed.";
+            Shutdown();
+            if (outDiag) *outDiag = diagnostics_;
+            return false;
+        }
+
+        device_ = std::make_shared<WebGl2RenderDevice>();
+        WebGl2RenderDeviceConfig devCfg{};
+        devCfg.saveAndRestoreState = false;
+        if (!device_->Initialize(devCfg)) {
+            diagnostics_ = "WebGl2RenderContext: WebGl2RenderDevice::Initialize failed: " +
+                           std::string(device_->LastDiagnostics());
+            Shutdown();
+            if (outDiag) *outDiag = diagnostics_;
+            return false;
+        }
+
+        EnsureFrameTarget();
+        const RenderTargetHandle activeTarget = isWindowed_ ? externalBackbufferRt_ : offscreenBackbufferRt_;
+        if (!activeTarget.IsValid()) {
+            diagnostics_ = "WebGl2RenderContext: failed to create frame RenderTarget.";
+            Shutdown();
+            if (outDiag) *outDiag = diagnostics_;
+            return false;
+        }
+
+        initialized_ = true;
+        diagnostics_ = "WebGl2RenderContext initialized (" + canvasSelector_ + ").";
+        if (outDiag) *outDiag = diagnostics_;
+        return true;
+    }
+
+    void Shutdown() noexcept override {
+        MakeContextCurrent();
+        if (device_) {
+            if (externalBackbufferRt_.IsValid()) {
+                device_->DestroyRenderTarget(externalBackbufferRt_);
+                externalBackbufferRt_ = RenderTargetHandle::Invalid();
+            }
+            if (offscreenBackbufferRt_.IsValid()) {
+                device_->DestroyRenderTarget(offscreenBackbufferRt_);
+                offscreenBackbufferRt_ = RenderTargetHandle::Invalid();
+            }
+            device_->Shutdown();
+            device_.reset();
+        }
+        if (webglCtx_ > 0) {
+            (void)emscripten_webgl_destroy_context(webglCtx_);
+            webglCtx_ = 0;
+        }
+        initialized_ = false;
+    }
+
+    bool IsInitialized() const noexcept override { return initialized_; }
+    BackendKind Kind() const noexcept override { return BackendKind::WebGL2; }
+    std::string_view BackendName() const noexcept override { return "webgl2"; }
+    IRenderDevice* Device() const noexcept override { return device_.get(); }
+    std::shared_ptr<IRenderDevice> SharedDevice() const noexcept override { return device_; }
+
+    RenderTargetHandle AcquireNextFrame() override {
+        if (!initialized_ || !device_) return RenderTargetHandle::Invalid();
+        MakeContextCurrent();
+        EnsureFrameTarget();
+        frameNumber_ += 1u;
+        frameSlot_ = static_cast<std::uint32_t>(frameNumber_ % 3u);
+        device_->BeginFrame(frameNumber_, frameSlot_);
+        return isWindowed_ ? externalBackbufferRt_ : offscreenBackbufferRt_;
+    }
+
+    void Present(RenderTargetHandle) override {
+        if (!initialized_ || !device_) return;
+        MakeContextCurrent();
+        device_->EndFrame();
+    }
+
+    void Resize(std::uint32_t width, std::uint32_t height) override {
+        const std::uint32_t nw = std::max<std::uint32_t>(1u, width);
+        const std::uint32_t nh = std::max<std::uint32_t>(1u, height);
+        if (nw != width_ || nh != height_) {
+            width_ = nw;
+            height_ = nh;
+            MakeContextCurrent();
+            if (device_ && offscreenBackbufferRt_.IsValid()) {
+                device_->DestroyRenderTarget(offscreenBackbufferRt_);
+                offscreenBackbufferRt_ = RenderTargetHandle::Invalid();
+            }
+            if (device_ && externalBackbufferRt_.IsValid()) {
+                device_->DestroyRenderTarget(externalBackbufferRt_);
+                externalBackbufferRt_ = RenderTargetHandle::Invalid();
+            }
+            EnsureFrameTarget();
+        }
+    }
+
+    bool CaptureBackbufferRgba8(
+        std::vector<std::uint8_t>& outRgba8,
+        std::uint32_t& outWidth,
+        std::uint32_t& outHeight) const override {
+        if (!initialized_ || !device_) return false;
+        MakeContextCurrent();
+        const RenderTargetHandle target = isWindowed_ ? externalBackbufferRt_ : offscreenBackbufferRt_;
+        if (!device_->ReadbackRenderTargetRgba8(target, width_, height_, outRgba8)) {
+            return false;
+        }
+        outWidth = width_;
+        outHeight = height_;
+        return true;
+    }
+
+    std::uint32_t Width() const noexcept override { return width_; }
+    std::uint32_t Height() const noexcept override { return height_; }
+    std::uint32_t FrameInFlightIndex() const noexcept override { return frameSlot_; }
+    std::uint64_t FrameNumber() const noexcept override { return frameNumber_; }
+    std::string_view LastDiagnostics() const noexcept override { return diagnostics_; }
+
+private:
+    void MakeContextCurrent() const noexcept {
+        if (webglCtx_ > 0) {
+            (void)emscripten_webgl_make_context_current(webglCtx_);
+        }
+    }
+
+    void EnsureFrameTarget() {
+        if (!device_) return;
+        if (isWindowed_) {
+            if (!externalBackbufferRt_.IsValid()) {
+                RenderTargetDesc ext{};
+                ext.width = width_;
+                ext.height = height_;
+                ext.format = TextureFormat::RGBA8_UNORM;
+                ext.outputEncoding = outputEncoding_;
+                ext.paperWhiteNits = paperWhiteNits_;
+                ext.isExternalBackbuffer = true;
+                ext.nativeTargetView = nullptr;
+                externalBackbufferRt_ = device_->CreateRenderTarget(ext);
+            }
+        } else {
+            if (!offscreenBackbufferRt_.IsValid()) {
+                RenderTargetDesc off{};
+                off.width = width_;
+                off.height = height_;
+                off.format = TextureFormat::RGBA8_UNORM;
+                off.outputEncoding = outputEncoding_;
+                off.paperWhiteNits = paperWhiteNits_;
+                off.isExternalBackbuffer = false;
+                offscreenBackbufferRt_ = device_->CreateRenderTarget(off);
+            }
+        }
+    }
+
+    IDisplaySurface* surface_ = nullptr;
+    std::shared_ptr<WebGl2RenderDevice> device_;
+    RenderTargetHandle externalBackbufferRt_{};
+    RenderTargetHandle offscreenBackbufferRt_{};
+    EMSCRIPTEN_WEBGL_CONTEXT_HANDLE webglCtx_ = 0;
+    std::string canvasSelector_ = "#canvas";
+    bool isWindowed_ = false;
+    std::uint32_t width_ = 1280u;
+    std::uint32_t height_ = 720u;
+    OutputColorEncoding outputEncoding_ = OutputColorEncoding::GammaSRGB;
+    float paperWhiteNits_ = 80.0f;
+    std::uint64_t frameNumber_ = 0u;
+    std::uint32_t frameSlot_ = 0u;
+    bool initialized_ = false;
+    std::string diagnostics_;
+};
+#endif
+
+#if defined(AERO_HAS_WEBGPU_RHI) || defined(AERO_BUILD_PORTABLE_WEBGPU)
 class WebGpuRenderContext final : public IRenderContext {
 public:
     ~WebGpuRenderContext() override { Shutdown(); }
@@ -2261,7 +2480,12 @@ FactoryRegistryState& GetRegistryState() {
             return std::make_unique<OpenGlRenderContext>();
         };
 #endif
-#if defined(__EMSCRIPTEN__) || defined(AERO_BUILD_PORTABLE_WEBGPU)
+#if defined(__EMSCRIPTEN__)
+        sState.factories[static_cast<std::uint8_t>(RequestedBackend::WebGL2)] = []() {
+            return std::make_unique<WebGl2RenderContext>();
+        };
+#endif
+#if defined(AERO_HAS_WEBGPU_RHI) || defined(AERO_BUILD_PORTABLE_WEBGPU)
         sState.factories[static_cast<std::uint8_t>(RequestedBackend::WebGPU)] = []() {
             return std::make_unique<WebGpuRenderContext>();
         };

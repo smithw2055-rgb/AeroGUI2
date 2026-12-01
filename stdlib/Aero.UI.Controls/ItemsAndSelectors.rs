@@ -285,7 +285,7 @@ public class ItemsControl : Control {
         return -1;
     }
 
-    internal int IndexOfItemContainer(UIElement container) {
+    public int IndexOfItemContainer(UIElement container) {
         if (container == null) { return -1; }
         if (_activeContainers != null) {
             for (int i = 0; i < _activeContainers.Length; i += 1) {
@@ -300,7 +300,7 @@ public class ItemsControl : Control {
         return box != null ? IndexOfItemBox(box) : -1;
     }
 
-    internal bool TryReplaceItemBoxAt(int index, DependencyObject box) {
+    public bool TryReplaceItemBoxAt(int index, DependencyObject box) {
         if (_itemsSourceBox != null) {
             object src = ItemsSource;
             if (src != null && ParseUtil.IsNativeReady() &&
@@ -316,7 +316,7 @@ public class ItemsControl : Control {
         return true;
     }
 
-    internal bool TryInsertItemBoxAt(int index, DependencyObject box) {
+    public bool TryInsertItemBoxAt(int index, DependencyObject box) {
         if (_itemsSourceBox != null) {
             object src = ItemsSource;
             if (src != null && ParseUtil.IsNativeReady() &&
@@ -337,7 +337,7 @@ public class ItemsControl : Control {
         return true;
     }
 
-    internal bool TryAddItemBox(DependencyObject box) {
+    public bool TryAddItemBox(DependencyObject box) {
         if (_itemsSourceBox != null) {
             object src = ItemsSource;
             if (src != null && ParseUtil.IsNativeReady() &&
@@ -351,7 +351,7 @@ public class ItemsControl : Control {
         return true;
     }
 
-    internal bool TryRemoveItemAt(int index) {
+    public bool TryRemoveItemAt(int index) {
         if (_itemsSourceBox != null) {
             object src = ItemsSource;
             if (src != null && ParseUtil.IsNativeReady() && Reflect_ListRemoveAt(src, index)) {
@@ -544,7 +544,7 @@ public class ItemsControl : Control {
     }
 
     protected virtual bool IsContainerRecyclable(UIElement c) {
-        if (c != null && DragDrop.IsElementInActiveDrag(c)) { return false; }
+        if (c != null && UIElement.IsElementInActiveDrag(c)) { return false; }
         return true;
     }
 
@@ -2491,7 +2491,7 @@ public class ComboBox : Selector {
         if (propName == "IsEditable") { IsEditable = DependencyObject.UnboxBool(value, false); return true; }
         if (propName == "Text") { Text = DependencyObject.UnboxString(value, ""); return true; }
         if (propName == "Placeholder" || propName == "Text.Placeholder" ||
-            propName == "noesis:Text.Placeholder" || propName == "local:Text.Placeholder") {
+            propName == "aero:Text.Placeholder" || propName == "noesis:Text.Placeholder" || propName == "local:Text.Placeholder") {
             Placeholder = DependencyObject.UnboxString(value, "");
             return true;
         }
@@ -2506,7 +2506,7 @@ public class ComboBox : Selector {
         if (propName == "IsEditable") { return DependencyObject.BoxBool(_isEditable); }
         if (propName == "Text") { return DependencyObject.BoxString(_text); }
         if (propName == "Placeholder" || propName == "Text.Placeholder" ||
-            propName == "noesis:Text.Placeholder" || propName == "local:Text.Placeholder") {
+            propName == "aero:Text.Placeholder" || propName == "noesis:Text.Placeholder" || propName == "local:Text.Placeholder") {
             return DependencyObject.BoxString(Placeholder);
         }
         if (propName == "MaxDropDownHeight") { return DependencyObject.BoxFloat(_maxDropDownHeight); }

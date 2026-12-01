@@ -47,6 +47,10 @@ if(MSVC AND EXISTS "${REALSCRIPT_BUILD_DIR}/Release")
 endif()
 
 if(NOT TARGET RealScript::SlimRuntime)
+    set(_aero_find_rs_extra_args)
+    if(EMSCRIPTEN)
+        list(APPEND _aero_find_rs_extra_args NO_CMAKE_FIND_ROOT_PATH)
+    endif()
     find_package(RealScript CONFIG REQUIRED
         HINTS
             "${REALSCRIPT_BUILD_DIR}"
@@ -55,6 +59,7 @@ if(NOT TARGET RealScript::SlimRuntime)
             "C:/Projects/RealScript/build/sdk"
             "${CMAKE_CURRENT_SOURCE_DIR}/../RealScript/build"
             "${CMAKE_CURRENT_SOURCE_DIR}/../RealScript/build/sdk"
+        ${_aero_find_rs_extra_args}
     )
 endif()
 
@@ -97,6 +102,24 @@ endif()
 # ============================================================================
 # 1. Foundation (drawing + core + runtime + asset) [NO RTTI, SlimRuntime]
 # ============================================================================
+file(GLOB _aero_native_ffi_rs_sources CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/Aero.Native/*.rs"
+)
+set(_aero_native_ffi_hash_h "${CMAKE_CURRENT_BINARY_DIR}/generated/AeroNativeFfiHash.h")
+add_custom_command(
+    OUTPUT "${_aero_native_ffi_hash_h}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DINPUT_DIR=${CMAKE_CURRENT_SOURCE_DIR}/stdlib/Aero.Native"
+        "-DOUTPUT_FILE=${_aero_native_ffi_hash_h}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateNativeFfiHash.cmake"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateNativeFfiHash.cmake"
+        ${_aero_native_ffi_rs_sources}
+    COMMENT "Generating deterministic Aero.Native FFI signature hash header"
+    VERBATIM
+)
+add_custom_target(aero_native_ffi_hash DEPENDS "${_aero_native_ffi_hash_h}")
+
 add_library(aerogui_foundation STATIC
     src/core/ArbcCodec.cpp
     src/core/ColorParser.cpp
@@ -104,21 +127,32 @@ add_library(aerogui_foundation STATIC
     src/foundation/DefaultProviders.cpp
     src/runtime/AeroExecutionDomains.cpp
     src/runtime/AeroObservableList.cpp
+    src/runtime/AssemblyRuntimeRegistry.cpp
     src/runtime/ScriptBackendFacade.cpp
+    src/asset/AeroPackageManifest.cpp
+    src/asset/AeroResourcePack.cpp
     src/asset/AssetUriResolver.cpp
     src/asset/GradientBrush.cpp
     src/asset/MtsdfPathBaker.cpp
+    src/visual/XamlBinaryStream.cpp
 )
+add_dependencies(aerogui_foundation aero_native_ffi_hash)
 add_library(AeroGUI::Foundation ALIAS aerogui_foundation)
 target_include_directories(aerogui_foundation
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_link_libraries(aerogui_foundation
     PUBLIC
         RealScript::SlimRuntime
         $<$<BOOL:${Threads_FOUND}>:Threads::Threads>
+)
+target_compile_definitions(aerogui_foundation
+    PUBLIC
+        $<BUILD_INTERFACE:AERO_BUILD_PACKAGES_DIR="${CMAKE_CURRENT_BINARY_DIR}/packages">
+        $<INSTALL_INTERFACE:AERO_BUILD_PACKAGES_DIR="$<INSTALL_PREFIX>/${CMAKE_INSTALL_DATADIR}/aerogui2/packages">
 )
 aero_apply_no_rtti_options(aerogui_foundation)
 
@@ -286,7 +320,8 @@ if(APPLE)
 endif()
 
 option(AERO_BUILD_PORTABLE_WEBGPU "Build portable WebGpuRenderDevice for desktop C++17 tests" ON)
-if(EMSCRIPTEN OR AERO_BUILD_PORTABLE_WEBGPU)
+option(AERO_ENABLE_EMSCRIPTEN_WEBGPU "Enable WebGPU RHI backend in Emscripten Wasm builds" OFF)
+if((EMSCRIPTEN AND AERO_ENABLE_EMSCRIPTEN_WEBGPU) OR (NOT EMSCRIPTEN AND AERO_BUILD_PORTABLE_WEBGPU))
     add_library(aerogui_rhi_wgpu STATIC
         src/render/rhi/WebGpuRenderDevice.cpp
     )
@@ -295,6 +330,7 @@ if(EMSCRIPTEN OR AERO_BUILD_PORTABLE_WEBGPU)
         PUBLIC
             aerogui_render
     )
+    target_compile_definitions(aerogui_rhi_wgpu PUBLIC AERO_HAS_WEBGPU_RHI=1)
     if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND CMAKE_DL_LIBS)
         target_link_libraries(aerogui_rhi_wgpu PRIVATE ${CMAKE_DL_LIBS})
     endif()
@@ -315,7 +351,6 @@ add_library(aerogui_visual STATIC
     src/visual/VisualAnimationEngine.cpp
     src/visual/VisualInputRouter.cpp
     src/visual/VisualRenderAdapter.cpp
-    src/visual/XamlBinaryStream.cpp
     src/visual/NativeXmlDomBridge.cpp
     src/visual/VisualHostBindings.cpp
     src/visual/ViewRuntime.cpp
@@ -366,6 +401,7 @@ add_library(aerogui_host STATIC
     src/host/DisplaySurfaceHeadless.cpp
     src/host/DisplaySurfaceWin32.cpp
     src/host/DisplaySurfacePosix.cpp
+    src/host/DisplaySurfaceEmscripten.cpp
     src/host/RenderContext.cpp
     src/host/NativeWindowHost.cpp
 )
@@ -520,6 +556,30 @@ else()
     target_link_libraries(aerogui_app INTERFACE aerogui_app_runtime)
 endif()
 
+if(EMSCRIPTEN)
+    add_executable(aero-wasm-runner
+        tools/aero_wasm_runner/main.cpp
+    )
+    target_link_libraries(aero-wasm-runner PRIVATE AeroGUI::AppRuntime)
+    aero_apply_no_rtti_options(aero-wasm-runner)
+    set_target_properties(aero-wasm-runner PROPERTIES
+        SUFFIX ".js"
+    )
+    target_link_options(aero-wasm-runner PRIVATE
+        "-sMODULARIZE=1"
+        "-sEXPORT_NAME=createAeroWasmModule"
+        "-sEXPORTED_RUNTIME_METHODS=cwrap,ccall,UTF8ToString,HEAPU8"
+        "-sINITIAL_MEMORY=67108864"
+        "-sTOTAL_STACK=2097152"
+    )
+    add_custom_command(TARGET aero-wasm-runner POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/aero_wasm_runner/index.html"
+            "$<TARGET_FILE_DIR:aero-wasm-runner>/index.html"
+        COMMENT "Staging WebGL2 sample runner index.html"
+    )
+endif()
+
 if(NOT EMSCRIPTEN)
     add_executable(aero-viewer
         tools/aero_viewer/main.cpp
@@ -538,7 +598,38 @@ if(NOT EMSCRIPTEN)
     endif()
 
     if(AERO_BUILD_COMPILER_TOOLS AND TARGET aerogui_stdlib)
+        include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/AeroAssembly.cmake")
         include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/AeroSampleApp.cmake")
+
+        aero_add_package(
+            aerogui_pkg_toolkit
+            PACKAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/packages/Aero.UI.Toolkit"
+            ASSEMBLY_NAME "Aero.UI.Toolkit"
+            STDLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+        )
+        aero_add_package(
+            aerogui_pkg_sample_custom_controls
+            PACKAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Samples/Packages/Aero.Samples.CustomControls"
+            ASSEMBLY_NAME "Aero.Samples.CustomControls"
+            STDLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+        )
+
+        aero_add_samples_assembly(
+            aerogui_samples
+            SAMPLES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Samples"
+            ASSEMBLY_NAME "Aero.Samples"
+            STDLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+            PACKAGE_DIRS "${CMAKE_CURRENT_BINARY_DIR}/packages"
+            PACKAGE_TARGETS aerogui_pkg_toolkit aerogui_pkg_sample_custom_controls
+        )
+        add_library(AeroGUI::Samples ALIAS aerogui_samples)
+        if(TARGET aero-viewer)
+            add_dependencies(aero-viewer
+                aerogui_samples
+                aerogui_pkg_toolkit
+                aerogui_pkg_sample_custom_controls
+            )
+        endif()
 
         aero_add_sample_app(
             aero_sample_buttons
@@ -546,6 +637,8 @@ if(NOT EMSCRIPTEN)
             TITLE "AeroGUI Buttons"
             WIDTH 1000
             HEIGHT 640
+            PACKAGE_DIRS "${CMAKE_CURRENT_BINARY_DIR}/packages"
+            PACKAGE_TARGETS aerogui_pkg_toolkit
         )
         aero_add_sample_app(
             aero_sample_gallery
@@ -554,6 +647,8 @@ if(NOT EMSCRIPTEN)
             WIDTH 1280
             HEIGHT 760
             EXTRA_ASSET_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/Samples/Theme/Data/Theme:Data/Theme"
+            PACKAGE_DIRS "${CMAKE_CURRENT_BINARY_DIR}/packages"
+            PACKAGE_TARGETS aerogui_pkg_toolkit
         )
         aero_add_sample_app(
             aero_sample_inventory
@@ -561,6 +656,8 @@ if(NOT EMSCRIPTEN)
             TITLE "AeroGUI Inventory"
             WIDTH 1280
             HEIGHT 720
+            PACKAGE_DIRS "${CMAKE_CURRENT_BINARY_DIR}/packages"
+            PACKAGE_TARGETS aerogui_pkg_toolkit
         )
     endif()
 
@@ -690,6 +787,12 @@ if(AERO_BUILD_TESTS)
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/compiler_v3_tests.cpp")
         add_executable(compiler_v3_tests tests/compiler_v3_tests.cpp)
         target_link_libraries(compiler_v3_tests PRIVATE aerogui_compiler)
+        if(TARGET aerogui_pkg_toolkit)
+            add_dependencies(compiler_v3_tests
+                aerogui_pkg_toolkit
+                aerogui_pkg_sample_custom_controls
+            )
+        endif()
         target_compile_definitions(compiler_v3_tests PRIVATE
             AERO_STDLIB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
             AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
@@ -703,6 +806,12 @@ if(AERO_BUILD_TESTS)
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/v3_controls_and_samples_tests.cpp")
         add_executable(v3_controls_and_samples_tests tests/v3_controls_and_samples_tests.cpp)
         target_link_libraries(v3_controls_and_samples_tests PRIVATE aerogui_app)
+        if(TARGET aerogui_pkg_toolkit)
+            add_dependencies(v3_controls_and_samples_tests
+                aerogui_pkg_toolkit
+                aerogui_pkg_sample_custom_controls
+            )
+        endif()
         target_compile_definitions(v3_controls_and_samples_tests PRIVATE
             AERO_STDLIB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
             AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
@@ -746,6 +855,12 @@ if(AERO_BUILD_TESTS)
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/v3_legacy_samples_tests.cpp")
         add_executable(v3_legacy_samples_tests tests/v3_legacy_samples_tests.cpp)
         target_link_libraries(v3_legacy_samples_tests PRIVATE aerogui_app)
+        if(TARGET aerogui_pkg_toolkit)
+            add_dependencies(v3_legacy_samples_tests
+                aerogui_pkg_toolkit
+                aerogui_pkg_sample_custom_controls
+            )
+        endif()
         target_compile_definitions(v3_legacy_samples_tests PRIVATE
             AERO_STDLIB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
             AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
@@ -771,6 +886,8 @@ if(AERO_BUILD_TESTS)
         endif()
         add_dependencies(v3_stdlib_dll_tests
             aerogui_stdlib
+            aerogui_pkg_toolkit
+            aerogui_pkg_sample_custom_controls
             aero-viewer
             aero_sample_buttons
             aero_sample_gallery
@@ -790,16 +907,44 @@ if(AERO_BUILD_TESTS)
     endif()
 
     if(AERO_BUILD_COMPILER_TOOLS AND TARGET aerogui_app AND TARGET aerogui_stdlib AND
-       NOT EMSCRIPTEN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/v3_editorkit_tests.cpp")
-        add_executable(v3_editorkit_tests tests/v3_editorkit_tests.cpp)
-        target_link_libraries(v3_editorkit_tests PRIVATE aerogui_app)
-        add_dependencies(v3_editorkit_tests aerogui_stdlib)
-        target_compile_definitions(v3_editorkit_tests PRIVATE
-            AERO_STDLIB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
-            AERO_STDLIB_DLL_PATH="$<TARGET_FILE:aerogui_stdlib>"
+       NOT EMSCRIPTEN)
+        aero_add_assembly(aero_test_theme_satellite
+            PURE_SATELLITE
+            ASSEMBLY_NAME "Aero.Themes.Satellite"
+            RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ext_assembly/SatelliteResources"
         )
-        aero_apply_default_rtti_options(v3_editorkit_tests)
-        add_test(NAME v3_editorkit_tests COMMAND v3_editorkit_tests)
+        aero_add_assembly(aero_test_ext_controls
+            ASSEMBLY_NAME "SampleBadgeControls"
+            STDLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+            SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ext_assembly/BadgeControl.rs"
+            RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ext_assembly/Resources"
+        )
+        add_executable(v3_arpk_and_assembly_dll_tests tests/v3_arpk_and_assembly_dll_tests.cpp)
+        target_link_libraries(v3_arpk_and_assembly_dll_tests PRIVATE aerogui_app aerogui_c_api)
+        add_dependencies(v3_arpk_and_assembly_dll_tests
+            aero-compiler
+            aerogui_stdlib
+            aerogui_pkg_toolkit
+            aerogui_pkg_sample_custom_controls
+            aerogui_samples
+            aero-viewer
+            aero_test_theme_satellite
+            aero_test_ext_controls
+        )
+        target_compile_definitions(v3_arpk_and_assembly_dll_tests PRIVATE
+            AERO_COMPILER_EXE="$<TARGET_FILE:aero-compiler>"
+            AERO_VIEWER_EXE="$<TARGET_FILE:aero-viewer>"
+            AERO_STDLIB_DLL_PATH="$<TARGET_FILE:aerogui_stdlib>"
+            AERO_SAMPLES_DLL_PATH="$<TARGET_FILE:aerogui_samples>"
+            AERO_PACKAGES_BIN_DIR="${CMAKE_CURRENT_BINARY_DIR}/packages"
+            AERO_STDLIB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+            AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
+            AERO_TEST_SATELLITE_DLL="$<TARGET_FILE:aero_test_theme_satellite>"
+            AERO_TEST_EXT_CONTROLS_DLL="$<TARGET_FILE:aero_test_ext_controls>"
+            AERO_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test_out_arpk"
+        )
+        aero_apply_default_rtti_options(v3_arpk_and_assembly_dll_tests)
+        add_test(NAME v3_arpk_and_assembly_dll_tests COMMAND v3_arpk_and_assembly_dll_tests)
     endif()
 
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/m6_c_api_c99_test.c")
@@ -934,9 +1079,17 @@ if(AERO_INSTALL_SDK)
         FILES
             "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/InstallConfig/AeroGUI2Config.cmake"
             "${CMAKE_CURRENT_BINARY_DIR}/AeroGUI2ConfigVersion.cmake"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/AeroAssembly.cmake"
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/AeroSampleApp.cmake"
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/AeroGUI2
     )
+    if(TARGET aerogui_pkg_toolkit)
+        install(
+            FILES
+                "${CMAKE_CURRENT_BINARY_DIR}/packages/Aero.UI.Toolkit.aeropkg"
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/aerogui2/packages
+        )
+    endif()
     install(
         FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/aero_sample_launcher/main.cpp"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/aerogui2

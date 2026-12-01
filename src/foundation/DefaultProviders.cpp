@@ -122,6 +122,9 @@ private:
     if (path.empty()) {
         return false;
     }
+#if defined(__EMSCRIPTEN__)
+    return false;
+#else
     std::FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) {
         return false;
@@ -142,6 +145,7 @@ private:
     outFp = fp;
     outSize = static_cast<std::size_t>(sz);
     return true;
+#endif
 }
 
 [[nodiscard]] std::string ToLowerAscii(std::string_view sv) {
@@ -253,6 +257,17 @@ IAllocator& GetGlobalAllocator() noexcept {
 // IStreamProvider & FileStreamProvider
 // ============================================================================
 
+std::size_t MemoryViewReadStream::Read(void* dst, std::size_t byteCount) noexcept {
+    if (!dst || byteCount == 0u || pos_ >= size_ || !data_) {
+        return 0u;
+    }
+    const std::size_t avail = size_ - pos_;
+    const std::size_t toCopy = (byteCount < avail) ? byteCount : avail;
+    std::memcpy(dst, data_ + pos_, toCopy);
+    pos_ += toCopy;
+    return toCopy;
+}
+
 bool IStreamProvider::ReadAll(std::string_view uri, std::vector<std::uint8_t>& outBytes) const {
     outBytes.clear();
     std::unique_ptr<IReadStream> stream = OpenRead(uri);
@@ -260,6 +275,10 @@ bool IStreamProvider::ReadAll(std::string_view uri, std::vector<std::uint8_t>& o
         return false;
     }
     const std::size_t totalSize = stream->Size();
+    if (const std::uint8_t* view = stream->TryDataView()) {
+        outBytes.assign(view, view + totalSize);
+        return true;
+    }
     outBytes.resize(totalSize);
     std::size_t totalRead = 0u;
     while (totalRead < totalSize) {
@@ -317,12 +336,16 @@ std::string FileStreamProvider::ResolvePath(std::string_view uri) const {
         if (candidate.empty()) {
             return false;
         }
+#if defined(__EMSCRIPTEN__)
+        return false;
+#else
         std::FILE* fp = std::fopen(candidate.c_str(), "rb");
         if (!fp) {
             return false;
         }
         std::fclose(fp);
         return true;
+#endif
     };
 
     if (probeCandidate(clean)) {

@@ -50,15 +50,24 @@ void SetError(std::string* outErr, const char* msg) {
     if (path.empty()) {
         return false;
     }
+#if defined(__EMSCRIPTEN__)
+    return false;
+#else
     std::FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) {
         return false;
     }
     std::fclose(fp);
     return true;
+#endif
 }
 
 [[nodiscard]] bool ReadAllFileBytes(const std::string& path, std::vector<std::uint8_t>& outBytes) {
+#if defined(__EMSCRIPTEN__)
+    (void)path;
+    outBytes.clear();
+    return false;
+#else
     std::FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) {
         return false;
@@ -80,6 +89,7 @@ void SetError(std::string* outErr, const char* msg) {
     const std::size_t nRead = std::fread(outBytes.data(), 1u, outBytes.size(), fp);
     std::fclose(fp);
     return nRead == outBytes.size();
+#endif
 }
 
 // ============================================================================
@@ -749,7 +759,9 @@ bool InflateRfc1951(
         return false;
     }
 
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
+#endif
         outData.reserve(std::min<std::size_t>(maxOutputBytes, std::min<std::size_t>(srcSize * 4u, 65536u)));
 
         DeflateBitReader br{src, srcSize, 0u, 0u, 0u};
@@ -945,10 +957,12 @@ bool InflateRfc1951(
             *outConsumedBytes = br.EffectiveConsumedBytes();
         }
         return true;
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (...) {
         outData.clear();
         return false;
     }
+#endif
 }
 
 bool DecompressZlib(

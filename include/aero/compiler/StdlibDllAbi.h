@@ -21,7 +21,8 @@ extern "C" {
 #endif
 
 #define AERO_STDLIB_DLL_MAGIC 0x42445341u /* "ASDB" little-endian */
-#define AERO_STDLIB_DLL_ABI_VERSION 2u
+/* Bump whenever AeroStdlibDllHeader layout or Aero.Native host FFI bindings change. */
+#define AERO_STDLIB_DLL_ABI_VERSION 4u
 
 #define AERO_STDLIB_FLAG_OPTIMIZED_O2 (1u << 0)
 #define AERO_STDLIB_FLAG_REACTIVE_MACROS (1u << 1)

@@ -71,8 +71,28 @@ inline constexpr AeroGLenum kGlTexture2D = 0x0DE1u;
 inline constexpr AeroGLenum kGlBlend = 0x0BE2u;
 inline constexpr AeroGLenum kGlScissorTest = 0x0C11u;
 inline constexpr AeroGLenum kGlDepthTest = 0x0B71u;
+inline constexpr AeroGLenum kGlStencilTest = 0x0B90u;
 inline constexpr AeroGLenum kGlCullFace = 0x0B44u;
 inline constexpr AeroGLenum kGlColorBufferBit = 0x00004000u;
+inline constexpr AeroGLenum kGlStencilBufferBit = 0x00000400u;
+
+inline constexpr AeroGLenum kGlFront = 0x0404u;
+inline constexpr AeroGLenum kGlBack = 0x0405u;
+inline constexpr AeroGLenum kGlFrontAndBack = 0x0408u;
+inline constexpr AeroGLenum kGlEqual = 0x0202u;
+inline constexpr AeroGLenum kGlNotequal = 0x0205u;
+inline constexpr AeroGLenum kGlAlways = 0x0207u;
+inline constexpr AeroGLenum kGlKeep = 0x1E00u;
+inline constexpr AeroGLenum kGlReplace = 0x1E01u;
+inline constexpr AeroGLenum kGlInvert = 0x150Au;
+inline constexpr AeroGLenum kGlIncrWrap = 0x8507u;
+inline constexpr AeroGLenum kGlDecrWrap = 0x8508u;
+
+inline constexpr AeroGLenum kGlRenderbuffer = 0x8D41u;
+inline constexpr AeroGLenum kGlDepth24Stencil8 = 0x88F0u;
+inline constexpr AeroGLenum kGlDepthStencilAttachment = 0x821Au;
+inline constexpr AeroGLenum kGlStencilIndex8 = 0x8D48u;
+inline constexpr AeroGLenum kGlStencilAttachment = 0x8D20u;
 
 inline constexpr AeroGLenum kGlOne = 1u;
 inline constexpr AeroGLenum kGlZero = 0u;
@@ -165,6 +185,7 @@ struct SavedGlState {
     AeroGLint blendEqRgb = static_cast<AeroGLint>(kGlFuncAdd);
     AeroGLint blendEqAlpha = static_cast<AeroGLint>(kGlFuncAdd);
     bool depthTestEnabled = false;
+    bool stencilTestEnabled = false;
     bool cullFaceEnabled = false;
     AeroGLint fboBinding = 0;
     AeroGLint readFboBinding = 0;
@@ -210,6 +231,7 @@ struct SavedGlState {
         s.scissorEnabled = (gl.IsEnabled(kGlScissorTest) != 0u);
         s.blendEnabled = (gl.IsEnabled(kGlBlend) != 0u);
         s.depthTestEnabled = (gl.IsEnabled(kGlDepthTest) != 0u);
+        s.stencilTestEnabled = (gl.IsEnabled(kGlStencilTest) != 0u);
         s.cullFaceEnabled = (gl.IsEnabled(kGlCullFace) != 0u);
     }
     return s;
@@ -247,7 +269,10 @@ inline void RestoreGlState(const GlFunctionTable& gl, const SavedGlState& s) noe
         if (s.scissorEnabled) gl.Enable(kGlScissorTest); else gl.Disable(kGlScissorTest);
         if (s.blendEnabled) gl.Enable(kGlBlend); else gl.Disable(kGlBlend);
         if (s.depthTestEnabled) gl.Enable(kGlDepthTest); else gl.Disable(kGlDepthTest);
+        if (s.stencilTestEnabled) gl.Enable(kGlStencilTest); else gl.Disable(kGlStencilTest);
         if (s.cullFaceEnabled) gl.Enable(kGlCullFace); else gl.Disable(kGlCullFace);
+        if (gl.ColorMask) gl.ColorMask(1u, 1u, 1u, 1u);
+        if (gl.StencilMaskSeparate) gl.StencilMaskSeparate(kGlFrontAndBack, 0xFFu);
     }
     for (std::size_t u = 0u; u < 3u; ++u) {
         gl.ActiveTexture(kGlTexture0 + static_cast<AeroGLenum>(u));
@@ -316,6 +341,7 @@ public:
             ShutdownLocked();
             return false;
         }
+        caps_.supportsGpuVectorStencil = gl_.HasStencilSupport();
 
         const SavedGlState savedInit = saveAndRestoreState_ ? CaptureGlState(gl_, true) : SavedGlState{};
 
@@ -808,10 +834,54 @@ public:
 
         gl_.BindFramebuffer(kGlFramebuffer, fboId);
         gl_.FramebufferTexture2D(kGlFramebuffer, kGlColorAttachment0, kGlTexture2D, glTex, 0);
+        AeroGLuint stencilRboId = 0u;
+        if (desc.needStencil &&
+            gl_.GenRenderbuffers && gl_.BindRenderbuffer &&
+            gl_.RenderbufferStorage && gl_.FramebufferRenderbuffer) {
+            gl_.GenRenderbuffers(1, &stencilRboId);
+            if (stencilRboId != 0u) {
+                gl_.BindRenderbuffer(kGlRenderbuffer, stencilRboId);
+                gl_.RenderbufferStorage(
+                    kGlRenderbuffer,
+                    kGlDepth24Stencil8,
+                    static_cast<AeroGLsizei>(desc.width),
+                    static_cast<AeroGLsizei>(desc.height));
+                gl_.FramebufferRenderbuffer(
+                    kGlFramebuffer,
+                    kGlDepthStencilAttachment,
+                    kGlRenderbuffer,
+                    stencilRboId);
+                if (gl_.CheckFramebufferStatus(kGlFramebuffer) != kGlFramebufferComplete) {
+                    // Fallback to STENCIL_INDEX8 if DEPTH24_STENCIL8 is unsupported on a driver
+                    gl_.FramebufferRenderbuffer(kGlFramebuffer, kGlDepthStencilAttachment, kGlRenderbuffer, 0u);
+                    gl_.RenderbufferStorage(
+                        kGlRenderbuffer,
+                        kGlStencilIndex8,
+                        static_cast<AeroGLsizei>(desc.width),
+                        static_cast<AeroGLsizei>(desc.height));
+                    gl_.FramebufferRenderbuffer(
+                        kGlFramebuffer,
+                        kGlStencilAttachment,
+                        kGlRenderbuffer,
+                        stencilRboId);
+                    if (gl_.CheckFramebufferStatus(kGlFramebuffer) != kGlFramebufferComplete) {
+                        gl_.FramebufferRenderbuffer(kGlFramebuffer, kGlStencilAttachment, kGlRenderbuffer, 0u);
+                        if (gl_.DeleteRenderbuffers) {
+                            gl_.DeleteRenderbuffers(1, &stencilRboId);
+                        }
+                        stencilRboId = 0u;
+                    }
+                }
+                gl_.BindRenderbuffer(kGlRenderbuffer, 0u);
+            }
+        }
         const AeroGLenum status = gl_.CheckFramebufferStatus(kGlFramebuffer);
         if (status != kGlFramebufferComplete) {
             if (saveAndRestoreState_) RestoreGlState(gl_, saved);
             else gl_.BindFramebuffer(kGlFramebuffer, 0u);
+            if (stencilRboId != 0u && gl_.DeleteRenderbuffers) {
+                gl_.DeleteRenderbuffers(1, &stencilRboId);
+            }
             gl_.DeleteFramebuffers(1, &fboId);
             gl_.DeleteTextures(1, &glTex);
             return RenderTargetHandle::Invalid();
@@ -852,6 +922,7 @@ public:
         rt.desc = desc;
         rt.colorTexture = texHandle;
         rt.fboId = fboId;
+        rt.stencilRboId = stencilRboId;
         return RenderTargetHandle{MakeHandleId(rtSlot0 + 1u, rt.generation)};
     }
 
@@ -872,10 +943,14 @@ public:
             if (!slot->isExternalBackbuffer && slot->fboId != 0u && gl_.DeleteFramebuffers) {
                 gl_.DeleteFramebuffers(1, &slot->fboId);
             }
+            if (!slot->isExternalBackbuffer && slot->stencilRboId != 0u && gl_.DeleteRenderbuffers) {
+                gl_.DeleteRenderbuffers(1, &slot->stencilRboId);
+            }
             texToDestroy = slot->colorTexture;
             slot->alive = false;
             slot->isExternalBackbuffer = false;
             slot->fboId = 0u;
+            slot->stencilRboId = 0u;
             slot->colorTexture = TextureHandle::Invalid();
             slot->generation += 1u;
         }
@@ -984,10 +1059,12 @@ public:
         AeroGLuint fboId = 0u;
         std::uint32_t rtW = 0u;
         std::uint32_t rtH = 0u;
+        bool targetHasStencil = true;
         if (const RenderTargetSlot* slot = FindRenderTargetLocked(rt)) {
             fboId = slot->fboId;
             rtW = slot->desc.width;
             rtH = slot->desc.height;
+            targetHasStencil = slot->isExternalBackbuffer || (slot->stencilRboId != 0u);
         }
         if (gl_.BindFramebuffer) {
             gl_.BindFramebuffer(kGlFramebuffer, fboId);
@@ -995,10 +1072,24 @@ public:
         if (rtW > 0u && rtH > 0u) {
             gl_.Viewport(0, 0, static_cast<AeroGLsizei>(rtW), static_cast<AeroGLsizei>(rtH));
         }
-        if (clear.clearColor) {
+        if (clear.clearColor || (clear.clearStencil && targetHasStencil)) {
             gl_.Disable(kGlScissorTest);
-            gl_.ClearColor(clear.color.r, clear.color.g, clear.color.b, clear.color.a);
-            gl_.Clear(kGlColorBufferBit);
+            AeroGLbitfield mask = 0u;
+            if (clear.clearColor) {
+                if (gl_.ColorMask) {
+                    gl_.ColorMask(1u, 1u, 1u, 1u);
+                }
+                gl_.ClearColor(clear.color.r, clear.color.g, clear.color.b, clear.color.a);
+                mask |= kGlColorBufferBit;
+            }
+            if (clear.clearStencil && targetHasStencil && gl_.HasStencilSupport()) {
+                gl_.StencilMaskSeparate(kGlFrontAndBack, 0xFFu);
+                gl_.ClearStencil(0);
+                mask |= kGlStencilBufferBit;
+            }
+            if (mask != 0u) {
+                gl_.Clear(mask);
+            }
         }
     }
 
@@ -1085,12 +1176,17 @@ public:
 
     void DrawBatch(const NativeCommandContext&, const RenderBatchCommand& cmd) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!initialized_ || cmd.indexCount == 0u || cmd.vertexCount == 0u) {
+        if (!initialized_ || cmd.vertexCount == 0u || (!cmd.isTriangleList && cmd.indexCount == 0u)) {
             return;
         }
-        const std::size_t requiredQuads = (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u;
-        if (!EnsureQuadIndexCapacityLocked(std::max<std::size_t>(requiredQuads, (cmd.vertexCount + 3u) / 4u))) {
+        if (cmd.isTriangleList && !gl_.DrawArrays) {
             return;
+        }
+        if (!cmd.isTriangleList) {
+            const std::size_t requiredQuads = (static_cast<std::size_t>(cmd.indexCount) + 5u) / 6u;
+            if (!EnsureQuadIndexCapacityLocked(std::max<std::size_t>(requiredQuads, (cmd.vertexCount + 3u) / 4u))) {
+                return;
+            }
         }
 
         const SavedGlState saved = saveAndRestoreState_ ? CaptureGlState(gl_, false) : SavedGlState{};
@@ -1099,6 +1195,66 @@ public:
         gl_.Disable(kGlCullFace);
         gl_.Enable(kGlBlend);
         ApplyGlBlendModeLocked(cmd.blendMode);
+
+        const bool useStencil = (cmd.stencilMode != StencilBatchMode::None) && gl_.HasStencilSupport();
+        if (useStencil) {
+            constexpr AeroGLuint kWindMask = 0x1Fu;
+            const AeroGLuint clipMask = static_cast<AeroGLuint>(cmd.stencilClipMask & 0xE0u);
+            gl_.Enable(kGlStencilTest);
+            switch (cmd.stencilMode) {
+                case StencilBatchMode::FillNonZero:
+                    gl_.ColorMask(0u, 0u, 0u, 0u);
+                    if (clipMask != 0u) {
+                        gl_.StencilFuncSeparate(kGlFrontAndBack, kGlEqual, static_cast<AeroGLint>(clipMask), clipMask);
+                    } else {
+                        gl_.StencilFuncSeparate(kGlFrontAndBack, kGlAlways, 0, 0x00u);
+                    }
+                    gl_.StencilMaskSeparate(kGlFrontAndBack, kWindMask);
+                    gl_.StencilOpSeparate(kGlFront, kGlKeep, kGlKeep, kGlIncrWrap);
+                    gl_.StencilOpSeparate(kGlBack, kGlKeep, kGlKeep, kGlDecrWrap);
+                    break;
+                case StencilBatchMode::FillEvenOdd:
+                    gl_.ColorMask(0u, 0u, 0u, 0u);
+                    if (clipMask != 0u) {
+                        gl_.StencilFuncSeparate(kGlFrontAndBack, kGlEqual, static_cast<AeroGLint>(clipMask), clipMask);
+                    } else {
+                        gl_.StencilFuncSeparate(kGlFrontAndBack, kGlAlways, 0, 0x00u);
+                    }
+                    gl_.StencilMaskSeparate(kGlFrontAndBack, 0x01u);
+                    gl_.StencilOpSeparate(kGlFrontAndBack, kGlKeep, kGlKeep, kGlInvert);
+                    break;
+                case StencilBatchMode::CoverAndZeroWinding:
+                    gl_.ColorMask(1u, 1u, 1u, 1u);
+                    gl_.StencilFuncSeparate(kGlFrontAndBack, kGlNotequal, 0, kWindMask);
+                    gl_.StencilMaskSeparate(kGlFrontAndBack, kWindMask);
+                    gl_.StencilOpSeparate(kGlFrontAndBack, kGlKeep, kGlKeep, kGlZero);
+                    break;
+                case StencilBatchMode::PromoteWindingToClip:
+                    gl_.ColorMask(0u, 0u, 0u, 0u);
+                    gl_.StencilFuncSeparate(kGlFrontAndBack, kGlNotequal, static_cast<AeroGLint>(clipMask), kWindMask);
+                    gl_.StencilMaskSeparate(kGlFrontAndBack, clipMask | kWindMask);
+                    gl_.StencilOpSeparate(kGlFrontAndBack, kGlKeep, kGlKeep, kGlReplace);
+                    break;
+                case StencilBatchMode::ClearClipBit:
+                    gl_.ColorMask(0u, 0u, 0u, 0u);
+                    gl_.StencilFuncSeparate(kGlFrontAndBack, kGlAlways, 0, 0x00u);
+                    gl_.StencilMaskSeparate(kGlFrontAndBack, clipMask);
+                    gl_.StencilOpSeparate(kGlFrontAndBack, kGlZero, kGlZero, kGlZero);
+                    break;
+                case StencilBatchMode::TestClipOnly:
+                    gl_.ColorMask(1u, 1u, 1u, 1u);
+                    gl_.StencilFuncSeparate(kGlFrontAndBack, kGlEqual, static_cast<AeroGLint>(clipMask), clipMask);
+                    gl_.StencilMaskSeparate(kGlFrontAndBack, 0x00u);
+                    gl_.StencilOpSeparate(kGlFrontAndBack, kGlKeep, kGlKeep, kGlKeep);
+                    break;
+                case StencilBatchMode::None:
+                default:
+                    break;
+            }
+        } else if (gl_.HasStencilSupport()) {
+            gl_.Disable(kGlStencilTest);
+            gl_.ColorMask(1u, 1u, 1u, 1u);
+        }
 
         const std::uint32_t vpW = static_cast<std::uint32_t>(std::max(1.0f, std::round(cmd.viewportWidth)));
         const std::uint32_t vpH = static_cast<std::uint32_t>(std::max(1.0f, std::round(cmd.viewportHeight)));
@@ -1258,12 +1414,22 @@ public:
         }
 
         if (validDraw) {
-            gl_.DrawElements(
-                kGlTriangles,
-                static_cast<AeroGLsizei>(cmd.indexCount),
-                kGlUnsignedInt,
-                nullptr);
+            if (cmd.isTriangleList) {
+                gl_.DrawArrays(kGlTriangles, 0, static_cast<AeroGLsizei>(cmd.vertexCount));
+            } else {
+                gl_.DrawElements(
+                    kGlTriangles,
+                    static_cast<AeroGLsizei>(cmd.indexCount),
+                    kGlUnsignedInt,
+                    nullptr);
+            }
             drawBatchCount_ += 1u;
+        }
+
+        if (useStencil && !saveAndRestoreState_) {
+            gl_.Disable(kGlStencilTest);
+            gl_.ColorMask(1u, 1u, 1u, 1u);
+            gl_.StencilMaskSeparate(kGlFrontAndBack, 0xFFu);
         }
 
         if (saveAndRestoreState_) {
@@ -1370,6 +1536,7 @@ private:
         bool isExternalBackbuffer = false;
         std::uint32_t generation = 1u;
         AeroGLuint fboId = 0u;
+        AeroGLuint stencilRboId = 0u;
         TextureHandle colorTexture{};
         RenderTargetDesc desc{};
     };
@@ -1421,6 +1588,9 @@ private:
             for (const RenderTargetSlot& rt : renderTargets_) {
                 if (rt.alive && !rt.isExternalBackbuffer && rt.fboId != 0u && gl_.DeleteFramebuffers) {
                     gl_.DeleteFramebuffers(1, &rt.fboId);
+                }
+                if (rt.alive && !rt.isExternalBackbuffer && rt.stencilRboId != 0u && gl_.DeleteRenderbuffers) {
+                    gl_.DeleteRenderbuffers(1, &rt.stencilRboId);
                 }
             }
             for (const CustomShaderSlot& cs : customShaders_) {
@@ -1639,18 +1809,20 @@ private:
         switch (fmt) {
             case TextureFormat::R8_UNORM: {
                 if (isWebGl2_) {
-                    std::vector<std::uint8_t> expanded;
+                    const void* uploadPtr = nullptr;
                     if (initialData != nullptr) {
                         const auto* src = static_cast<const std::uint8_t*>(initialData);
                         const std::size_t pxCount = static_cast<std::size_t>(width) * height;
-                        expanded.resize(pxCount * 4u);
+                        uploadScratch_.resize(pxCount * 4u);
+                        std::uint8_t* dst = uploadScratch_.data();
                         for (std::size_t i = 0u; i < pxCount; ++i) {
                             const std::uint8_t v = src[i];
-                            expanded[i * 4u + 0u] = v;
-                            expanded[i * 4u + 1u] = v;
-                            expanded[i * 4u + 2u] = v;
-                            expanded[i * 4u + 3u] = v;
+                            dst[i * 4u + 0u] = 255u;
+                            dst[i * 4u + 1u] = 255u;
+                            dst[i * 4u + 2u] = 255u;
+                            dst[i * 4u + 3u] = v;
                         }
+                        uploadPtr = dst;
                     }
                     gl_.TexImage2D(
                         kGlTexture2D,
@@ -1661,7 +1833,7 @@ private:
                         0,
                         kGlRgba,
                         kGlUnsignedByte,
-                        initialData ? expanded.data() : nullptr);
+                        uploadPtr);
                 } else {
                     gl_.TexImage2D(
                         kGlTexture2D,
@@ -1797,10 +1969,11 @@ private:
         const auto* src = static_cast<const std::uint8_t*>(data);
 
         if (fmt == TextureFormat::R8_UNORM && isWebGl2_) {
-            std::vector<std::uint8_t> expanded(static_cast<std::size_t>(w) * h * 4u);
+            uploadScratch_.resize(static_cast<std::size_t>(w) * h * 4u);
+            std::uint8_t* dstBase = uploadScratch_.data();
             for (std::uint32_t row = 0u; row < h; ++row) {
                 const std::uint8_t* srcRow = src + static_cast<std::size_t>(row) * srcPitch;
-                std::uint8_t* dstRow = expanded.data() + static_cast<std::size_t>(row) * w * 4u;
+                std::uint8_t* dstRow = dstBase + static_cast<std::size_t>(row) * w * 4u;
                 for (std::uint32_t col = 0u; col < w; ++col) {
                     const std::uint8_t v = srcRow[col];
                     dstRow[col * 4u + 0u] = 255u;
@@ -1818,15 +1991,16 @@ private:
                 static_cast<AeroGLsizei>(h),
                 kGlRgba,
                 kGlUnsignedByte,
-                expanded.data());
+                dstBase);
             return;
         }
 
         if ((fmt == TextureFormat::BGRA8_UNORM || fmt == TextureFormat::BGRA8_SRGB) && isWebGl2_) {
-            std::vector<std::uint8_t> swizzled(static_cast<std::size_t>(w) * h * 4u);
+            uploadScratch_.resize(static_cast<std::size_t>(w) * h * 4u);
+            std::uint8_t* dstBase = uploadScratch_.data();
             for (std::uint32_t row = 0u; row < h; ++row) {
                 const std::uint8_t* srcRow = src + static_cast<std::size_t>(row) * srcPitch;
-                std::uint8_t* dstRow = swizzled.data() + static_cast<std::size_t>(row) * w * 4u;
+                std::uint8_t* dstRow = dstBase + static_cast<std::size_t>(row) * w * 4u;
                 for (std::uint32_t col = 0u; col < w; ++col) {
                     dstRow[col * 4u + 0u] = srcRow[col * 4u + 2u];
                     dstRow[col * 4u + 1u] = srcRow[col * 4u + 1u];
@@ -1843,7 +2017,7 @@ private:
                 static_cast<AeroGLsizei>(h),
                 kGlRgba,
                 kGlUnsignedByte,
-                swizzled.data());
+                dstBase);
             return;
         }
 
@@ -2218,6 +2392,7 @@ private:
     std::vector<RenderTargetSlot> renderTargets_;
     std::vector<CustomShaderSlot> customShaders_;
     std::vector<SavedGlState> offscreenPassStack_;
+    std::vector<std::uint8_t> uploadScratch_;
 };
 
 } // namespace aero::rhi::detail

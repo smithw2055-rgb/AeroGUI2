@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -8,6 +9,8 @@
 #include "aero/compiler/AeroCompilerV3.hpp"
 
 namespace aero {
+
+class XamlSemanticSchema;
 
 struct ExternalXamlDep final {
     std::string resolvedPath;
@@ -24,6 +27,7 @@ struct XamlEmitOptions final {
     std::vector<std::string> resourceSearchPaths;
     bool pruneUnreferencedExternalStyles = false;
     std::vector<std::string> usageHintTexts;
+    std::shared_ptr<const XamlSemanticSchema> semanticSchema;
 };
 
 struct XamlEmitResult final {

@@ -5,6 +5,7 @@ import RealScript.Math;
 
 public delegate void PopupDismissHook(UIElement clickedTarget, bool isEscape);
 public delegate void AttachedPropChangedHook(UIElement el, string prop, DependencyObject val);
+public delegate bool ElementDragCheckHook(UIElement el);
 
 public enum CursorKind {
     Arrow = 0,
@@ -125,7 +126,6 @@ internal class UIElementRareData {
     internal Func<object, UIElement> ToolTipFactory;
     internal UIElement ContextMenuEl;
     internal KeyBinding[] InputBindings;
-    internal string RiveSource = "";
     internal ResourceDictionary LocResources;
     internal string LocSource = "";
     internal string Uid = "";
@@ -166,11 +166,6 @@ internal class UIElementRareData {
     internal Style FocusVisualStyle;
     internal string[] RoutedEventNames;
     internal BehaviorEventSink[] RoutedEventSubs;
-    internal DependencyObject DdLastItemBox;
-    internal string DdLastEmptyPath = "";
-    internal int DdLastItemVer = -1;
-    internal int DdLastElemEpoch = -1;
-    internal bool DdInitialized = false;
     internal UIElementTransform3DData Transform3DData;
     internal Dictionary<string, UIElement> TemplateNameMap;
     internal UIElement TemplateNameOwner;
@@ -216,6 +211,15 @@ public partial class UIElement : DependencyObject {
     internal static int _globalPropEpoch = 1;
     public static int _closedPopupBuildDepth = 0;
 
+    public bool IsDisposed { get { return _isDisposedTree; } }
+    public int PropEpoch { get { return _propEpoch; } }
+    public int AncestorChainEpoch { get { return _ancestorChainEpoch; } }
+    public static int DisposeEpoch { get { return _disposeEpoch; } }
+    public static int TreeParentEpoch { get { return _treeParentEpoch; } }
+    public static int VisibilityEpoch { get { return _visibilityEpoch; } }
+    public static int DataContextEpoch { get { return _dataContextEpoch; } }
+    public static int GlobalPropEpoch { get { return _globalPropEpoch; } }
+
     private bool _cachedClosedPopupVal = false;
     private int _cachedClosedPopupTreeEpoch = 0;
     private int _cachedClosedPopupChainEpoch = 0;
@@ -224,7 +228,7 @@ public partial class UIElement : DependencyObject {
     private int _cachedCollapsedTreeEpoch = 0;
     private int _cachedCollapsedChainEpoch = 0;
 
-    internal void BumpPropEpoch() {
+    public void BumpPropEpoch() {
         _propEpoch = _propEpoch >= 1000000000 ? 1 : (_propEpoch + 1);
         _globalPropEpoch = _globalPropEpoch >= 1000000000 ? 1 : (_globalPropEpoch + 1);
         if (HasUiFlag(16384)) {
@@ -313,7 +317,7 @@ public partial class UIElement : DependencyObject {
         }
     }
 
-    internal bool IsInsideClosedPopup() {
+    public bool IsInsideClosedPopup() {
         if (_parent == null) { return false; }
         if (_cachedClosedPopupTreeEpoch == _treeParentEpoch &&
             _cachedClosedPopupChainEpoch == _ancestorChainEpoch) {
@@ -421,7 +425,32 @@ public partial class UIElement : DependencyObject {
     private int _gridColSpan = 1;
     private Dock _dock = Dock.Left;
 
-    internal static AttachedPropChangedHook _attachedPropHook;
+    internal static AttachedPropChangedHook[] _attachedPropHooks;
+    private static ElementDragCheckHook _activeDragCheckHook;
+
+    public static void RegisterAttachedPropertyHook(AttachedPropChangedHook hook) {
+        if (hook == null) { return; }
+        if (_attachedPropHooks == null) { _attachedPropHooks = new AttachedPropChangedHook[0]; }
+        _attachedPropHooks.Push(hook);
+    }
+
+    public static void NotifyAttachedHooks(UIElement el, string prop, DependencyObject val) {
+        if (_attachedPropHooks == null || el == null) { return; }
+        for (int i = 0; i < _attachedPropHooks.Length; i += 1) {
+            var fn = _attachedPropHooks[i];
+            if (fn != null) { fn(el, prop, val); }
+        }
+    }
+
+    public static void RegisterActiveDragCheckHook(ElementDragCheckHook hook) {
+        _activeDragCheckHook = hook;
+    }
+
+    public static bool IsElementInActiveDrag(UIElement el) {
+        if (el == null || _activeDragCheckHook == null) { return false; }
+        var fn = _activeDragCheckHook;
+        return fn(el);
+    }
     private BlendingMode _blendMode = BlendingMode.Normal;
 
     private Brush _background;
@@ -819,7 +848,7 @@ public partial class UIElement : DependencyObject {
         PropagateDataContextQueue(this, parentDc, true);
     }
 
-    internal DependencyObject EffectiveDataContextBox() {
+    public DependencyObject EffectiveDataContextBox() {
         return _explicitDataContext != null ? _explicitDataContext : _inheritedDataContext;
     }
 
@@ -2260,7 +2289,7 @@ public partial class UIElement : DependencyObject {
         set { if (_keyboardTabIndex != value) { _keyboardTabIndex = value; BumpPropEpoch(); } }
     }
 
-    internal bool HasLoadedFired() { return HasUiFlag(32); }
+    public bool HasLoadedFired() { return HasUiFlag(32); }
 
     private void EnsureLoadedSelf() {
         if (_isDisposedTree) { return; }
@@ -2357,7 +2386,7 @@ public partial class UIElement : DependencyObject {
 
     private static Action[] _disposeHooks;
 
-    internal static void RegisterDisposeHook(Action hook) {
+    public static void RegisterDisposeHook(Action hook) {
         if (hook == null) { return; }
         if (_disposeHooks == null) { _disposeHooks = new Action[0]; }
         _disposeHooks.Push(hook);
@@ -3492,7 +3521,8 @@ public partial class UIElement : DependencyObject {
             SetExplicitTextForeground(CoerceBrush(value));
             return true;
         }
-        if (propName == "ToolTip" || propName == "ToolTipService.ToolTip" || propName == "noesis:ToolTipService.ToolTip") {
+        if (propName == "ToolTip" || propName == "ToolTipService.ToolTip" ||
+            propName == "aero:ToolTipService.ToolTip" || propName == "noesis:ToolTipService.ToolTip") {
             if (value != null || _rare != null) {
                 UIElementRareData r = EnsureRare();
                 r.ToolTipFactory = null;
@@ -3504,7 +3534,7 @@ public partial class UIElement : DependencyObject {
             }
             return true;
         }
-        if (propName == "Element.BlendingMode" || propName == "noesis:Element.BlendingMode" ||
+        if (propName == "Element.BlendingMode" || propName == "aero:Element.BlendingMode" || propName == "noesis:Element.BlendingMode" ||
             propName == "local:Element.BlendingMode" || propName == "BlendMode") {
             if (value is BoxedInt) {
                 int bm = (value as BoxedInt).Value;
@@ -3522,11 +3552,7 @@ public partial class UIElement : DependencyObject {
             Transform3D = value as CompositeTransform3D;
             return true;
         }
-        if (propName == "RiveControl.Source") {
-            EnsureRare().RiveSource = DependencyObject.UnboxString(value, "");
-            return true;
-        }
-        if (propName == "Loc.Source" || propName == "noesis:Loc.Source") {
+        if (propName == "Loc.Source" || propName == "aero:Loc.Source" || propName == "noesis:Loc.Source") {
             ApplyLocSource(DependencyObject.UnboxString(value, ""));
             return true;
         }
@@ -3586,10 +3612,7 @@ public partial class UIElement : DependencyObject {
             if (cleanCustom != propName) {
                 NotifyBoundPropertyChanged(propName, value);
             }
-            if (_attachedPropHook != null && cleanCustom.StartsWith("DragDrop.")) {
-                var hook = _attachedPropHook;
-                hook(this, cleanCustom, value);
-            }
+            NotifyAttachedHooks(this, cleanCustom, value);
             UpdateTriggersAndStates();
             return true;
         }
@@ -3615,7 +3638,7 @@ public partial class UIElement : DependencyObject {
         return s;
     }
 
-    internal static bool IsAttachedElementPropPath(string propName) {
+    public static bool IsAttachedElementPropPath(string propName) {
         if (propName == null || propName.Length == 0) { return false; }
         string clean = NormalizeCustomPropKey(propName);
         if (IsCustomAttachedPropKey(clean)) { return true; }
@@ -3623,11 +3646,23 @@ public partial class UIElement : DependencyObject {
     }
 
     private static bool IsCustomAttachedPropKey(string cleanKey) {
-        return cleanKey.StartsWith("Custom.") ||
-               cleanKey.StartsWith("DragDrop.") ||
-               cleanKey.StartsWith("ToolTipService.") ||
-               cleanKey.StartsWith("ScrollViewer.") ||
-               cleanKey.StartsWith("Text.");
+        if (cleanKey == null || cleanKey.Length == 0) { return false; }
+        int dot = cleanKey.IndexOf(".");
+        if (dot <= 0 || dot >= cleanKey.Length - 1) { return false; }
+        if (cleanKey.Substring(dot + 1).IndexOf(".") >= 0) { return false; }
+        string owner = cleanKey.Substring(0, dot);
+        if (owner == "Background" || owner == "Foreground" || owner == "BorderBrush" ||
+            owner == "Fill" || owner == "Stroke" || owner == "Effect" ||
+            owner == "RenderTransform" || owner == "LayoutTransform" ||
+            owner == "Transform3D" || owner == "Projection3D" || owner == "OpacityMask" ||
+            owner == "SelectedItem" || owner == "SelectedValue" ||
+            owner == "Content" || owner == "Header" || owner == "DataContext" ||
+            owner == "Tag" || owner == "Items" || owner == "ItemsSource" ||
+            owner == "CommandParameter" || owner == "ToolTip" || owner == "ContextMenu" ||
+            owner == "Parent" || owner == "TemplatedParent" || owner == "Child") {
+            return false;
+        }
+        return true;
     }
 
     private void SetDynamicProp(string cleanKey, DependencyObject value) {
@@ -3750,7 +3785,6 @@ public partial class UIElement : DependencyObject {
         if (pid > 0) {
             return GetPropertyById(pid, propName);
         }
-        if (propName == "RiveControl.Source") { return DependencyObject.BoxString(_rare != null ? _rare.RiveSource : ""); }
         if (propName.StartsWith("Background.") && propName.Length > 11 && _background != null) {
             DependencyObject subVal = _background.ReadSubProperty(propName.Substring(11));
             if (subVal != null) { return subVal; }
@@ -3759,8 +3793,9 @@ public partial class UIElement : DependencyObject {
             DependencyObject stopBox = _background.ReadSubProperty(propName.Substring(5));
             if (stopBox != null) { return stopBox; }
         }
-        if (propName == "ToolTip" || propName == "ToolTipService.ToolTip") { return _rare != null ? _rare.ToolTip : null; }
-        if (propName == "Element.BlendingMode" || propName == "noesis:Element.BlendingMode" ||
+        if (propName == "ToolTip" || propName == "ToolTipService.ToolTip" ||
+            propName == "aero:ToolTipService.ToolTip" || propName == "noesis:ToolTipService.ToolTip") { return _rare != null ? _rare.ToolTip : null; }
+        if (propName == "Element.BlendingMode" || propName == "aero:Element.BlendingMode" || propName == "noesis:Element.BlendingMode" ||
             propName == "local:Element.BlendingMode" || propName == "BlendMode") {
             int bm = _blendMode == BlendingMode.Multiply ? 1 : (_blendMode == BlendingMode.Screen ? 2 : (_blendMode == BlendingMode.Additive ? 3 : 0));
             return DependencyObject.BoxInt(bm);
@@ -3783,7 +3818,7 @@ public partial class UIElement : DependencyObject {
             return DependencyObject.BoxFloat(GetTransformScalar(propName));
         }
         if (propName == "ContextMenu") { return _rare != null ? _rare.ContextMenuEl : null; }
-        if (propName == "Loc.Source" || propName == "noesis:Loc.Source") { return DependencyObject.BoxString(_rare != null ? _rare.LocSource : ""); }
+        if (propName == "Loc.Source" || propName == "aero:Loc.Source" || propName == "noesis:Loc.Source") { return DependencyObject.BoxString(_rare != null ? _rare.LocSource : ""); }
         DependencyObject customBox = GetDynamicProp(NormalizeCustomPropKey(propName));
         if (customBox != null) { return customBox; }
         return null;

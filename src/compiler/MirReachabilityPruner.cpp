@@ -356,7 +356,9 @@ void CollectDispatchSlotIdsInto(
 
 bool PruneUnreachableStdlibMir(
     std::vector<rs_mir::Module>& mirModules,
-    MirPruneStats* outStats) {
+    MirPruneStats* outStats,
+    const std::vector<std::string>* extraRootSymbolNames,
+    const std::vector<std::string>* extraRootStringLiterals) {
     MirPruneStats stats;
     stats.totalTypesBefore = CountDistinctTypes(mirModules);
     stats.totalFunctionsBefore = CountTotalFunctions(mirModules);
@@ -531,32 +533,6 @@ bool PruneUnreachableStdlibMir(
     liveFuncIds.reserve(totalMirFns / 4u + 128u);
     std::vector<SymbolId> typeQueue;
     std::vector<SymbolId> funcQueue;
-
-    auto isWorkbenchControlName = [](std::string_view name) noexcept -> bool {
-        return name == "PropertyGrid" ||
-               name == "DataGrid" ||
-               name == "InspectorPanel" ||
-               name == "CodeEditor" ||
-               name == "CodeEditorView" ||
-               name == "Viewport3D" ||
-               name == "ViewportSurface" ||
-               name == "TimelineEditor" ||
-               name == "NodeGraphEditor" ||
-               name == "NodeGraphCanvas" ||
-               name == "CurveEditor" ||
-               name == "AssetBrowser" ||
-               name == "DockLayout" ||
-               name == "DockPane" ||
-               name == "DockTabGroup" ||
-               name == "DockSplitNode" ||
-               name == "DockingWorkspace" ||
-               name == "TreeListView" ||
-               name == "NumericScrubber" ||
-               name == "Vector2Field" ||
-               name == "Vector3Field" ||
-               name == "RiveControl";
-    };
-    bool workbenchFactoriesSeeded = false;
 
     auto markTypeId = [&](SymbolId id) {
         while (id != 0u) {
@@ -858,6 +834,42 @@ bool PruneUnreachableStdlibMir(
         }
     }
 
+    if (extraRootStringLiterals != nullptr) {
+        for (const auto& lit : *extraRootStringLiterals) {
+            if (!lit.empty()) {
+                collectTokensFromString(lit, true);
+            }
+        }
+    }
+    if (extraRootSymbolNames != nullptr) {
+        for (const auto& rawSym : *extraRootSymbolNames) {
+            if (rawSym.empty()) continue;
+            collectTokensFromString(rawSym, false);
+            markFuncByName(rawSym);
+            if (const auto tIt = typeIdByCanonicalName.find(rawSym); tIt != typeIdByCanonicalName.end()) {
+                markInstantiatedTypeId(tIt->second);
+            } else {
+                markTypeByName(rawSym, "Aero.UI");
+            }
+            const std::size_t sep = rawSym.find("::");
+            if (sep != std::string::npos) {
+                const std::string_view modPart = std::string_view(rawSym).substr(0u, sep);
+                const std::string_view tail = std::string_view(rawSym).substr(sep + 2u);
+                markFuncByName(tail);
+                markTypeByName(tail, modPart);
+                const std::string owner = ExtractOwnerTypeFromFunctionName(tail);
+                if (!owner.empty()) {
+                    const std::string canonOwner = std::string(modPart) + "::" + owner;
+                    if (const auto oIt = typeIdByCanonicalName.find(canonOwner); oIt != typeIdByCanonicalName.end()) {
+                        markInstantiatedTypeId(oIt->second);
+                    } else {
+                        markTypeByName(owner, modPart);
+                    }
+                }
+            }
+        }
+    }
+
     // 4. Fixed-point closure propagation.
     while (!typeQueue.empty() || !funcQueue.empty()) {
         while (!typeQueue.empty()) {
@@ -878,13 +890,6 @@ bool PruneUnreachableStdlibMir(
                     markFuncByName("Aero.UI::PopupService.SetOverlayHost");
                     markFuncByName("PopupService.SetOverlayHost");
                 }
-            }
-
-            if (!workbenchFactoriesSeeded &&
-                (type.name == "XamlReader" || isWorkbenchControlName(type.name))) {
-                workbenchFactoriesSeeded = true;
-                markFuncByName("Aero.UI::__RegisterWorkbenchXamlFactories");
-                markFuncByName("__RegisterWorkbenchXamlFactories");
             }
 
             markTypeId(type.baseTypeId);

@@ -3,7 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+    xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
     mc:Ignorable="d"
     d:DesignWidth="1280" d:DesignHeight="1720"
     Style="{StaticResource SampleControlStyle}"
@@ -366,38 +366,38 @@
       <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
         <StackPanel.Resources>
           <Storyboard x:Key="Anims" Duration="0:0:3" RepeatBehavior="Forever">
-            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(noesis:Path.TrimStart)" Storyboard.TargetName="Path0">
+            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(aero:Path.TrimStart)" Storyboard.TargetName="Path0">
               <DiscreteDoubleKeyFrame KeyTime="0" Value="0"/>
               <SplineDoubleKeyFrame KeySpline="0.586,0 0.418,1" KeyTime="0:0:2.37" Value="1"/>
             </DoubleAnimationUsingKeyFrames>
-            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(noesis:Path.TrimEnd)" Storyboard.TargetName="Path0">
+            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(aero:Path.TrimEnd)" Storyboard.TargetName="Path0">
               <DiscreteDoubleKeyFrame KeyTime="0:0:0" Value="0"/>
               <SplineDoubleKeyFrame KeySpline="0.934,0 0.833,0.833" KeyTime="0:0:1.23" Value="0.31"/>
               <SplineDoubleKeyFrame KeySpline="0.167,0.167 0.356,1" KeyTime="0:0:2.73" Value="1"/>
             </DoubleAnimationUsingKeyFrames>
-            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(noesis:Path.TrimStart)" Storyboard.TargetName="Path1">
+            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(aero:Path.TrimStart)" Storyboard.TargetName="Path1">
               <DiscreteDoubleKeyFrame KeyTime="0" Value="0"/>
               <SplineDoubleKeyFrame KeySpline="0.586,0 0.418,1" KeyTime="0:0:2.57" Value="1"/>
             </DoubleAnimationUsingKeyFrames>
-            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(noesis:Path.TrimEnd)" Storyboard.TargetName="Path1">
+            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(aero:Path.TrimEnd)" Storyboard.TargetName="Path1">
               <DiscreteDoubleKeyFrame KeyTime="0:0:0.2" Value="0"/>
               <SplineDoubleKeyFrame KeySpline="0.934,0 0.833,0.833" KeyTime="0:0:1.43" Value="0.31"/>
               <SplineDoubleKeyFrame KeySpline="0.167,0.167 0.356,1" KeyTime="0:0:2.93" Value="1"/>
             </DoubleAnimationUsingKeyFrames>
-            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(noesis:Path.TrimStart)" Storyboard.TargetName="Path2">
+            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(aero:Path.TrimStart)" Storyboard.TargetName="Path2">
               <DiscreteDoubleKeyFrame KeyTime="0" Value="0"/>
               <SplineDoubleKeyFrame KeySpline="0.586,0 0.418,1" KeyTime="0:0:2.47" Value="1"/>
             </DoubleAnimationUsingKeyFrames>
-            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(noesis:Path.TrimEnd)" Storyboard.TargetName="Path2">
+            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(aero:Path.TrimEnd)" Storyboard.TargetName="Path2">
               <DiscreteDoubleKeyFrame KeyTime="0:0:0.1" Value="0"/>
               <SplineDoubleKeyFrame KeySpline="0.934,0 0.833,0.833" KeyTime="0:0:1.33" Value="0.31"/>
               <SplineDoubleKeyFrame KeySpline="0.167,0.167 0.356,1" KeyTime="0:0:2.83" Value="1"/>
             </DoubleAnimationUsingKeyFrames>
-            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(noesis:Path.TrimStart)" Storyboard.TargetName="Path3">
+            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(aero:Path.TrimStart)" Storyboard.TargetName="Path3">
               <DiscreteDoubleKeyFrame KeyTime="0" Value="0"/>
               <SplineDoubleKeyFrame KeySpline="0.586,0 0.418,1" KeyTime="0:0:2.63" Value="1"/>
             </DoubleAnimationUsingKeyFrames>
-            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(noesis:Path.TrimEnd)" Storyboard.TargetName="Path3">
+            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="(aero:Path.TrimEnd)" Storyboard.TargetName="Path3">
               <DiscreteDoubleKeyFrame KeyTime="0:0:0.27" Value="0"/>
               <SplineDoubleKeyFrame KeySpline="0.934,0 0.833,0.833" KeyTime="0:0:1.5" Value="0.31"/>
               <SplineDoubleKeyFrame KeySpline="0.167,0.167 0.356,1" KeyTime="0:0:3" Value="1"/>
@@ -430,7 +430,7 @@
                   <Canvas.RenderTransform>
                     <TranslateTransform X="550.02" Y="88.85"/>
                   </Canvas.RenderTransform>
-                  <Path x:Name="Path0" Stroke="#050037" StrokeStartLineCap="Round" StrokeThickness="25" noesis:Path.TrimEnd="0" Data="M-500.02,0.62C-434.58,38.85 -364.44,38.25,-300.03,0.62 -233.77,-38.09 -167.58,-38.85,-100.02,0.62 -37.58,37.1 38.17,36.74,99.98,0.62 165.57,-37.69 232.77,-38.67,300.02,0.62"/>
+                  <Path x:Name="Path0" Stroke="#050037" StrokeStartLineCap="Round" StrokeThickness="25" aero:Path.TrimEnd="0" Data="M-500.02,0.62C-434.58,38.85 -364.44,38.25,-300.03,0.62 -233.77,-38.09 -167.58,-38.85,-100.02,0.62 -37.58,37.1 38.17,36.74,99.98,0.62 165.57,-37.69 232.77,-38.67,300.02,0.62"/>
                 </Canvas>
               </Canvas>
               <Canvas x:Name="Layer1_3">
@@ -444,7 +444,7 @@
                   <Canvas.RenderTransform>
                     <TranslateTransform X="550.02" Y="141.7"/>
                   </Canvas.RenderTransform>
-                  <Path x:Name="Path1" Stroke="#84075F" StrokeStartLineCap="Round" StrokeThickness="25" noesis:Path.TrimEnd="0" Data="M-500.02,-3.21C-435.33,-89.65 -363.88,-88.55,-300.03,-3.21 -235.26,83.34 -164.67,83.19,-100.02,-3.21 -34.29,-91.05 35.24,-89.73,99.98,-3.21 160.05,77.06 229,91.7,300.02,-3.21"/>
+                  <Path x:Name="Path1" Stroke="#84075F" StrokeStartLineCap="Round" StrokeThickness="25" aero:Path.TrimEnd="0" Data="M-500.02,-3.21C-435.33,-89.65 -363.88,-88.55,-300.03,-3.21 -235.26,83.34 -164.67,83.19,-100.02,-3.21 -34.29,-91.05 35.24,-89.73,99.98,-3.21 160.05,77.06 229,91.7,300.02,-3.21"/>
                 </Canvas>
               </Canvas>
               <Canvas x:Name="Layer1_2">
@@ -458,7 +458,7 @@
                   <Canvas.RenderTransform>
                     <TranslateTransform X="550.02" Y="79.44"/>
                   </Canvas.RenderTransform>
-                  <Path x:Name="Path2" Stroke="#F41A6E" StrokeStartLineCap="Round" StrokeThickness="25" noesis:Path.TrimEnd="0" Data="M-500.02,-1.03C-435.33,-28.78 -363.88,-28.42,-300.03,-1.03 -235.26,26.75 -164.67,26.7,-100.02,-1.03 -34.29,-29.22 35.24,-28.8,99.98,-1.03 160.05,24.74 229,29.44,300.02,-1.03"/>
+                  <Path x:Name="Path2" Stroke="#F41A6E" StrokeStartLineCap="Round" StrokeThickness="25" aero:Path.TrimEnd="0" Data="M-500.02,-1.03C-435.33,-28.78 -363.88,-28.42,-300.03,-1.03 -235.26,26.75 -164.67,26.7,-100.02,-1.03 -34.29,-29.22 35.24,-28.8,99.98,-1.03 160.05,24.74 229,29.44,300.02,-1.03"/>
                 </Canvas>
               </Canvas>
               <Canvas x:Name="Layer1_1">
@@ -472,7 +472,7 @@
                   <Canvas.RenderTransform>
                     <TranslateTransform X="550.02" Y="158.44"/>
                   </Canvas.RenderTransform>
-                  <Path x:Name="Path3" Stroke="#08070B" StrokeStartLineCap="Round" StrokeThickness="25" noesis:Path.TrimEnd="0" Data="M-500.02,1.74C-434.58,108.44 -364.44,106.77,-300.03,1.74 -233.77,-106.3 -167.58,-108.44,-100.02,1.74 -37.58,103.55 38.17,102.54,99.98,1.74 165.57,-105.2 232.77,-107.92,300.02,1.74"/>
+                  <Path x:Name="Path3" Stroke="#08070B" StrokeStartLineCap="Round" StrokeThickness="25" aero:Path.TrimEnd="0" Data="M-500.02,1.74C-434.58,108.44 -364.44,106.77,-300.03,1.74 -233.77,-106.3 -167.58,-108.44,-100.02,1.74 -37.58,103.55 38.17,102.54,99.98,1.74 165.57,-105.2 232.77,-107.92,300.02,1.74"/>
                 </Canvas>
               </Canvas>
             </Canvas>

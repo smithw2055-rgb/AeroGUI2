@@ -1,6 +1,7 @@
 module Menu3D;
 
 import Aero.UI;
+import Aero.UI.Toolkit;
 
 public enum Platform
 {

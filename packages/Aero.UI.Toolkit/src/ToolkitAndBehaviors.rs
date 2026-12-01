@@ -1,505 +1,7 @@
-module Aero.UI;
+module Aero.UI.Toolkit;
+import Aero.UI;
 import Aero.Native;
 import RealScript.Math;
-
-// ============================================================================
-// 1. DateTimeControl, RadialTicks & RadialNeedle (100% RealScript Toolkit)
-// ============================================================================
-
-public class DateTimeControl : Control {
-    private int _year = 2026;
-    private int _month = 11;
-    private int _day = 16;
-    private int _hour = 12;
-    private int _minute = 0;
-    private int _second = 0;
-    private string _format = "yyyy-MM-dd HH:mm:ss";
-    private bool _showDate = true;
-    private bool _showTime = true;
-    private bool _useSystemTime = false;
-    private int _lastSysSec = -1;
-    private int _lastSysMsBucket = -1;
-    private static DateTimeControl[] _liveClocks;
-    private static bool _sysHookInstalled = false;
-    private TextBlock _display;
-
-    public event EventHandler DateTimeChanged;
-
-    public DateTimeControl() : base() {
-    }
-
-    public override string GetTypeName() { return "DateTimeControl"; }
-
-    protected virtual void OnTimeChanged() {}
-    protected virtual void OnLiveSystemTimeSample(int yr, int mo, int dy, int hr, int mn, int sc) {
-        SetDateTime(yr, mo, dy, hr, mn, sc);
-    }
-    protected virtual void OnLiveSystemTimeSampleMs(int yr, int mo, int dy, int hr, int mn, int sc, int ms) {
-        OnLiveSystemTimeSample(yr, mo, dy, hr, mn, sc);
-    }
-
-    private static void RegisterLiveClock(DateTimeControl clock) {
-        if (clock == null) { return; }
-        if (_liveClocks == null) { _liveClocks = new DateTimeControl[0]; }
-        for (int i = 0; i < _liveClocks.Length; i += 1) {
-            if (_liveClocks[i] == clock) { return; }
-        }
-        _liveClocks.Push(clock);
-        if (!_sysHookInstalled) {
-            _sysHookInstalled = true;
-            BindingEngine.AddPreFlushHook(() => { DateTimeControl.TickLiveClocks(); });
-            UIElement.RegisterDisposeHook(() => { DateTimeControl.CleanupDisposed(); });
-        }
-    }
-
-    public static void CleanupDisposed() {
-        if (_liveClocks == null) { return; }
-        for (int i = _liveClocks.Length - 1; i >= 0; i -= 1) {
-            if (_liveClocks[i] == null || _liveClocks[i]._isDisposedTree) {
-                _liveClocks.RemoveAt(i);
-            }
-        }
-    }
-
-    public static void TickLiveClocks() {
-        if (_liveClocks == null || _liveClocks.Length == 0) { return; }
-        int w = 0;
-        for (int i = 0; i < _liveClocks.Length; i += 1) {
-            DateTimeControl dt = _liveClocks[i];
-            if (dt == null || dt._isDisposedTree) { continue; }
-            if (w != i) { _liveClocks[w] = dt; }
-            w += 1;
-            if (dt._useSystemTime) {
-                dt.SyncFromSystemTime();
-            }
-        }
-        while (_liveClocks.Length > w) {
-            _liveClocks.RemoveAt(_liveClocks.Length - 1);
-        }
-    }
-
-    public void SyncFromSystemTime() {
-        if (!_useSystemTime || _isDisposedTree) { return; }
-        Host_RequestWakeAfterMs(100);
-        int yr = Host_GetLocalTimePart(0);
-        int mo = Host_GetLocalTimePart(1);
-        int dy = Host_GetLocalTimePart(2);
-        int hr = Host_GetLocalTimePart(3);
-        int mn = Host_GetLocalTimePart(4);
-        int sc = Host_GetLocalTimePart(5);
-        int ms = Host_GetLocalTimePart(6);
-        int msBucket = ms / 16;
-        if (yr <= 0) { return; }
-        if (msBucket == _lastSysMsBucket && sc == _lastSysSec &&
-            dy == _day && mo == _month && yr == _year &&
-            hr == _hour && mn == _minute) {
-            return;
-        }
-        _lastSysSec = sc;
-        _lastSysMsBucket = msBucket;
-        OnLiveSystemTimeSampleMs(yr, mo, dy, hr, mn, sc, ms);
-    }
-
-    protected override void OnLoaded() {
-        base.OnLoaded();
-        if (_useSystemTime) {
-            SyncFromSystemTime();
-        }
-    }
-
-    public int Year { get { return _year; } set { _year = value; SyncDisplay(); OnTimeChanged(); } }
-    public int Month { get { return _month; } set { _month = ClampRange(value, 1, 12); SyncDisplay(); OnTimeChanged(); } }
-    public int Day { get { return _day; } set { _day = ClampRange(value, 1, DaysInMonth(_year, _month)); SyncDisplay(); OnTimeChanged(); } }
-    public int Hour { get { return _hour; } set { _hour = ClampRange(value, 0, 23); SyncDisplay(); OnTimeChanged(); } }
-    public int Minute { get { return _minute; } set { _minute = ClampRange(value, 0, 59); SyncDisplay(); OnTimeChanged(); } }
-    public int Second { get { return _second; } set { _second = ClampRange(value, 0, 59); SyncDisplay(); OnTimeChanged(); } }
-    public bool ShowDate { get { return _showDate; } set { _showDate = value; SyncDisplay(); } }
-    public bool ShowTime { get { return _showTime; } set { _showTime = value; SyncDisplay(); } }
-    public bool UseSystemTime {
-        get { return _useSystemTime; }
-        set {
-            _useSystemTime = value;
-            if (value) {
-                RegisterLiveClock(this);
-                SyncFromSystemTime();
-            }
-        }
-    }
-    public string Format {
-        get { return _format; }
-        set { _format = value == null ? "yyyy-MM-dd HH:mm:ss" : value; SyncDisplay(); }
-    }
-
-    public override bool SetPropertyValue(string propName, DependencyObject value) {
-        if (propName == "Year") { Year = DependencyObject.UnboxInt(value, _year); return true; }
-        if (propName == "Month") { Month = DependencyObject.UnboxInt(value, _month); return true; }
-        if (propName == "Day") { Day = DependencyObject.UnboxInt(value, _day); return true; }
-        if (propName == "Hour") { Hour = DependencyObject.UnboxInt(value, _hour); return true; }
-        if (propName == "Minute") { Minute = DependencyObject.UnboxInt(value, _minute); return true; }
-        if (propName == "Second") { Second = DependencyObject.UnboxInt(value, _second); return true; }
-        if (propName == "Format") { Format = DependencyObject.UnboxString(value, _format); return true; }
-        if (propName == "ShowDate") { ShowDate = DependencyObject.UnboxBool(value, _showDate); return true; }
-        if (propName == "ShowTime") { ShowTime = DependencyObject.UnboxBool(value, _showTime); return true; }
-        if (propName == "UseSystemTime") { UseSystemTime = DependencyObject.UnboxBool(value, false); return true; }
-        return base.SetPropertyValue(propName, value);
-    }
-
-    public override DependencyObject GetPropertyValue(string propName) {
-        if (propName == "Year") { return DependencyObject.BoxInt(_year); }
-        if (propName == "Month") { return DependencyObject.BoxInt(_month); }
-        if (propName == "Day") { return DependencyObject.BoxInt(_day); }
-        if (propName == "Hour") { return DependencyObject.BoxInt(_hour); }
-        if (propName == "Minute") { return DependencyObject.BoxInt(_minute); }
-        if (propName == "Second") { return DependencyObject.BoxInt(_second); }
-        if (propName == "Format") { return DependencyObject.BoxString(_format); }
-        if (propName == "ShowDate") { return DependencyObject.BoxBool(_showDate); }
-        if (propName == "ShowTime") { return DependencyObject.BoxBool(_showTime); }
-        if (propName == "UseSystemTime") { return DependencyObject.BoxBool(UseSystemTime); }
-        return base.GetPropertyValue(propName);
-    }
-
-    public void SetDateTime(int year, int month, int day, int hour = 0, int minute = 0, int second = 0) {
-        _year = year;
-        _month = ClampRange(month, 1, 12);
-        _day = ClampRange(day, 1, DaysInMonth(_year, _month));
-        _hour = ClampRange(hour, 0, 23);
-        _minute = ClampRange(minute, 0, 59);
-        _second = ClampRange(second, 0, 59);
-        SyncDisplay();
-        OnTimeChanged();
-        DateTimeChanged(this, EventArgs.Empty());
-    }
-
-    public void AdvanceSeconds(int deltaSeconds) {
-        int total = _hour * 3600 + _minute * 60 + _second + deltaSeconds;
-        while (total >= 86400) {
-            total -= 86400;
-            AdvanceOneDay();
-        }
-        while (total < 0) {
-            total += 86400;
-            StepBackOneDay();
-        }
-        _hour = total / 3600;
-        _minute = (total % 3600) / 60;
-        _second = total % 60;
-        SyncDisplay();
-        OnTimeChanged();
-        DateTimeChanged(this, EventArgs.Empty());
-    }
-
-    private void AdvanceOneDay() {
-        _day += 1;
-        if (_day > DaysInMonth(_year, _month)) {
-            _day = 1;
-            _month += 1;
-            if (_month > 12) { _month = 1; _year += 1; }
-        }
-    }
-
-    private void StepBackOneDay() {
-        _day -= 1;
-        if (_day < 1) {
-            _month -= 1;
-            if (_month < 1) { _month = 12; _year -= 1; }
-            _day = DaysInMonth(_year, _month);
-        }
-    }
-
-    public static bool IsLeapYear(int y) {
-        return ((y % 4 == 0) && (y % 100 != 0)) || (y % 400 == 0);
-    }
-
-    public static int DaysInMonth(int y, int m) {
-        if (m == 2) { return IsLeapYear(y) ? 29 : 28; }
-        if (m == 4 || m == 6 || m == 9 || m == 11) { return 30; }
-        return 31;
-    }
-
-    // Returns 0=Sunday .. 6=Saturday
-    public int DayOfWeek() {
-        int y = _year;
-        int m = _month;
-        if (m < 3) { m += 12; y -= 1; }
-        int k = y % 100;
-        int j = y / 100;
-        int h = (_day + (13 * (m + 1)) / 5 + k + k / 4 + j / 4 + 5 * j) % 7;
-        return (h + 6) % 7;
-    }
-
-    private static int ClampRange(int v, int lo, int hi) {
-        if (v < lo) { return lo; }
-        if (v > hi) { return hi; }
-        return v;
-    }
-
-    private static string Pad2(int v) {
-        return v < 10 ? ("0" + v) : ("" + v);
-    }
-
-    private static string Pad4(int v) {
-        if (v < 10) { return "000" + v; }
-        if (v < 100) { return "00" + v; }
-        if (v < 1000) { return "0" + v; }
-        return "" + v;
-    }
-
-    public string FormattedText() {
-        if (_format.Length > 0 && _format != "yyyy-MM-dd HH:mm:ss") {
-            return _format
-                .Replace("yyyy", Pad4(_year))
-                .Replace("MM", Pad2(_month))
-                .Replace("dd", Pad2(_day))
-                .Replace("HH", Pad2(_hour))
-                .Replace("mm", Pad2(_minute))
-                .Replace("ss", Pad2(_second));
-        }
-        string d = _showDate ? (Pad4(_year) + "-" + Pad2(_month) + "-" + Pad2(_day)) : "";
-        string t = _showTime ? (Pad2(_hour) + ":" + Pad2(_minute) + ":" + Pad2(_second)) : "";
-        if (d.Length > 0 && t.Length > 0) { return d + " " + t; }
-        return d + t;
-    }
-
-    private void SyncDisplay() {
-        BumpPropEpoch();
-        BindingEngine.MarkFlushDirty();
-        if (_display != null) {
-            _display.Text = FormattedText();
-            _display.Foreground = Foreground;
-            _display.FontSize = FontSize;
-        }
-    }
-
-    protected override UIElement CreateDefaultTemplate() {
-        _display = new TextBlock(FormattedText());
-        _display.Foreground = Foreground;
-        _display.FontSize = FontSize;
-        _display.FontFamily = FontFamily;
-        _display.VerticalAlignment = VerticalAlignment.Center;
-        return _display;
-    }
-}
-
-public class RadialTicks : CustomDrawElement {
-    private int _tickCount = 60;
-    private int _majorStep = 5;
-    private float _startAngleDeg = -225.0f;
-    private float _sweepAngleDeg = 270.0f;
-    private float _minorLength = 6.0f;
-    private float _majorLength = 13.0f;
-    private float _strokeThickness = 1.5f;
-    private float _majorThickness = 2.5f;
-    private float _inset = 4.0f;
-    private Brush _strokeBrush;
-    private Brush _majorStrokeBrush;
-    private float _minimum = 0.0f;
-    private float _maximum = 60.0f;
-    private float _spacing = 1.0f;
-    private float _minAngle = 0.0f;
-    private float _maxAngle = 360.0f;
-    private bool _useRangeMode = false;
-
-    public RadialTicks() : base() {
-        _strokeBrush = new SolidColorBrush("#FF64748B");
-        _majorStrokeBrush = new SolidColorBrush("#FFF1F5F9");
-    }
-
-    public override string GetTypeName() { return "RadialTicks"; }
-
-    public int TickCount { get { return _tickCount; } set { _tickCount = value > 1 ? value : 2; InvalidateDraw(); } }
-    public int MajorStep { get { return _majorStep; } set { _majorStep = value > 0 ? value : 1; InvalidateDraw(); } }
-    public float StartAngleDeg { get { return _startAngleDeg; } set { _startAngleDeg = value; InvalidateDraw(); } }
-    public float SweepAngleDeg { get { return _sweepAngleDeg; } set { _sweepAngleDeg = value; InvalidateDraw(); } }
-    public float MinorLength { get { return _minorLength; } set { _minorLength = value; InvalidateDraw(); } }
-    public float MajorLength { get { return _majorLength; } set { _majorLength = value; InvalidateDraw(); } }
-    public Brush Stroke { get { return _strokeBrush; } set { _strokeBrush = value; InvalidateDraw(); } }
-    public Brush MajorStroke { get { return _majorStrokeBrush; } set { _majorStrokeBrush = value; InvalidateDraw(); } }
-
-    public float Minimum { get { return _minimum; } set { _minimum = value; RecomputeFromRange(); } }
-    public float Maximum { get { return _maximum; } set { _maximum = value; RecomputeFromRange(); } }
-    public float Spacing { get { return _spacing; } set { _spacing = value > 0.0f ? value : 1.0f; RecomputeFromRange(); } }
-    public float MinAngle { get { return _minAngle; } set { _minAngle = value; RecomputeFromAngles(); } }
-    public float MaxAngle { get { return _maxAngle; } set { _maxAngle = value; RecomputeFromAngles(); } }
-    public float TickLength {
-        get { return _minorLength; }
-        set { _minorLength = value; _majorLength = value; InvalidateDraw(); }
-    }
-    public float TickWidth {
-        get { return _strokeThickness; }
-        set { _strokeThickness = value; _majorThickness = value; InvalidateDraw(); }
-    }
-    public Brush Brush {
-        get { return _strokeBrush; }
-        set { _strokeBrush = value; _majorStrokeBrush = value; InvalidateDraw(); }
-    }
-
-    private void RecomputeFromRange() {
-        _useRangeMode = true;
-        float span = Math.Maxf(0.0f, _maximum - _minimum);
-        int cnt = (int)(span / Math.Maxf(0.001f, _spacing) + 0.0001f);
-        if (_sweepAngleDeg < 359.5f) { cnt = cnt + 1; }
-        _tickCount = cnt > 1 ? cnt : 2;
-        _majorStep = 1;
-        InvalidateDraw();
-    }
-
-    private void RecomputeFromAngles() {
-        _useRangeMode = true;
-        _startAngleDeg = _minAngle - 90.0f;
-        _sweepAngleDeg = _maxAngle - _minAngle;
-        RecomputeFromRange();
-    }
-
-    public override void OnRender(DrawingContext dc) {
-        float w = ActualWidth > 0.0f ? ActualWidth : (ParseUtil.IsFinite(Width) ? Width : 180.0f);
-        float h = ActualHeight > 0.0f ? ActualHeight : (ParseUtil.IsFinite(Height) ? Height : 180.0f);
-        float cx = w * 0.5f;
-        float cy = h * 0.5f;
-        float inset = Math.Maxf(_inset, Padding.Left);
-        float outerR = Math.Maxf(8.0f, Math.Minf(cx, cy) - inset);
-        float degToRad = 0.0174532925f;
-
-        uint minorCol = _strokeBrush != null ? _strokeBrush.ResolveRgba() : ParseUtil.PackArgb(255u, 100u, 116u, 139u);
-        uint majorCol = _majorStrokeBrush != null ? _majorStrokeBrush.ResolveRgba() : ParseUtil.PackArgb(255u, 241u, 245u, 249u);
-
-        int denom = (_useRangeMode && Math.Absf(_sweepAngleDeg) >= 359.5f)
-            ? (_tickCount > 0 ? _tickCount : 1)
-            : (_tickCount > 1 ? (_tickCount - 1) : 1);
-        for (int i = 0; i < _tickCount; i += 1) {
-            bool isMajor = (i % _majorStep) == 0;
-            float t = (float)i / (float)denom;
-            float rad = (_startAngleDeg + t * _sweepAngleDeg) * degToRad;
-            float dx = Math.Cosf(rad);
-            float dy = Math.Sinf(rad);
-            float innerR = Math.Maxf(2.0f, outerR - (isMajor ? _majorLength : _minorLength));
-            dc.DrawLine(
-                cx + dx * innerR, cy + dy * innerR,
-                cx + dx * outerR, cy + dy * outerR,
-                isMajor ? majorCol : minorCol,
-                isMajor ? _majorThickness : _strokeThickness);
-        }
-    }
-
-    public override bool SetPropertyValue(string propName, DependencyObject value) {
-        if (propName == "Minimum") { Minimum = DependencyObject.UnboxFloat(value, 0.0f); return true; }
-        if (propName == "Maximum") { Maximum = DependencyObject.UnboxFloat(value, 60.0f); return true; }
-        if (propName == "Spacing") { Spacing = DependencyObject.UnboxFloat(value, 1.0f); return true; }
-        if (propName == "MinAngle") { MinAngle = DependencyObject.UnboxFloat(value, 0.0f); return true; }
-        if (propName == "MaxAngle") { MaxAngle = DependencyObject.UnboxFloat(value, 360.0f); return true; }
-        if (propName == "TickLength") { TickLength = DependencyObject.UnboxFloat(value, 10.0f); return true; }
-        if (propName == "TickWidth") { TickWidth = DependencyObject.UnboxFloat(value, 2.0f); return true; }
-        if (propName == "Brush" || propName == "Stroke") { Brush = UIElement.CoerceBrush(value); return true; }
-        return base.SetPropertyValue(propName, value);
-    }
-}
-
-public class RadialNeedle : CustomDrawElement {
-    private float _minimum = 0.0f;
-    private float _maximum = 100.0f;
-    private float _value = 0.0f;
-    private float _startAngleDeg = -225.0f;
-    private float _sweepAngleDeg = 270.0f;
-    private float _minAngle = 0.0f;
-    private float _maxAngle = 360.0f;
-    private bool _useClockOrigin = false;
-    private float _needleLengthRatio = 0.78f;
-    private float _needleWidth = 3.0f;
-    private float _tailLength = 14.0f;
-    private float _pivotRadius = 6.0f;
-    private Brush _fill;
-    private bool _childHostConfigured = false;
-
-    public RadialNeedle() : base() {
-        _fill = new SolidColorBrush("#FFEF4444");
-    }
-
-    public override string GetTypeName() { return "RadialNeedle"; }
-
-    public float Minimum { get { return _minimum; } set { _minimum = value; SyncRotationOrDraw(); } }
-    public float Maximum { get { return _maximum; } set { _maximum = value; SyncRotationOrDraw(); } }
-    public float Value { get { return _value; } set { _value = value; SyncRotationOrDraw(); } }
-    public float StartAngleDeg { get { return _startAngleDeg; } set { _startAngleDeg = value; SyncRotationOrDraw(); } }
-    public float SweepAngleDeg { get { return _sweepAngleDeg; } set { _sweepAngleDeg = value; SyncRotationOrDraw(); } }
-    public float MinAngle {
-        get { return _minAngle; }
-        set { _minAngle = value; _useClockOrigin = true; _startAngleDeg = _minAngle; _sweepAngleDeg = _maxAngle - _minAngle; SyncRotationOrDraw(); }
-    }
-    public float MaxAngle {
-        get { return _maxAngle; }
-        set { _maxAngle = value; _useClockOrigin = true; _startAngleDeg = _minAngle; _sweepAngleDeg = _maxAngle - _minAngle; SyncRotationOrDraw(); }
-    }
-    public float NeedleLengthRatio { get { return _needleLengthRatio; } set { _needleLengthRatio = value; InvalidateDraw(); } }
-    public float NeedleWidth { get { return _needleWidth; } set { _needleWidth = value; InvalidateDraw(); } }
-    public float PivotRadius { get { return _pivotRadius; } set { _pivotRadius = value; InvalidateDraw(); } }
-    public Brush Fill { get { return _fill; } set { _fill = value; InvalidateDraw(); } }
-
-    public float CurrentAngleDeg() {
-        float span = _maximum - _minimum;
-        float frac = span > 0.0001f ? Math.Clampf((_value - _minimum) / span, 0.0f, 1.0f) : 0.0f;
-        return _startAngleDeg + frac * _sweepAngleDeg;
-    }
-
-    private void SyncRotationOrDraw() {
-        if (ChildCount() > 0) {
-            RenderTransformOrigin = new Point(0.5f, 0.5f);
-            RenderTransform = new RotateTransform(CurrentAngleDeg());
-        }
-        InvalidateDraw();
-    }
-
-    private void ConfigureNeedleChild(UIElement child) {
-        if (child == null) { return; }
-        if (!_childHostConfigured && ParseUtil.IsValidHandle(__nativeHandle)) {
-            _childHostConfigured = true;
-            UpdateCallbackMask(VisualCallbacks.StandardInput());
-            Visual_SetLayoutMode(__nativeHandle, EnumConvert.ToInt(LayoutMode.Grid), 0.0f, 0.0f, 0, 0);
-            Visual_GridClearDefs(__nativeHandle);
-            Visual_GridAddRowDef(__nativeHandle, EnumConvert.ToInt(GridUnitType.Star), 1.0f);
-            Visual_GridAddRowDef(__nativeHandle, EnumConvert.ToInt(GridUnitType.Star), 1.0f);
-        }
-        UIElement.SetGridRow(child, 0);
-        child.VerticalAlignment = VerticalAlignment.Bottom;
-    }
-
-    public override void AddChild(UIElement child) {
-        base.AddChild(child);
-        ConfigureNeedleChild(child);
-        SyncRotationOrDraw();
-    }
-
-    public override void InsertChild(int index, UIElement child) {
-        base.InsertChild(index, child);
-        ConfigureNeedleChild(child);
-        SyncRotationOrDraw();
-    }
-
-    public override void OnRender(DrawingContext dc) {
-        if (ChildCount() > 0) { return; }
-        float w = ActualWidth > 0.0f ? ActualWidth : (ParseUtil.IsFinite(Width) ? Width : 180.0f);
-        float h = ActualHeight > 0.0f ? ActualHeight : (ParseUtil.IsFinite(Height) ? Height : 180.0f);
-        float cx = w * 0.5f;
-        float cy = h * 0.5f;
-        float radLen = Math.Maxf(8.0f, Math.Minf(cx, cy) * _needleLengthRatio);
-        float ang = _useClockOrigin ? (CurrentAngleDeg() - 90.0f) : CurrentAngleDeg();
-        float rad = ang * 0.0174532925f;
-        float dx = Math.Cosf(rad);
-        float dy = Math.Sinf(rad);
-        uint col = _fill != null ? _fill.ResolveRgba() : ParseUtil.PackArgb(255u, 239u, 68u, 68u);
-
-        dc.DrawLine(cx - dx * _tailLength, cy - dy * _tailLength, cx + dx * radLen, cy + dy * radLen, col, _needleWidth);
-        dc.FillEllipse(cx, cy, _pivotRadius, _pivotRadius, col, -1);
-    }
-
-    public override bool SetPropertyValue(string propName, DependencyObject value) {
-        if (propName == "Value") { Value = DependencyObject.UnboxFloat(value, 0.0f); return true; }
-        if (propName == "Minimum") { Minimum = DependencyObject.UnboxFloat(value, 0.0f); return true; }
-        if (propName == "Maximum") { Maximum = DependencyObject.UnboxFloat(value, 100.0f); return true; }
-        if (propName == "MinAngle") { MinAngle = DependencyObject.UnboxFloat(value, 0.0f); return true; }
-        if (propName == "MaxAngle") { MaxAngle = DependencyObject.UnboxFloat(value, 360.0f); return true; }
-        if (propName == "Fill") { Fill = UIElement.CoerceBrush(value); return true; }
-        return base.SetPropertyValue(propName, value);
-    }
-}
 
 // ============================================================================
 // 2. Interactivity, Triggers & Actions (Interaction, ChangeProperty, InvokeCommand, Storyboard)
@@ -527,7 +29,7 @@ public class TriggerAction : DependencyObject {
         if (TargetObjectPath.Length > 0 && associatedObject != null) {
             UIElement src = associatedObject;
             if (TargetObjectElementName.Length > 0) {
-                src = BindingEntry.FindElementScoped(associatedObject, TargetObjectElementName);
+                src = BindingEngine.FindElementScoped(associatedObject, TargetObjectElementName);
                 if (src == null && associatedObject.RootElement() != null) {
                     src = associatedObject.RootElement().FindName(TargetObjectElementName);
                 }
@@ -536,8 +38,8 @@ public class TriggerAction : DependencyObject {
             } else if (TargetObjectRelativeMode == "FindAncestor" || TargetObjectRelativeMode == "AncestorType" ||
                        TargetObjectAncestorType.Length > 0) {
                 UIElement anc = associatedObject;
-                while (anc != null && TargetObjectAncestorType.Length > 0 && !BindingEntry.MatchesAncestorType(anc, TargetObjectAncestorType)) {
-                    anc = BindingEntry.StepAncestor(anc);
+                while (anc != null && TargetObjectAncestorType.Length > 0 && !BindingEngine.MatchesAncestorType(anc, TargetObjectAncestorType)) {
+                    anc = BindingEngine.StepAncestor(anc);
                 }
                 src = anc;
             }
@@ -550,7 +52,7 @@ public class TriggerAction : DependencyObject {
             }
         }
         if (associatedObject != null && TargetName.Length > 0) {
-            UIElement found = BindingEntry.FindElementScoped(associatedObject, TargetName);
+            UIElement found = BindingEngine.FindElementScoped(associatedObject, TargetName);
             if (found == null) { found = associatedObject.FindName(TargetName); }
             if (found == null && associatedObject.RootElement() != null) {
                 found = associatedObject.RootElement().FindName(TargetName);
@@ -608,14 +110,14 @@ public class InvokeCommandAction : TriggerAction {
             CommandParameterRelativeMode == "AncestorType") {
             UIElement cur = associatedObject;
             while (cur != null && CommandParameterAncestorType.Length > 0 &&
-                   !BindingEntry.MatchesAncestorType(cur, CommandParameterAncestorType)) {
-                cur = BindingEntry.StepAncestor(cur);
+                   !BindingEngine.MatchesAncestorType(cur, CommandParameterAncestorType)) {
+                cur = BindingEngine.StepAncestor(cur);
             }
             if (cur == null) { return null; }
             return selfPath ? cur : BindingEngine.ReadPathBox(cur, CommandParameterPath);
         }
         if (CommandParameterElementName.Length > 0) {
-            UIElement named = BindingEntry.FindElementScoped(associatedObject, CommandParameterElementName);
+            UIElement named = BindingEngine.FindElementScoped(associatedObject, CommandParameterElementName);
             if (named == null && associatedObject.RootElement() != null) {
                 named = associatedObject.RootElement().FindName(CommandParameterElementName);
             }
@@ -709,7 +211,7 @@ public class ChangePropertyAction : TriggerAction {
         if (!IsEnabled || PropertyName.Length == 0) { return; }
         DependencyObject valBox = ResolveActionValueBox(associatedObject);
         if (TargetObject == null && TargetName.Length > 0) {
-            UIElement namedEl = associatedObject != null ? BindingEntry.FindElementScoped(associatedObject, TargetName) : null;
+            UIElement namedEl = associatedObject != null ? BindingEngine.FindElementScoped(associatedObject, TargetName) : null;
             if (namedEl == null && associatedObject != null) {
                 namedEl = associatedObject.FindName(TargetName);
             }
@@ -779,7 +281,7 @@ public class RemoveElementAction : TriggerAction {
                     menuAnc.SetPropertyValue("IsOpen", DependencyObject.BoxBool(false));
                     break;
                 }
-                menuAnc = BindingEntry.StepAncestor(menuAnc);
+                menuAnc = BindingEngine.StepAncestor(menuAnc);
             }
         }
         UIElement p = dest.Parent;
@@ -844,8 +346,10 @@ public class NavDestination : DependencyObject {
 public static class TransitionContentPresenter {
     private static UIElement[] _enterEls;
     private static string[] _enterKeys;
+    private static Storyboard[] _enterStoryboards;
     private static UIElement[] _exitEls;
     private static string[] _exitKeys;
+    private static Storyboard[] _exitStoryboards;
     private static bool _disposeHookInstalled = false;
 
     private static void EnsureDisposeHook() {
@@ -854,52 +358,107 @@ public static class TransitionContentPresenter {
         UIElement.RegisterDisposeHook(() => { TransitionContentPresenter.CleanupDisposed(); });
     }
 
-    public static void SetEnterKey(UIElement el, string key) {
-        if (el == null || key == null || key.Length == 0) { return; }
+    private static void EnsureEnterTables() {
         if (_enterEls == null) {
             _enterEls = new UIElement[0];
             _enterKeys = new string[0];
+            _enterStoryboards = new Storyboard[0];
             EnsureDisposeHook();
         }
+    }
+
+    private static void EnsureExitTables() {
+        if (_exitEls == null) {
+            _exitEls = new UIElement[0];
+            _exitKeys = new string[0];
+            _exitStoryboards = new Storyboard[0];
+            EnsureDisposeHook();
+        }
+    }
+
+    public static void SetEnterKey(UIElement el, string key) {
+        if (el == null || key == null || key.Length == 0) { return; }
+        EnsureEnterTables();
         for (int i = _enterEls.Length - 1; i >= 0; i -= 1) {
-            if (_enterEls[i] == null || _enterEls[i]._isDisposedTree) {
+            if (_enterEls[i] == null || _enterEls[i].IsDisposed) {
                 _enterEls.RemoveAt(i);
                 _enterKeys.RemoveAt(i);
+                _enterStoryboards.RemoveAt(i);
             } else if (_enterEls[i] == el) {
                 _enterKeys[i] = key;
+                _enterStoryboards[i] = null;
                 return;
             }
         }
         _enterEls.Push(el);
         _enterKeys.Push(key);
+        _enterStoryboards.Push(null);
+    }
+
+    public static void SetEnterStoryboard(UIElement el, Storyboard sb) {
+        if (el == null || sb == null) { return; }
+        EnsureEnterTables();
+        for (int i = _enterEls.Length - 1; i >= 0; i -= 1) {
+            if (_enterEls[i] == null || _enterEls[i].IsDisposed) {
+                _enterEls.RemoveAt(i);
+                _enterKeys.RemoveAt(i);
+                _enterStoryboards.RemoveAt(i);
+            } else if (_enterEls[i] == el) {
+                _enterKeys[i] = "";
+                _enterStoryboards[i] = sb;
+                return;
+            }
+        }
+        _enterEls.Push(el);
+        _enterKeys.Push("");
+        _enterStoryboards.Push(sb);
     }
 
     public static void SetExitKey(UIElement el, string key) {
         if (el == null || key == null || key.Length == 0) { return; }
-        if (_exitEls == null) {
-            _exitEls = new UIElement[0];
-            _exitKeys = new string[0];
-            EnsureDisposeHook();
-        }
+        EnsureExitTables();
         for (int i = _exitEls.Length - 1; i >= 0; i -= 1) {
-            if (_exitEls[i] == null || _exitEls[i]._isDisposedTree) {
+            if (_exitEls[i] == null || _exitEls[i].IsDisposed) {
                 _exitEls.RemoveAt(i);
                 _exitKeys.RemoveAt(i);
+                _exitStoryboards.RemoveAt(i);
             } else if (_exitEls[i] == el) {
                 _exitKeys[i] = key;
+                _exitStoryboards[i] = null;
                 return;
             }
         }
         _exitEls.Push(el);
         _exitKeys.Push(key);
+        _exitStoryboards.Push(null);
+    }
+
+    public static void SetExitStoryboard(UIElement el, Storyboard sb) {
+        if (el == null || sb == null) { return; }
+        EnsureExitTables();
+        for (int i = _exitEls.Length - 1; i >= 0; i -= 1) {
+            if (_exitEls[i] == null || _exitEls[i].IsDisposed) {
+                _exitEls.RemoveAt(i);
+                _exitKeys.RemoveAt(i);
+                _exitStoryboards.RemoveAt(i);
+            } else if (_exitEls[i] == el) {
+                _exitKeys[i] = "";
+                _exitStoryboards[i] = sb;
+                return;
+            }
+        }
+        _exitEls.Push(el);
+        _exitKeys.Push("");
+        _exitStoryboards.Push(sb);
     }
 
     private static string FindRegisteredEnterKey(UIElement el) {
         if (el == null || _enterEls == null) { return ""; }
         for (int i = _enterEls.Length - 1; i >= 0; i -= 1) {
-            if (_enterEls[i] == null || _enterEls[i]._isDisposedTree) {
+            if (_enterEls[i] == null || _enterEls[i].IsDisposed) {
                 _enterEls.RemoveAt(i);
                 _enterKeys.RemoveAt(i);
+                _enterStoryboards.RemoveAt(i);
             } else if (_enterEls[i] == el) {
                 return _enterKeys[i];
             }
@@ -907,12 +466,27 @@ public static class TransitionContentPresenter {
         return "";
     }
 
+    private static Storyboard FindRegisteredEnterStoryboard(UIElement el) {
+        if (el == null || _enterEls == null) { return null; }
+        for (int i = _enterEls.Length - 1; i >= 0; i -= 1) {
+            if (_enterEls[i] == null || _enterEls[i].IsDisposed) {
+                _enterEls.RemoveAt(i);
+                _enterKeys.RemoveAt(i);
+                _enterStoryboards.RemoveAt(i);
+            } else if (_enterEls[i] == el) {
+                return _enterStoryboards[i];
+            }
+        }
+        return null;
+    }
+
     private static string FindRegisteredExitKey(UIElement el) {
         if (el == null || _exitEls == null) { return ""; }
         for (int i = _exitEls.Length - 1; i >= 0; i -= 1) {
-            if (_exitEls[i] == null || _exitEls[i]._isDisposedTree) {
+            if (_exitEls[i] == null || _exitEls[i].IsDisposed) {
                 _exitEls.RemoveAt(i);
                 _exitKeys.RemoveAt(i);
+                _exitStoryboards.RemoveAt(i);
             } else if (_exitEls[i] == el) {
                 return _exitKeys[i];
             }
@@ -920,20 +494,36 @@ public static class TransitionContentPresenter {
         return "";
     }
 
+    private static Storyboard FindRegisteredExitStoryboard(UIElement el) {
+        if (el == null || _exitEls == null) { return null; }
+        for (int i = _exitEls.Length - 1; i >= 0; i -= 1) {
+            if (_exitEls[i] == null || _exitEls[i].IsDisposed) {
+                _exitEls.RemoveAt(i);
+                _exitKeys.RemoveAt(i);
+                _exitStoryboards.RemoveAt(i);
+            } else if (_exitEls[i] == el) {
+                return _exitStoryboards[i];
+            }
+        }
+        return null;
+    }
+
     internal static void CleanupDisposed() {
         if (_enterEls != null) {
             for (int i = _enterEls.Length - 1; i >= 0; i -= 1) {
-                if (_enterEls[i] == null || _enterEls[i]._isDisposedTree) {
+                if (_enterEls[i] == null || _enterEls[i].IsDisposed) {
                     _enterEls.RemoveAt(i);
                     _enterKeys.RemoveAt(i);
+                    _enterStoryboards.RemoveAt(i);
                 }
             }
         }
         if (_exitEls != null) {
             for (int i = _exitEls.Length - 1; i >= 0; i -= 1) {
-                if (_exitEls[i] == null || _exitEls[i]._isDisposedTree) {
+                if (_exitEls[i] == null || _exitEls[i].IsDisposed) {
                     _exitEls.RemoveAt(i);
                     _exitKeys.RemoveAt(i);
+                    _exitStoryboards.RemoveAt(i);
                 }
             }
         }
@@ -947,8 +537,8 @@ public static class TransitionContentPresenter {
         while (idx < q.Length && idx < 32) {
             UIElement cur = q[idx];
             idx += 1;
-            if (cur == null || cur._isDisposedTree) { continue; }
-            if (FindRegisteredExitKey(cur).Length > 0) { return cur; }
+            if (cur == null || cur.IsDisposed) { continue; }
+            if (FindRegisteredExitStoryboard(cur) != null || FindRegisteredExitKey(cur).Length > 0) { return cur; }
             for (int i = 0; i < cur.ChildCount(); i += 1) {
                 q.Push(cur.ChildAt(i));
             }
@@ -965,6 +555,11 @@ public static class TransitionContentPresenter {
         if (target == null) {
             if (onFinished != null) { onFinished(); }
             return false;
+        }
+        Storyboard directSb = FindRegisteredExitStoryboard(target);
+        if (directSb != null) {
+            directSb.BeginWithCompletion(target, onFinished);
+            return true;
         }
         string key = FindRegisteredExitKey(target);
         if (key.Length == 0) {
@@ -989,6 +584,11 @@ public static class TransitionContentPresenter {
             UIElement cur = q[idx];
             idx += 1;
             if (cur == null) { continue; }
+            Storyboard directSb = FindRegisteredEnterStoryboard(cur);
+            if (directSb != null) {
+                directSb.Begin(cur);
+                return;
+            }
             string key = FindRegisteredEnterKey(cur);
             if (key.Length > 0) {
                 cur.BeginStoryboard(key);
@@ -1043,7 +643,7 @@ public static class Navigation {
     internal static void CleanupDisposed() {
         if (_hosts == null) { return; }
         for (int i = 0; i < _hosts.Length; i += 1) {
-            if (_hosts[i] != null && _hosts[i]._isDisposedTree) {
+            if (_hosts[i] != null && _hosts[i].IsDisposed) {
                 _hosts[i] = null;
                 _hostNavGen[i] = _hostNavGen[i] + 1;
                 _pendingDests[i] = null;
@@ -1081,7 +681,7 @@ public static class Navigation {
             cur = cur.Parent;
         }
         for (int i = _hosts.Length - 1; i >= 0; i -= 1) {
-            if (_hosts[i] != null && !_hosts[i]._isDisposedTree) { return i; }
+            if (_hosts[i] != null && !_hosts[i].IsDisposed) { return i; }
         }
         return -1;
     }
@@ -1098,7 +698,7 @@ public static class Navigation {
         if (hi < 0 || hi >= _hosts.Length || dest == null) { return; }
         if (_hostNavGen[hi] != expectedGen) { return; }
         ContentControl host = _hosts[hi];
-        if (host == null || host._isDisposedTree) { return; }
+        if (host == null || host.IsDisposed) { return; }
         DependencyObject contentBox = dest.ContentBox;
         if (contentBox == null && dest.BindingPath.Length > 0 && host.DataContext != null) {
             contentBox = BindingEngine.ReadPathBox(host.DataContext, dest.BindingPath);
@@ -1126,7 +726,7 @@ public static class Navigation {
     private static void ApplyDestination(int hi, NavDestination dest) {
         if (hi < 0 || hi >= _hosts.Length || dest == null) { return; }
         ContentControl host = _hosts[hi];
-        if (host == null || host._isDisposedTree) { return; }
+        if (host == null || host.IsDisposed) { return; }
         int gen = _hostNavGen[hi] + 1;
         _hostNavGen[hi] = gen;
         _pendingDests[hi] = null;
@@ -1301,7 +901,7 @@ public class RiveControl : Control {
     internal static void CleanupDisposed() {
         if (_activeRives == null) { return; }
         for (int i = _activeRives.Length - 1; i >= 0; i -= 1) {
-            if (_activeRives[i] == null || _activeRives[i]._isDisposedTree) {
+            if (_activeRives[i] == null || _activeRives[i].IsDisposed) {
                 _activeRives.RemoveAt(i);
             }
         }
@@ -1317,7 +917,7 @@ public class RiveControl : Control {
         bool anyActive = false;
         for (int i = 0; i < _activeRives.Length; i += 1) {
             RiveControl rc = _activeRives[i];
-            if (rc == null || rc._isDisposedTree || rc._source.Length == 0 || rc.Visibility != Visibility.Visible) {
+            if (rc == null || rc.IsDisposed || rc._source.Length == 0 || rc.Visibility != Visibility.Visible) {
                 continue;
             }
             rc._animTime += step;
@@ -1710,7 +1310,7 @@ public class ComparisonCondition : DependencyObject {
         if (scope == null) { return null; }
         if (ElementName == null || ElementName.Length == 0) { return scope; }
         if (scope.Name == ElementName) { return scope; }
-        UIElement se = BindingEntry.FindElementScoped(scope, ElementName);
+        UIElement se = BindingEngine.FindElementScoped(scope, ElementName);
         if (se == null) { se = scope.FindName(ElementName); }
         if (se == null && scope.RootElement() != null) {
             se = scope.RootElement().FindName(ElementName);
@@ -1805,7 +1405,7 @@ public class BehaviorEventTrigger : BehaviorTriggerBase {
     private UIElement ResolveSourceElement(UIElement associatedObject) {
         if (associatedObject == null) { return null; }
         if (SourceName.Length == 0) { return associatedObject; }
-        UIElement se = BindingEntry.FindElementScoped(associatedObject, SourceName);
+        UIElement se = BindingEngine.FindElementScoped(associatedObject, SourceName);
         if (se == null) { se = associatedObject.FindName(SourceName); }
         if (se == null) {
             UIElement root = associatedObject.RootElement();
@@ -1832,7 +1432,7 @@ public class BehaviorEventTrigger : BehaviorTriggerBase {
             }
             if (tr._wiredOwners != null) {
                 for (int j = tr._wiredOwners.Length - 1; j >= 0; j -= 1) {
-                    if (tr._wiredOwners[j] == null || tr._wiredOwners[j]._isDisposedTree) {
+                    if (tr._wiredOwners[j] == null || tr._wiredOwners[j].IsDisposed) {
                         tr._wiredOwners.RemoveAt(j);
                     }
                 }
@@ -1920,7 +1520,7 @@ public class BehaviorEventTrigger : BehaviorTriggerBase {
     internal static void CleanupDisposedPending() {
         if (_pendingTriggers == null || _pendingOwners == null) { return; }
         for (int i = _pendingOwners.Length - 1; i >= 0; i -= 1) {
-            if (_pendingOwners[i] == null || _pendingOwners[i]._isDisposedTree) {
+            if (_pendingOwners[i] == null || _pendingOwners[i].IsDisposed) {
                 _pendingTriggers.RemoveAt(i);
                 _pendingOwners.RemoveAt(i);
             }
@@ -1929,13 +1529,13 @@ public class BehaviorEventTrigger : BehaviorTriggerBase {
 
     public static void RetryPendingAttaches() {
         if (_pendingTriggers == null || _pendingTriggers.Length == 0) { return; }
-        if (UIElement._treeParentEpoch == _lastRetryTreeEpoch) { return; }
-        _lastRetryTreeEpoch = UIElement._treeParentEpoch;
+        if (UIElement.TreeParentEpoch == _lastRetryTreeEpoch) { return; }
+        _lastRetryTreeEpoch = UIElement.TreeParentEpoch;
         int w = 0;
         for (int i = 0; i < _pendingTriggers.Length; i += 1) {
             BehaviorEventTrigger trig = _pendingTriggers[i];
             UIElement owner = _pendingOwners[i];
-            if (trig == null || owner == null || owner._isDisposedTree || trig.IsWiredOwner(owner)) { continue; }
+            if (trig == null || owner == null || owner.IsDisposed || trig.IsWiredOwner(owner)) { continue; }
             UIElement src = trig.ResolveSourceElement(owner);
             if (src != null) {
                 trig.WireSourceEvents(src, owner);
@@ -2024,7 +1624,7 @@ public class BehaviorDataTrigger : BehaviorTriggerBase {
     private UIElement ResolveElementSource(UIElement associatedObject) {
         if (associatedObject == null || ElementName.Length == 0) { return null; }
         if (associatedObject.Name == ElementName) { return associatedObject; }
-        UIElement se = BindingEntry.FindElementScoped(associatedObject, ElementName);
+        UIElement se = BindingEngine.FindElementScoped(associatedObject, ElementName);
         if (se == null) { se = associatedObject.FindName(ElementName); }
         if (se == null) {
             UIElement root = associatedObject.RootElement();
@@ -2091,22 +1691,22 @@ public class BehaviorDataTrigger : BehaviorTriggerBase {
     internal void CleanupDisposedTargets() {
         if (_initTargets != null) {
             for (int i = _initTargets.Length - 1; i >= 0; i -= 1) {
-                if (_initTargets[i] == null || _initTargets[i]._isDisposedTree) {
+                if (_initTargets[i] == null || _initTargets[i].IsDisposed) {
                     _initTargets.RemoveAt(i);
                 }
             }
         }
         if (_matchedTargets != null) {
             for (int i = _matchedTargets.Length - 1; i >= 0; i -= 1) {
-                if (_matchedTargets[i] == null || _matchedTargets[i]._isDisposedTree) {
+                if (_matchedTargets[i] == null || _matchedTargets[i].IsDisposed) {
                     _matchedTargets.RemoveAt(i);
                 }
             }
         }
         if (_hookedTargets != null && _hookedSources != null) {
             for (int i = _hookedTargets.Length - 1; i >= 0; i -= 1) {
-                if (_hookedTargets[i] == null || _hookedTargets[i]._isDisposedTree ||
-                    _hookedSources[i] == null || _hookedSources[i]._isDisposedTree) {
+                if (_hookedTargets[i] == null || _hookedTargets[i].IsDisposed ||
+                    _hookedSources[i] == null || _hookedSources[i].IsDisposed) {
                     _hookedTargets.RemoveAt(i);
                     _hookedSources.RemoveAt(i);
                 }
@@ -2163,7 +1763,7 @@ public class BehaviorDataTrigger : BehaviorTriggerBase {
         _reactiveBAllFastEpochReady = false;
         if (_reactiveBTriggers != null && _reactiveBTargets != null) {
             for (int i = _reactiveBTargets.Length - 1; i >= 0; i -= 1) {
-                if (_reactiveBTargets[i] == null || _reactiveBTargets[i]._isDisposedTree) {
+                if (_reactiveBTargets[i] == null || _reactiveBTargets[i].IsDisposed) {
                     _reactiveBTriggers.RemoveAt(i);
                     _reactiveBTargets.RemoveAt(i);
                     if (_reactiveBLastDc != null && i < _reactiveBLastDc.Length) {
@@ -2204,25 +1804,25 @@ public class BehaviorDataTrigger : BehaviorTriggerBase {
 
     public static void FlushReactive() {
         if (_reactiveBTriggers == null || _reactiveBTargets == null || _reactiveBTriggers.Length == 0) { return; }
-        if (BindingEngine._inFlushPass && _reactiveBAllFastEpochReady &&
-            _reactiveBFastNativeVmEp == BindingEngine._curNativeVmEpoch &&
-            _reactiveBFastManagedVmEp == BindingEngine._curManagedVmEpoch &&
-            _reactiveBFastUiPropEp == UIElement._globalPropEpoch &&
-            _reactiveBFastLayoutEp == BindingEngine._curLayoutSizeEpoch &&
-            _reactiveBFastDcEp == UIElement._dataContextEpoch &&
-            _reactiveBFastTreeEp == UIElement._treeParentEpoch &&
-            _reactiveBFastVisEp == UIElement._visibilityEpoch &&
-            _reactiveBFastDispEp == UIElement._disposeEpoch) {
+        if (BindingEngine.InFlushPass && _reactiveBAllFastEpochReady &&
+            _reactiveBFastNativeVmEp == BindingEngine.CurNativeVmEpoch &&
+            _reactiveBFastManagedVmEp == BindingEngine.CurManagedVmEpoch &&
+            _reactiveBFastUiPropEp == UIElement.GlobalPropEpoch &&
+            _reactiveBFastLayoutEp == BindingEngine.CurLayoutSizeEpoch &&
+            _reactiveBFastDcEp == UIElement.DataContextEpoch &&
+            _reactiveBFastTreeEp == UIElement.TreeParentEpoch &&
+            _reactiveBFastVisEp == UIElement.VisibilityEpoch &&
+            _reactiveBFastDispEp == UIElement.DisposeEpoch) {
             return;
         }
-        int snapNativeVmEp = BindingEngine._curNativeVmEpoch;
-        int snapManagedVmEp = BindingEngine._curManagedVmEpoch;
-        int snapUiPropEp = UIElement._globalPropEpoch;
-        int snapLayoutEp = BindingEngine._curLayoutSizeEpoch;
-        int snapDcEp = UIElement._dataContextEpoch;
-        int snapTreeEp = UIElement._treeParentEpoch;
-        int snapVisEp = UIElement._visibilityEpoch;
-        int snapDispEp = UIElement._disposeEpoch;
+        int snapNativeVmEp = BindingEngine.CurNativeVmEpoch;
+        int snapManagedVmEp = BindingEngine.CurManagedVmEpoch;
+        int snapUiPropEp = UIElement.GlobalPropEpoch;
+        int snapLayoutEp = BindingEngine.CurLayoutSizeEpoch;
+        int snapDcEp = UIElement.DataContextEpoch;
+        int snapTreeEp = UIElement.TreeParentEpoch;
+        int snapVisEp = UIElement.VisibilityEpoch;
+        int snapDispEp = UIElement.DisposeEpoch;
         if (_reactiveBLastDc == null) {
             _reactiveBLastDc = new DependencyObject[0];
             _reactiveBLastVer = new int[0];
@@ -2247,12 +1847,12 @@ public class BehaviorDataTrigger : BehaviorTriggerBase {
         while (_reactiveBSrcChainEpoch.Length < _reactiveBTriggers.Length) {
             _reactiveBSrcChainEpoch.Push(0);
         }
-        if (_reactiveBCompactDisposeEpoch != UIElement._disposeEpoch) {
-            _reactiveBCompactDisposeEpoch = UIElement._disposeEpoch;
+        if (_reactiveBCompactDisposeEpoch != UIElement.DisposeEpoch) {
+            _reactiveBCompactDisposeEpoch = UIElement.DisposeEpoch;
             int write = 0;
             for (int i = 0; i < _reactiveBTriggers.Length; i += 1) {
                 UIElement t = _reactiveBTargets[i];
-                if (t == null || t._isDisposedTree) { continue; }
+                if (t == null || t.IsDisposed) { continue; }
                 if (write != i) {
                     _reactiveBTriggers[write] = _reactiveBTriggers[i];
                     _reactiveBTargets[write] = t;
@@ -2320,15 +1920,15 @@ public class BehaviorDataTrigger : BehaviorTriggerBase {
                        bdt.BindingPath.Length > 0 &&
                        bdt.HasInitTarget(t)) {
                 UIElement srcEl = _reactiveBSrc[i];
-                if (srcEl == null || srcEl._isDisposedTree ||
-                    _reactiveBSrcTreeEpoch[i] != UIElement._treeParentEpoch ||
-                    _reactiveBSrcChainEpoch[i] != t._ancestorChainEpoch) {
+                if (srcEl == null || srcEl.IsDisposed ||
+                    _reactiveBSrcTreeEpoch[i] != UIElement.TreeParentEpoch ||
+                    _reactiveBSrcChainEpoch[i] != t.AncestorChainEpoch) {
                     srcEl = DataTrigger.ResolveReactiveSourceElement(
                         t, bdt.ElementName, bdt.RelativeSourceMode, bdt.RelativeSourceAncestorType, true);
-                    if (srcEl != null && !srcEl._isDisposedTree) {
+                    if (srcEl != null && !srcEl.IsDisposed) {
                         _reactiveBSrc[i] = srcEl;
-                        _reactiveBSrcTreeEpoch[i] = UIElement._treeParentEpoch;
-                        _reactiveBSrcChainEpoch[i] = t._ancestorChainEpoch;
+                        _reactiveBSrcTreeEpoch[i] = UIElement.TreeParentEpoch;
+                        _reactiveBSrcChainEpoch[i] = t.AncestorChainEpoch;
                     } else {
                         srcEl = null;
                         _reactiveBSrc[i] = null;
@@ -2337,8 +1937,8 @@ public class BehaviorDataTrigger : BehaviorTriggerBase {
                 if (srcEl != null) {
                     DependencyObject srcBox = (DependencyObject)srcEl;
                     if ((!bdt.BindingPath.Contains(".") || UIElement.IsAttachedElementPropPath(bdt.BindingPath)) &&
-                        BindingEntry.CanUseFastElementPropEpoch(srcEl, bdt.BindingPath)) {
-                        int ep = BindingEntry.GetFastElementEpoch(srcEl, bdt.BindingPath);
+                        BindingEngine.CanUseFastElementPropEpoch(srcEl, bdt.BindingPath)) {
+                        int ep = BindingEngine.GetFastElementEpoch(srcEl, bdt.BindingPath);
                         if (ep >= 0 && _reactiveBLastVer[i] == ep && _reactiveBLastDc[i] == srcBox) {
                             continue;
                         }
@@ -2349,7 +1949,7 @@ public class BehaviorDataTrigger : BehaviorTriggerBase {
                                !bdt.BindingPath.Substring(12).Contains(".") &&
                                srcEl.DataContext != null && !(srcEl.DataContext is UIElement) && ParseUtil.IsNativeReady()) {
                         int dm = Reflect_GetDirtyMask(srcEl.DataContext);
-                        int ep2 = dm >= 0 ? ((srcEl._propEpoch % 16384) * 16384 + (dm % 16384) + 1) : -1;
+                        int ep2 = dm >= 0 ? ((srcEl.PropEpoch % 16384) * 16384 + (dm % 16384) + 1) : -1;
                         if (ep2 >= 0 && _reactiveBLastVer[i] == ep2 && _reactiveBLastDc[i] == srcBox) {
                             continue;
                         }
@@ -2369,15 +1969,15 @@ public class BehaviorDataTrigger : BehaviorTriggerBase {
             bdt.CheckAndFire(t, false);
         }
         if (allFastVer && !anyFired &&
-            BindingEngine._inFlushPass &&
-            snapNativeVmEp == BindingEngine._curNativeVmEpoch &&
-            snapManagedVmEp == BindingEngine._curManagedVmEpoch &&
-            snapUiPropEp == UIElement._globalPropEpoch &&
-            snapLayoutEp == BindingEngine._curLayoutSizeEpoch &&
-            snapDcEp == UIElement._dataContextEpoch &&
-            snapTreeEp == UIElement._treeParentEpoch &&
-            snapVisEp == UIElement._visibilityEpoch &&
-            snapDispEp == UIElement._disposeEpoch) {
+            BindingEngine.InFlushPass &&
+            snapNativeVmEp == BindingEngine.CurNativeVmEpoch &&
+            snapManagedVmEp == BindingEngine.CurManagedVmEpoch &&
+            snapUiPropEp == UIElement.GlobalPropEpoch &&
+            snapLayoutEp == BindingEngine.CurLayoutSizeEpoch &&
+            snapDcEp == UIElement.DataContextEpoch &&
+            snapTreeEp == UIElement.TreeParentEpoch &&
+            snapVisEp == UIElement.VisibilityEpoch &&
+            snapDispEp == UIElement.DisposeEpoch) {
             _reactiveBAllFastEpochReady = true;
             _reactiveBFastNativeVmEp = snapNativeVmEp;
             _reactiveBFastManagedVmEp = snapManagedVmEp;
@@ -2393,7 +1993,7 @@ public class BehaviorDataTrigger : BehaviorTriggerBase {
     }
 
     public static DependencyObject EvaluateDynamicBinding(UIElement associatedObject, Binding b) {
-        return BindingEntry.EvaluateStandaloneBinding(associatedObject, b);
+        return BindingEngine.EvaluateStandaloneBinding(associatedObject, b);
     }
 
     private void CheckAndFire(UIElement associatedObject, bool isInitialAttach) {
@@ -2430,8 +2030,8 @@ public class BehaviorDataTrigger : BehaviorTriggerBase {
         } else if (RelativeSourceMode == "FindAncestor" || RelativeSourceMode == "AncestorType" ||
                    RelativeSourceAncestorType.Length > 0) {
             UIElement anc = associatedObject;
-            while (anc != null && RelativeSourceAncestorType.Length > 0 && !BindingEntry.MatchesAncestorType(anc, RelativeSourceAncestorType)) {
-                anc = BindingEntry.StepAncestor(anc);
+            while (anc != null && RelativeSourceAncestorType.Length > 0 && !BindingEngine.MatchesAncestorType(anc, RelativeSourceAncestorType)) {
+                anc = BindingEngine.StepAncestor(anc);
             }
             if (anc == null) { return; }
             reflectObj = anc;
@@ -2645,7 +2245,7 @@ public class BackgroundEffectBehavior : BehaviorBase {
     }
 
     private void SyncToHost() {
-        if (_host == null || _host._isDisposedTree) {
+        if (_host == null || _host.IsDisposed) {
             UnhookEffect();
             _host = null;
             return;
@@ -2670,7 +2270,7 @@ public class BackgroundEffectBehavior : BehaviorBase {
     }
 
     private void HookAndSync() {
-        if (_host == null || _host._isDisposedTree) { return; }
+        if (_host == null || _host.IsDisposed) { return; }
         if (_effect != null && _hook == null) {
             _hook = _effect.AddChangedListener(() => { SyncToHost(); });
         }
@@ -2737,7 +2337,7 @@ public class StoryboardCompletedTrigger : BehaviorTriggerBase {
     public override void Attach(UIElement associatedObject) {
         if (Storyboard != null) {
             Storyboard.Completed += (object s, EventArgs e) => {
-                if (associatedObject != null && !associatedObject._isDisposedTree) {
+                if (associatedObject != null && !associatedObject.IsDisposed) {
                     Fire(associatedObject, e);
                 }
             };
@@ -2792,7 +2392,7 @@ public class PropertyChangedTrigger : BehaviorTriggerBase {
 
     private void PruneDisposedTargets() {
         for (int i = _targets.Length - 1; i >= 0; i -= 1) {
-            if (_targets[i] == null || _targets[i]._isDisposedTree) {
+            if (_targets[i] == null || _targets[i].IsDisposed) {
                 _targets.RemoveAt(i);
                 _lastVals.RemoveAt(i);
                 if (_cachedSrcEls != null && i < _cachedSrcEls.Length) {
@@ -2810,7 +2410,7 @@ public class PropertyChangedTrigger : BehaviorTriggerBase {
     private void CheckTarget(UIElement owner, bool prune = true) {
         if (prune) { PruneDisposedTargets(); }
         Binding b = this.Binding;
-        if (owner == null || owner._isDisposedTree || b == null || owner.IsInsideClosedPopup()) { return; }
+        if (owner == null || owner.IsDisposed || b == null || owner.IsInsideClosedPopup()) { return; }
         int existingIdx = -1;
         for (int i = 0; i < _targets.Length; i += 1) {
             if (_targets[i] == owner) {
@@ -2822,16 +2422,16 @@ public class PropertyChangedTrigger : BehaviorTriggerBase {
             string bp = b.Path == null ? "" : b.Path;
             if (!bp.Contains(".") || UIElement.IsAttachedElementPropPath(bp)) {
                 UIElement se = _cachedSrcEls[existingIdx];
-                if (se == null || se._isDisposedTree) {
-                    se = BindingEntry.FindElementScoped(owner, b.ElementName);
+                if (se == null || se.IsDisposed) {
+                    se = BindingEngine.FindElementScoped(owner, b.ElementName);
                     if (se == null) { se = owner.FindName(b.ElementName); }
                     if (se == null && owner.RootElement() != null) {
                         se = owner.RootElement().FindName(b.ElementName);
                     }
                     _cachedSrcEls[existingIdx] = se;
                 }
-                if (se != null && BindingEntry.CanUseFastElementPropEpoch(se, bp)) {
-                    int ep = BindingEntry.GetFastElementEpoch(se, bp);
+                if (se != null && BindingEngine.CanUseFastElementPropEpoch(se, bp)) {
+                    int ep = BindingEngine.GetFastElementEpoch(se, bp);
                     if (ep >= 0 && ep == _cachedSrcEpochs[existingIdx]) {
                         return;
                     }
@@ -2859,7 +2459,7 @@ public class PropertyChangedTrigger : BehaviorTriggerBase {
         if (_allPct == null || _allPctOwners == null) { return; }
         for (int i = _allPctOwners.Length - 1; i >= 0; i -= 1) {
             UIElement o = _allPctOwners[i];
-            if (o == null || o._isDisposedTree || _allPct[i] == null) {
+            if (o == null || o.IsDisposed || _allPct[i] == null) {
                 _allPct.RemoveAt(i);
                 _allPctOwners.RemoveAt(i);
             } else {
@@ -2870,8 +2470,8 @@ public class PropertyChangedTrigger : BehaviorTriggerBase {
 
     public static void FlushAll() {
         if (_allPct == null || _allPct.Length == 0) { return; }
-        if (UIElement._disposeEpoch != _lastPctCleanupDisposeEpoch) {
-            _lastPctCleanupDisposeEpoch = UIElement._disposeEpoch;
+        if (UIElement.DisposeEpoch != _lastPctCleanupDisposeEpoch) {
+            _lastPctCleanupDisposeEpoch = UIElement.DisposeEpoch;
             CleanupDisposed();
         }
         for (int i = 0; i < _allPct.Length; i += 1) {
@@ -2918,13 +2518,35 @@ public static class DragDrop {
         return el == _selectedSource || (_isDragging && el == _pressCandidate);
     }
 
+    private static bool[] _partInit;
+    private static int[] _partElemEpoch;
+    private static string[] _partEmptyPath;
+    private static DependencyObject[] _partItemBox;
+    private static int[] _partItemVer;
+
+    private static int FindParticipantIndex(UIElement el) {
+        if (_participants == null || el == null) { return -1; }
+        for (int i = 0; i < _participants.Length; i += 1) {
+            if (_participants[i] == el) { return i; }
+        }
+        return -1;
+    }
+
     public static void EnsureInstalled() {
         if (_hookInstalled) { return; }
         _hookInstalled = true;
         _participants = new UIElement[0];
-        UIElement._attachedPropHook = (UIElement el, string prop, DependencyObject val) => {
+        _partInit = new bool[0];
+        _partElemEpoch = new int[0];
+        _partEmptyPath = new string[0];
+        _partItemBox = new DependencyObject[0];
+        _partItemVer = new int[0];
+        UIElement.RegisterAttachedPropertyHook((UIElement el, string prop, DependencyObject val) => {
             DragDrop.OnAttachedPropertyChanged(el, prop, val);
-        };
+        });
+        UIElement.RegisterActiveDragCheckHook((UIElement el) => {
+            return DragDrop.IsElementInActiveDrag(el);
+        });
         InputDispatcher.RegisterPopupDismissHook((UIElement clicked, bool isEscape) => {
             if (isEscape && (DragDrop.HasSelectedSource() || DragDrop.HasPressCandidate())) {
                 DragDrop.CancelSelection();
@@ -3020,13 +2642,14 @@ public static class DragDrop {
     }
 
     public static void RefreshElementEmpty(UIElement el) {
-        if (el == null || el._isDisposedTree) { return; }
-        if (el._rare != null && el._rare.DdInitialized && el._rare.DdLastElemEpoch == el._propEpoch && !el._rare.DdLastEmptyPath.Contains(".")) {
-            object cachedItem = DependencyObject.Unbox(el._rare.DdLastItemBox);
+        if (el == null || el.IsDisposed) { return; }
+        int pidx = FindParticipantIndex(el);
+        if (pidx >= 0 && _partInit[pidx] && _partElemEpoch[pidx] == el.PropEpoch && !_partEmptyPath[pidx].Contains(".")) {
+            object cachedItem = DependencyObject.Unbox(_partItemBox[pidx]);
             int fastDm = (cachedItem != null && !(cachedItem is UIElement) && ParseUtil.IsNativeReady())
                 ? Reflect_GetDirtyMask(cachedItem)
                 : (cachedItem == null ? 0 : -1);
-            if (fastDm >= 0 && fastDm == el._rare.DdLastItemVer) {
+            if (fastDm >= 0 && fastDm == _partItemVer[pidx]) {
                 return;
             }
         }
@@ -3036,18 +2659,19 @@ public static class DragDrop {
         int dm = (item != null && !(item is UIElement) && ParseUtil.IsNativeReady())
             ? Reflect_GetDirtyMask(item)
             : (item == null ? 0 : -1);
-        UIElementRareData er = el.EnsureRare();
-        if (dm >= 0 && !emptyPath.Contains(".") && emptyPath == er.DdLastEmptyPath &&
-            er.DdLastItemVer == dm && er.DdLastItemBox == itemBox &&
+        if (pidx >= 0 && dm >= 0 && !emptyPath.Contains(".") && emptyPath == _partEmptyPath[pidx] &&
+            _partItemVer[pidx] == dm && _partItemBox[pidx] == itemBox &&
             el.GetPropertyValue("DragDrop.IsContentEmpty") != null &&
             el.GetPropertyValue("DragDrop.IsDropCompatible") != null) {
-            er.DdInitialized = true;
-            er.DdLastElemEpoch = el._propEpoch;
+            _partInit[pidx] = true;
+            _partElemEpoch[pidx] = el.PropEpoch;
             return;
         }
-        er.DdLastEmptyPath = emptyPath;
-        er.DdLastItemBox = itemBox;
-        er.DdLastItemVer = dm;
+        if (pidx >= 0) {
+            _partEmptyPath[pidx] = emptyPath;
+            _partItemBox[pidx] = itemBox;
+            _partItemVer[pidx] = dm;
+        }
         bool empty = ComputeIsEmpty(el);
         DependencyObject cur = el.GetPropertyValue("DragDrop.IsContentEmpty");
         if (cur == null || DependencyObject.UnboxBool(cur, !empty) != empty) {
@@ -3056,17 +2680,19 @@ public static class DragDrop {
         if (el.GetPropertyValue("DragDrop.IsDropCompatible") == null) {
             el.SetPropertyValue("DragDrop.IsDropCompatible", DependencyObject.BoxBool(true));
         }
-        er.DdInitialized = true;
-        er.DdLastElemEpoch = el._propEpoch;
+        if (pidx >= 0) {
+            _partInit[pidx] = true;
+            _partElemEpoch[pidx] = el.PropEpoch;
+        }
     }
 
     public static void RefreshAllContentEmpty() {
-        if (_overlayHost != null && _overlayHost._isDisposedTree) {
+        if (_overlayHost != null && _overlayHost.IsDisposed) {
             HideDragAdorner();
             _overlayHost = null;
         }
-        if ((_selectedSource != null && _selectedSource._isDisposedTree) ||
-            (_pressCandidate != null && _pressCandidate._isDisposedTree)) {
+        if ((_selectedSource != null && _selectedSource.IsDisposed) ||
+            (_pressCandidate != null && _pressCandidate.IsDisposed)) {
             _pressCandidate = null;
             _selectedSource = null;
             _isDragging = false;
@@ -3075,8 +2701,13 @@ public static class DragDrop {
         if (_participants == null) { return; }
         for (int i = _participants.Length - 1; i >= 0; i -= 1) {
             UIElement p = _participants[i];
-            if (p == null || p._isDisposedTree) {
+            if (p == null || p.IsDisposed) {
                 _participants.RemoveAt(i);
+                _partInit.RemoveAt(i);
+                _partElemEpoch.RemoveAt(i);
+                _partEmptyPath.RemoveAt(i);
+                _partItemBox.RemoveAt(i);
+                _partItemVer.RemoveAt(i);
                 continue;
             }
             RefreshElementEmpty(p);
@@ -3088,7 +2719,7 @@ public static class DragDrop {
         string srcKind = _selectedSource != null ? ReadItemKindStr(_selectedSource) : "";
         for (int i = 0; i < _participants.Length; i += 1) {
             UIElement p = _participants[i];
-            if (p == null || p._isDisposedTree) { continue; }
+            if (p == null || p.IsDisposed) { continue; }
             bool compat = true;
             if (_selectedSource != null && p != _selectedSource) {
                 compat = IsItemCompatibleWithTarget(srcKind, p);
@@ -3110,7 +2741,7 @@ public static class DragDrop {
     public static bool HasPressCandidate() { return _pressCandidate != null; }
 
     private static Panel FindGridOrCanvasRecursive(UIElement el) {
-        if (el == null || el._isDisposedTree) { return null; }
+        if (el == null || el.IsDisposed) { return null; }
         if (el is Grid || el is Canvas) { return el as Panel; }
         if (el is ContentControl && (el as ContentControl).Content is UIElement) {
             Panel foundC = FindGridOrCanvasRecursive((el as ContentControl).Content as UIElement);
@@ -3125,7 +2756,7 @@ public static class DragDrop {
     }
 
     private static Panel ResolveOverlayPanel(UIElement refEl) {
-        if (_overlayHost != null && !_overlayHost._isDisposedTree) {
+        if (_overlayHost != null && !_overlayHost.IsDisposed) {
             return _overlayHost;
         }
         Panel bestAncestor = null;
@@ -3257,7 +2888,7 @@ public static class DragDrop {
         if (el == null) { return false; }
         UIElement cur = el;
         while (cur != null) {
-            if (cur._isDisposedTree || cur.Visibility != Visibility.Visible) { return false; }
+            if (cur.IsDisposed || cur.Visibility != Visibility.Visible) { return false; }
             cur = cur.Parent;
         }
         if (!ParseUtil.IsValidHandle(el.__nativeHandle)) { return false; }
@@ -3276,7 +2907,7 @@ public static class DragDrop {
         ItemsControl fallbackBag = null;
         for (int i = _participants.Length - 1; i >= 0; i -= 1) {
             UIElement p = _participants[i];
-            if (p == null || p._isDisposedTree || p == src) { continue; }
+            if (p == null || p.IsDisposed || p == src) { continue; }
             string role = ReadRole(p);
             if (role != "DragAndDrop" && role != "Drop") { continue; }
             if (fallbackBag == null) {
@@ -3492,7 +3123,12 @@ public static class DragDrop {
     }
 
     public static void OnAttachedPropertyChanged(UIElement el, string prop, DependencyObject val) {
-        if (el == null) { return; }
+        if (el == null || prop == null) { return; }
+        if (prop == "__ContentChanged" || prop == "DragDrop.__ContentChanged") {
+            if (FindParticipantIndex(el) >= 0) { RefreshElementEmpty(el); }
+            return;
+        }
+        if (!prop.StartsWith("DragDrop.")) { return; }
         if (prop == "DragDrop.IsOverlayHost") {
             if (DependencyObject.UnboxBool(val, false) && el is Panel) {
                 _overlayHost = el as Panel;
@@ -3517,6 +3153,11 @@ public static class DragDrop {
         }
         if (!known) {
             _participants.Push(el);
+            _partInit.Push(false);
+            _partElemEpoch.Push(-1);
+            _partEmptyPath.Push("");
+            _partItemBox.Push(null);
+            _partItemVer.Push(-1);
             el.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
                 DragDrop.HandlePointerDown(el, e);
             };
@@ -3590,7 +3231,7 @@ public static class Interaction {
     public static void CleanupDisposed() {
         if (_owners != null && _triggers != null) {
             for (int i = _owners.Length - 1; i >= 0; i -= 1) {
-                if (_owners[i] == null || _owners[i]._isDisposedTree) {
+                if (_owners[i] == null || _owners[i].IsDisposed) {
                     _owners.RemoveAt(i);
                     _triggers.RemoveAt(i);
                 }
@@ -3598,7 +3239,7 @@ public static class Interaction {
         }
         if (_behOwners != null && _behaviors != null) {
             for (int i = _behOwners.Length - 1; i >= 0; i -= 1) {
-                if (_behOwners[i] == null || _behOwners[i]._isDisposedTree) {
+                if (_behOwners[i] == null || _behOwners[i].IsDisposed) {
                     if (_behaviors[i] != null) {
                         _behaviors[i].Detach();
                     }
@@ -3636,7 +3277,7 @@ public static class RichText {
     public static void Register() {
         if (_registered) { return; }
         _registered = true;
-        TextBlock._richTextHandler = (TextBlock tb, string raw) => { Apply(tb, raw); };
+        TextBlock.RegisterRichTextHandler((TextBlock tb, string raw) => { Apply(tb, raw); });
     }
 
     private static string ExtractBindFormat(string header) {
@@ -3665,8 +3306,7 @@ public static class RichText {
     public static void Apply(TextBlock tb, string raw) {
         if (tb == null) { return; }
         string src = raw == null ? "" : raw;
-        tb._rawRichText = src;
-        tb._richNeedsResolve = false;
+        tb.SetRichTextRawState(src, false);
         tb.ClearRichInlines();
 
         if (src.Length == 0) {
@@ -3744,7 +3384,7 @@ public static class RichText {
                     tb.PushRichInline(bRun);
                     if (bindPath.Length > 0) {
                         BindingEngine.BindInlineEx(bRun, "Text", bindPath, "", 0, null, "", "", fmtStr);
-                        tb._richNeedsResolve = true;
+                        tb.MarkRichNeedsResolve(true);
                     }
                     i = endBind + 7;
                     literalStart = i;
@@ -3810,7 +3450,7 @@ public static class RichText {
                         }
                     }
                 } else {
-                    tb._richNeedsResolve = true;
+                    tb.MarkRichNeedsResolve(true);
                 }
             }
 

@@ -310,8 +310,10 @@ namespace {
     if (hdr->abiVersion != AERO_STDLIB_DLL_ABI_VERSION ||
         hdr->structSize < sizeof(AeroStdlibDllHeader)) {
         if (outError) {
-            *outError = "Incompatible stdlib DLL ABI version (" + std::to_string(hdr->abiVersion) +
-                        ") in '" + resolved.generic_string() + "'";
+            *outError = "Incompatible stdlib DLL ABI version (expected " +
+                        std::to_string(AERO_STDLIB_DLL_ABI_VERSION) + ", got " +
+                        std::to_string(hdr->abiVersion) + ") in '" + resolved.generic_string() +
+                        "' (rebuild both aerogui_stdlib and the host executable)";
         }
         return nullptr;
     }

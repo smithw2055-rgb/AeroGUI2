@@ -2,9 +2,9 @@
   x:Class="Rive.MainWindow"
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-  xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+  xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
   xmlns:d="http://schemas.microsoft.com/expression/blend/2008" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d"
-  xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+  xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
   d:DesignWidth="1280" d:DesignHeight="720">
   <Page.Resources>
     <BlurEffect x:Key="blurEffect" Radius="20"/>
@@ -13,9 +13,9 @@
         <Grid.RenderTransform>
           <ScaleTransform ScaleX="1" ScaleY="{Binding ScaleX, RelativeSource={RelativeSource Self}}"/>
         </Grid.RenderTransform>
-        <noesis:RiveControl x:Name="rive" Source="{Binding (noesis:RiveControl.Source), RelativeSource={RelativeSource TemplatedParent}}" Stretch="Uniform" Tag="0">
-          <noesis:RiveInput InputName="Hover" InputValue="{Binding Tag, ElementName=rive}"/>
-        </noesis:RiveControl>
+        <tk:RiveControl x:Name="rive" Source="{Binding (tk:RiveControl.Source), RelativeSource={RelativeSource TemplatedParent}}" Stretch="Uniform" Tag="0">
+          <tk:RiveInput InputName="Hover" InputValue="{Binding Tag, ElementName=rive}"/>
+        </tk:RiveControl>
         <Viewbox>
           <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,24,0,18"/>
         </Viewbox>
@@ -78,13 +78,13 @@
           </TransformGroup>
         </Setter.Value>
       </Setter>
-      <Setter Property="noesis:StyleInteraction.Triggers">
+      <Setter Property="tk:StyleInteraction.Triggers">
         <Setter.Value>
-          <noesis:StyleTriggerCollection>
-            <b:EventTrigger EventName="MouseEnter">
-              <noesis:SetFocusAction/>
-            </b:EventTrigger>
-          </noesis:StyleTriggerCollection>
+          <tk:StyleTriggerCollection>
+            <tk:EventTrigger EventName="MouseEnter">
+              <tk:SetFocusAction/>
+            </tk:EventTrigger>
+          </tk:StyleTriggerCollection>
         </Setter.Value>
       </Setter>
     </Style>
@@ -323,20 +323,20 @@
     </EventTrigger>
   </Page.Triggers>
   <Grid Background="Black">
-    <b:Interaction.Triggers>
-      <b:DataTrigger Binding="{Binding IsKeyboardFocused, ElementName=start}" Value="True">
-        <b:ChangePropertyAction TargetName="bgInput" PropertyName="InputValue" Value="1"/>
-      </b:DataTrigger>
-      <b:DataTrigger Binding="{Binding IsKeyboardFocused, ElementName=rewards}" Value="True">
-        <b:ChangePropertyAction TargetName="bgInput" PropertyName="InputValue" Value="2"/>
-      </b:DataTrigger>
-      <b:DataTrigger Binding="{Binding IsKeyboardFocused, ElementName=settings}" Value="True">
-        <b:ChangePropertyAction TargetName="bgInput" PropertyName="InputValue" Value="3"/>
-      </b:DataTrigger>
-    </b:Interaction.Triggers>
-    <noesis:RiveControl x:Name="background" Source="background.riv" Stretch="UniformToFill" Margin="-1,-3,-1,-1">
-      <noesis:RiveInput x:Name="bgInput" InputName="States" InputValue="0"/>
-    </noesis:RiveControl>
+    <tk:Interaction.Triggers>
+      <tk:DataTrigger Binding="{Binding IsKeyboardFocused, ElementName=start}" Value="True">
+        <tk:ChangePropertyAction TargetName="bgInput" PropertyName="InputValue" Value="1"/>
+      </tk:DataTrigger>
+      <tk:DataTrigger Binding="{Binding IsKeyboardFocused, ElementName=rewards}" Value="True">
+        <tk:ChangePropertyAction TargetName="bgInput" PropertyName="InputValue" Value="2"/>
+      </tk:DataTrigger>
+      <tk:DataTrigger Binding="{Binding IsKeyboardFocused, ElementName=settings}" Value="True">
+        <tk:ChangePropertyAction TargetName="bgInput" PropertyName="InputValue" Value="3"/>
+      </tk:DataTrigger>
+    </tk:Interaction.Triggers>
+    <tk:RiveControl x:Name="background" Source="background.riv" Stretch="UniformToFill" Margin="-1,-3,-1,-1">
+      <tk:RiveInput x:Name="bgInput" InputName="States" InputValue="0"/>
+    </tk:RiveControl>
     <Grid>
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="2*"/>
@@ -362,39 +362,39 @@
         </Grid.RowDefinitions>
         <Decorator x:Name="centerRef" Grid.Row="2"/>
       </Grid>
-      <noesis:RiveControl x:Name="logo" Source="logo.riv" Grid.Column="1" Grid.Row="1" Stretch="Uniform" RenderTransformOrigin="0.5,0.5">
-        <noesis:RiveControl.RenderTransform>
+      <tk:RiveControl x:Name="logo" Source="logo.riv" Grid.Column="1" Grid.Row="1" Stretch="Uniform" RenderTransformOrigin="0.5,0.5">
+        <tk:RiveControl.RenderTransform>
           <TransformGroup>
             <ScaleTransform/>
             <SkewTransform/>
             <RotateTransform/>
             <TranslateTransform/>
           </TransformGroup>
-        </noesis:RiveControl.RenderTransform>
-      </noesis:RiveControl>
-      <Button x:Name="start" Content="START" noesis:RiveControl.Source="start.riv" Grid.Column="1" Grid.Row="3"/>
-      <Button x:Name="rewards" Content="REWARDS" noesis:RiveControl.Source="rewards.riv" Grid.Column="1" Grid.Row="4"/>
-      <Button x:Name="settings" Content="SETTINGS" noesis:RiveControl.Source="settings.riv" Grid.Column="1" Grid.Row="5"/>
+        </tk:RiveControl.RenderTransform>
+      </tk:RiveControl>
+      <Button x:Name="start" Content="START" tk:RiveControl.Source="start.riv" Grid.Column="1" Grid.Row="3"/>
+      <Button x:Name="rewards" Content="REWARDS" tk:RiveControl.Source="rewards.riv" Grid.Column="1" Grid.Row="4"/>
+      <Button x:Name="settings" Content="SETTINGS" tk:RiveControl.Source="settings.riv" Grid.Column="1" Grid.Row="5"/>
     </Grid>
-    <noesis:RiveControl x:Name="leavestl" Source="leaves-tl.riv" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
-      <noesis:RiveControl.RenderTransform>
+    <tk:RiveControl x:Name="leavestl" Source="leaves-tl.riv" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
+      <tk:RiveControl.RenderTransform>
         <TranslateTransform/>
-      </noesis:RiveControl.RenderTransform>
-    </noesis:RiveControl>
-    <noesis:RiveControl x:Name="leavestr" Source="leaves-tr.riv" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
-      <noesis:RiveControl.RenderTransform>
+      </tk:RiveControl.RenderTransform>
+    </tk:RiveControl>
+    <tk:RiveControl x:Name="leavestr" Source="leaves-tr.riv" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
+      <tk:RiveControl.RenderTransform>
         <TranslateTransform/>
-      </noesis:RiveControl.RenderTransform>
-    </noesis:RiveControl>
-    <noesis:RiveControl x:Name="leavesbr" Source="leaves-br.riv" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
-      <noesis:RiveControl.RenderTransform>
+      </tk:RiveControl.RenderTransform>
+    </tk:RiveControl>
+    <tk:RiveControl x:Name="leavesbr" Source="leaves-br.riv" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
+      <tk:RiveControl.RenderTransform>
         <TranslateTransform/>
-      </noesis:RiveControl.RenderTransform>
-    </noesis:RiveControl>
-    <noesis:RiveControl x:Name="leavesbl" Source="leaves-bl.riv" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
-      <noesis:RiveControl.RenderTransform>
+      </tk:RiveControl.RenderTransform>
+    </tk:RiveControl>
+    <tk:RiveControl x:Name="leavesbl" Source="leaves-bl.riv" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
+      <tk:RiveControl.RenderTransform>
         <TranslateTransform/>
-      </noesis:RiveControl.RenderTransform>
-    </noesis:RiveControl>
+      </tk:RiveControl.RenderTransform>
+    </tk:RiveControl>
   </Grid>
 </Page>

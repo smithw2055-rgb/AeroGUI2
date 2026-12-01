@@ -47,6 +47,116 @@ public static class XamlElementFactoryRegistry {
     }
 }
 
+public interface IXamlStreamCallbacks {
+    string NodeLocalName(int sid, int pc);
+    string NodeAttr(int sid, int pc, string attrName);
+    string NodeNameAttr(int sid, int pc);
+    string NodeText(int sid, int pc);
+    int ChildCount(int sid, int pc);
+    int SubtreeEnd(int sid, int pc);
+    DependencyObject BuildObject(int sid, int pc, UIElement host);
+    DependencyObject ResolveMarkup(string rawVal, UIElement host);
+    Binding ParseBindingAttr(string rawVal);
+    Binding ParseBindingElement(int sid, int pc);
+    bool LooksLikeMarkup(string rawVal);
+    string ExtractMarkupKind(string rawVal);
+    string StripOuterParens(string rawProp);
+}
+
+public delegate bool XamlElementPropSubtreeHandler(
+    IXamlStreamCallbacks cb, int sid, int propPc, int endPc, string rawProp, string shortProp, UIElement targetEl);
+public delegate bool XamlStylePropSubtreeHandler(
+    IXamlStreamCallbacks cb, int sid, int propPc, int endPc, string localTag, Style targetStyle);
+public delegate bool XamlChildAttachHandler(UIElement parent, DependencyObject childObj);
+public delegate bool XamlAttachedAttrHandler(UIElement targetEl, string propName, DependencyObject valBox);
+
+public static class XamlRuntimeExtensionRegistry {
+    private static XamlElementPropSubtreeHandler[] _elemPropHandlers;
+    private static XamlStylePropSubtreeHandler[] _stylePropHandlers;
+    private static XamlChildAttachHandler[] _childHandlers;
+    private static XamlAttachedAttrHandler[] _attrHandlers;
+    private static string[] _boolAttachedProps;
+
+    public static void RegisterElementPropHandler(XamlElementPropSubtreeHandler h) {
+        if (h == null) { return; }
+        if (_elemPropHandlers == null) { _elemPropHandlers = new XamlElementPropSubtreeHandler[0]; }
+        _elemPropHandlers.Push(h);
+    }
+
+    public static void RegisterStylePropHandler(XamlStylePropSubtreeHandler h) {
+        if (h == null) { return; }
+        if (_stylePropHandlers == null) { _stylePropHandlers = new XamlStylePropSubtreeHandler[0]; }
+        _stylePropHandlers.Push(h);
+    }
+
+    public static void RegisterChildAttachHandler(XamlChildAttachHandler h) {
+        if (h == null) { return; }
+        if (_childHandlers == null) { _childHandlers = new XamlChildAttachHandler[0]; }
+        _childHandlers.Push(h);
+    }
+
+    public static void RegisterAttachedAttrHandler(XamlAttachedAttrHandler h) {
+        if (h == null) { return; }
+        if (_attrHandlers == null) { _attrHandlers = new XamlAttachedAttrHandler[0]; }
+        _attrHandlers.Push(h);
+    }
+
+    public static void RegisterBoolAttachedProp(string propKey) {
+        if (propKey == null || propKey.Length == 0) { return; }
+        if (_boolAttachedProps == null) { _boolAttachedProps = new string[0]; }
+        for (int i = 0; i < _boolAttachedProps.Length; i += 1) {
+            if (_boolAttachedProps[i] == propKey) { return; }
+        }
+        _boolAttachedProps.Push(propKey);
+    }
+
+    public static bool IsBoolAttachedProp(string propKey) {
+        if (_boolAttachedProps == null || propKey == null) { return false; }
+        for (int i = 0; i < _boolAttachedProps.Length; i += 1) {
+            if (_boolAttachedProps[i] == propKey) { return true; }
+        }
+        return false;
+    }
+
+    public static bool TryHandleElementPropSubtree(
+        IXamlStreamCallbacks cb, int sid, int propPc, int endPc, string rawProp, string shortProp, UIElement targetEl) {
+        if (_elemPropHandlers == null) { return false; }
+        for (int i = 0; i < _elemPropHandlers.Length; i += 1) {
+            var fn = _elemPropHandlers[i];
+            if (fn != null && fn(cb, sid, propPc, endPc, rawProp, shortProp, targetEl)) { return true; }
+        }
+        return false;
+    }
+
+    public static bool TryHandleStylePropSubtree(
+        IXamlStreamCallbacks cb, int sid, int propPc, int endPc, string localTag, Style targetStyle) {
+        if (_stylePropHandlers == null) { return false; }
+        for (int i = 0; i < _stylePropHandlers.Length; i += 1) {
+            var fn = _stylePropHandlers[i];
+            if (fn != null && fn(cb, sid, propPc, endPc, localTag, targetStyle)) { return true; }
+        }
+        return false;
+    }
+
+    public static bool TryAttachChild(UIElement parent, DependencyObject childObj) {
+        if (_childHandlers == null) { return false; }
+        for (int i = 0; i < _childHandlers.Length; i += 1) {
+            var fn = _childHandlers[i];
+            if (fn != null && fn(parent, childObj)) { return true; }
+        }
+        return false;
+    }
+
+    public static bool TryApplyAttachedAttr(UIElement targetEl, string propName, DependencyObject valBox) {
+        if (_attrHandlers == null) { return false; }
+        for (int i = 0; i < _attrHandlers.Length; i += 1) {
+            var fn = _attrHandlers[i];
+            if (fn != null && fn(targetEl, propName, valBox)) { return true; }
+        }
+        return false;
+    }
+}
+
 public static class CompiledXamlCatalog {
     private static Dictionary<string, int> _elIndex;
     private static CompiledXamlElementFactory[] _elFactories;

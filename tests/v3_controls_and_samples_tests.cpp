@@ -675,6 +675,7 @@ void TestRegressionsFixed(aero::rs_comp::CompilerSession& session) {
     const std::string aotRs = R"RS(
 module RegTestDemo;
 import Aero.UI;
+import Aero.UI.Toolkit;
 
 public class RegVm {
     public string Label { get; set; } = "Initial";
@@ -723,6 +724,7 @@ public partial class MainWindow : Window {
 
         string rtXml = "<StackPanel xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
             "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' " +
+            "xmlns:tk='clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit' " +
             "xmlns:noesis='clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions'>" +
             "<TextBlock x:Name='RtNoSpace'><Run Text='Alpha'/><Run Text='Beta'/></TextBlock>" +
             "<TextBlock x:Name='RtSpaced'><Run Text='Alpha'/> <Run Text='Beta'/></TextBlock>" +
@@ -730,7 +732,7 @@ public partial class MainWindow : Window {
             "<Path x:Name='RtPlasma' Width='80' Height='40' Data='M 0,0 L 80,40'>" +
             "<Path.Fill><ImageBrush TileMode='Tile' Viewport='0,0,80,40'><noesis:Brush.Shader><noesis:PlasmaBrush Seed='42' Color='#FFFF2200'/></noesis:Brush.Shader></ImageBrush></Path.Fill>" +
             "</Path>" +
-            "<noesis:RiveControl x:Name='RtRive' Source='rive://logo.riv'><noesis:RiveInput InputName='Progress' InputValue='42'/></noesis:RiveControl>" +
+            "<tk:RiveControl x:Name='RtRive' Source='rive://logo.riv'><tk:RiveInput InputName='Progress' InputValue='42'/></tk:RiveControl>" +
             "<Border x:Name='RtTrigBorder' Opacity='1.0' Tag='collapse'>" +
             "<Border.Style><Style TargetType='Border'><Style.Triggers>" +
             "<Trigger Property='FrameworkElement.Tag' Value='collapse'><Setter Property='UIElement.Opacity' Value='0.25'/></Trigger>" +
@@ -1189,7 +1191,7 @@ void TestPhase1OptimizationRegressions(aero::rs_comp::CompilerSession& /*sharedS
     const std::string aotXaml = R"XML(
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+        xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
         x:Name="RootWin"
         x:Class="Phase1RegDemo.MainWindow"
         Title="Phase1 Regression Demo" Width="640" Height="480">
@@ -1230,18 +1232,18 @@ void TestPhase1OptimizationRegressions(aero::rs_comp::CompilerSession& /*sharedS
 
     <StackPanel x:Name="BehHost">
       <Border x:Name="BehChild1" Tag="Init1">
-        <b:Interaction.Triggers>
-          <b:DataTrigger Binding="{Binding PulseCount}" Value="2">
-            <b:ChangePropertyAction PropertyName="Tag" Value="Fired1"/>
-          </b:DataTrigger>
-        </b:Interaction.Triggers>
+        <tk:Interaction.Triggers>
+          <tk:DataTrigger Binding="{Binding PulseCount}" Value="2">
+            <tk:ChangePropertyAction PropertyName="Tag" Value="Fired1"/>
+          </tk:DataTrigger>
+        </tk:Interaction.Triggers>
       </Border>
       <Border x:Name="BehChild2" Tag="Init2">
-        <b:Interaction.Triggers>
-          <b:DataTrigger Binding="{Binding PulseCount}" Value="2">
-            <b:ChangePropertyAction PropertyName="Tag" Value="Fired2"/>
-          </b:DataTrigger>
-        </b:Interaction.Triggers>
+        <tk:Interaction.Triggers>
+          <tk:DataTrigger Binding="{Binding PulseCount}" Value="2">
+            <tk:ChangePropertyAction PropertyName="Tag" Value="Fired2"/>
+          </tk:DataTrigger>
+        </tk:Interaction.Triggers>
       </Border>
     </StackPanel>
   </StackPanel>

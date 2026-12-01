@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -152,6 +153,13 @@ struct BamlBindingRecord {
 };
 static_assert(sizeof(BamlBindingRecord) == 40u, "BamlBindingRecord must be 40 bytes");
 
+// Wire header flags for serialized ABML binary blobs.
+enum BamlHeaderFlags : std::uint32_t {
+    BamlHeaderFlag_None             = 0u,
+    BamlHeaderFlag_HasWellKnownIds  = 1u << 0u, // 16-byte AeroBamlWellKnownIds immediately follows header
+    BamlHeaderFlag_TrustedContainer = 1u << 1u, // Embedded in pre-verified ARPK / .aerors container
+};
+
 // Wire header for serialized ABML v1 binary blobs (40 bytes).
 struct AeroBamlFileHeader {
     std::uint32_t magic = kAeroBamlMagic;
@@ -167,13 +175,51 @@ struct AeroBamlFileHeader {
 };
 static_assert(sizeof(AeroBamlFileHeader) == 40u, "AeroBamlFileHeader must be 40 bytes");
 
+// Optional 16-byte pre-resolved attribute ID block (when BamlHeaderFlag_HasWellKnownIds is set).
+struct AeroBamlWellKnownIds {
+    std::uint32_t strIdXKey = 0u;
+    std::uint32_t strIdKey = 0u;
+    std::uint32_t strIdXName = 0u;
+    std::uint32_t strIdName = 0u;
+};
+static_assert(sizeof(AeroBamlWellKnownIds) == 16u, "AeroBamlWellKnownIds must be 16 bytes");
+
+// Lightweight non-owning slice for branchless zero-copy or owned table reads.
+template <typename T>
+struct BamlSpan {
+    const T* ptr = nullptr;
+    std::size_t count = 0u;
+
+    [[nodiscard]] constexpr const T* data() const noexcept { return ptr; }
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return count; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return count == 0u; }
+    [[nodiscard]] constexpr const T& operator[](std::size_t idx) const noexcept { return ptr[idx]; }
+    [[nodiscard]] constexpr const T& front() const noexcept { return ptr[0]; }
+    [[nodiscard]] constexpr const T& back() const noexcept { return ptr[count - 1u]; }
+    [[nodiscard]] constexpr const T* begin() const noexcept { return ptr; }
+    [[nodiscard]] constexpr const T* end() const noexcept { return ptr + count; }
+};
+
 struct AeroBamlModule {
+    // Owned backing tables (empty with capacity == 0 when mounted via MountZeroCopyBaml).
     std::vector<BamlNodeRecord> nodes;
     std::vector<BamlAttrRecord> attrs;
     std::vector<BamlFloat4> float4Pool;
     std::vector<BamlBindingRecord> bindings;
     std::vector<std::uint32_t> stringOffsets; // size == stringCount + 1; ID 0 is ""
     std::vector<char> stringArena;
+
+    // Unified read views (always valid: point either to owned vectors or directly into .rodata / mmap).
+    BamlSpan<BamlNodeRecord> nodesView{};
+    BamlSpan<BamlAttrRecord> attrsView{};
+    BamlSpan<BamlFloat4> float4View{};
+    BamlSpan<BamlBindingRecord> bindingsView{};
+    BamlSpan<std::uint32_t> stringOffsetsView{};
+    BamlSpan<char> stringArenaView{};
+
+    bool isZeroCopy = false;
+    std::size_t mappedBytes = 0u;
+    std::shared_ptr<const void> backingPin;
 
     // Pre-resolved well-known string IDs (0 if absent in this module)
     std::uint32_t strIdXKey = 0u;
@@ -183,27 +229,54 @@ struct AeroBamlModule {
 
     void Clear() noexcept;
     void ShrinkToFit();
+    void SyncViewsFromOwned() noexcept {
+        isZeroCopy = false;
+        mappedBytes = 0u;
+        backingPin.reset();
+        nodesView = BamlSpan<BamlNodeRecord>{nodes.data(), nodes.size()};
+        attrsView = BamlSpan<BamlAttrRecord>{attrs.data(), attrs.size()};
+        float4View = BamlSpan<BamlFloat4>{float4Pool.data(), float4Pool.size()};
+        bindingsView = BamlSpan<BamlBindingRecord>{bindings.data(), bindings.size()};
+        stringOffsetsView = BamlSpan<std::uint32_t>{stringOffsets.data(), stringOffsets.size()};
+        stringArenaView = BamlSpan<char>{stringArena.data(), stringArena.size()};
+    }
 
-    [[nodiscard]] bool Empty() const noexcept { return nodes.empty(); }
+    [[nodiscard]] constexpr const BamlSpan<BamlNodeRecord>& Nodes() const noexcept { return nodesView; }
+    [[nodiscard]] constexpr const BamlSpan<BamlAttrRecord>& Attrs() const noexcept { return attrsView; }
+    [[nodiscard]] constexpr const BamlSpan<BamlFloat4>& Float4s() const noexcept { return float4View; }
+    [[nodiscard]] constexpr const BamlSpan<BamlBindingRecord>& Bindings() const noexcept { return bindingsView; }
+    [[nodiscard]] constexpr const BamlSpan<std::uint32_t>& StringOffsets() const noexcept { return stringOffsetsView; }
+    [[nodiscard]] constexpr const BamlSpan<char>& StringArena() const noexcept { return stringArenaView; }
+
+    [[nodiscard]] constexpr bool IsZeroCopy() const noexcept { return isZeroCopy; }
+    [[nodiscard]] constexpr std::size_t MappedBytes() const noexcept { return mappedBytes; }
+    [[nodiscard]] bool Empty() const noexcept { return nodesView.empty(); }
 
     [[nodiscard]] std::size_t StringCount() const noexcept {
-        return stringOffsets.empty() ? 0u : (stringOffsets.size() - 1u);
+        return stringOffsetsView.empty() ? 0u : (stringOffsetsView.size() - 1u);
     }
 
     [[nodiscard]] std::string_view GetString(std::uint32_t strId) const noexcept {
-        if (strId == 0u || strId + 1u >= stringOffsets.size()) {
+        const std::uint32_t* offs = isZeroCopy ? stringOffsetsView.data() : stringOffsets.data();
+        const std::size_t offsSize = isZeroCopy ? stringOffsetsView.size() : stringOffsets.size();
+        const char* arena = isZeroCopy ? stringArenaView.data() : stringArena.data();
+        const std::size_t arenaSize = isZeroCopy ? stringArenaView.size() : stringArena.size();
+        if (strId == 0u || strId + 1u >= offsSize) {
             return {};
         }
-        const std::uint32_t beg = stringOffsets[strId];
-        const std::uint32_t end = stringOffsets[strId + 1u];
-        if (end <= beg || end > stringArena.size()) {
+        const std::uint32_t beg = offs[strId];
+        const std::uint32_t end = offs[strId + 1u];
+        if (end <= beg || end > arenaSize) {
             return {};
         }
-        return std::string_view(stringArena.data() + beg, end - beg);
+        return std::string_view(arena + beg, end - beg);
     }
 
-    // Exact resident heap payload size in bytes across all flat tables.
+    // Exact resident heap payload size in bytes across all flat tables (0 for zero-copy .rodata / mmap views).
     [[nodiscard]] std::size_t ResidentBytes() const noexcept {
+        if (isZeroCopy) {
+            return 0u;
+        }
         return nodes.capacity() * sizeof(BamlNodeRecord) +
                attrs.capacity() * sizeof(BamlAttrRecord) +
                float4Pool.capacity() * sizeof(BamlFloat4) +
@@ -212,15 +285,16 @@ struct AeroBamlModule {
                stringArena.capacity();
     }
 
-    // Exact compact serialized byte size (excluding vector slack).
-    [[nodiscard]] std::size_t CompactPayloadBytes() const noexcept {
+    // Exact compact serialized byte size (including 16-byte pre-resolved WellKnownIds header extension).
+    [[nodiscard]] std::size_t CompactPayloadBytes(bool includeWellKnownIds = true) const noexcept {
         return sizeof(AeroBamlFileHeader) +
-               nodes.size() * sizeof(BamlNodeRecord) +
-               attrs.size() * sizeof(BamlAttrRecord) +
-               float4Pool.size() * sizeof(BamlFloat4) +
-               bindings.size() * sizeof(BamlBindingRecord) +
-               stringOffsets.size() * sizeof(std::uint32_t) +
-               stringArena.size();
+               (includeWellKnownIds ? sizeof(AeroBamlWellKnownIds) : 0u) +
+               nodesView.size() * sizeof(BamlNodeRecord) +
+               attrsView.size() * sizeof(BamlAttrRecord) +
+               float4View.size() * sizeof(BamlFloat4) +
+               bindingsView.size() * sizeof(BamlBindingRecord) +
+               stringOffsetsView.size() * sizeof(std::uint32_t) +
+               stringArenaView.size();
     }
 
     [[nodiscard]] std::int32_t FindAttrValId(std::uint32_t nodeIdx, std::string_view attrName) const noexcept;
@@ -245,12 +319,22 @@ struct AeroBamlModule {
 // Binary ABML v1 wire format serialization / deserialization (zero XML parsing).
 void SerializeBaml(
     const AeroBamlModule& module,
-    std::vector<std::uint8_t>& outBytes);
+    std::vector<std::uint8_t>& outBytes,
+    std::uint32_t extraFlags = 0u);
 
 [[nodiscard]] bool DeserializeBaml(
     const std::uint8_t* data,
     std::size_t size,
     AeroBamlModule& outModule);
+
+// Mounts a 4-byte-aligned ABML binary image in-place with zero table allocations or copies
+// (ResidentBytes() == 0). Ideal for DLL .aerors sections and OS memory-mapped ARPK / ABML files.
+[[nodiscard]] bool MountZeroCopyBaml(
+    const std::uint8_t* data,
+    std::size_t size,
+    AeroBamlModule& outModule,
+    std::shared_ptr<const void> backingPin = nullptr,
+    bool forceChecksumVerify = false);
 
 [[nodiscard]] inline bool HasAeroBamlMagic(const void* data, std::size_t size) noexcept {
     if (data == nullptr || size < sizeof(AeroBamlFileHeader)) {

@@ -992,10 +992,14 @@ void ZeroCopyGpuStream::BindExternalMappedRing(void* mappedPtr, std::size_t capa
     }
     cachedBatchTreeId_ = 0u;
     cachedBatchPageCount_ = 0u;
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
+#endif
         prevUploadedBytes_.assign(maxPagesInRing_, kPageVertexBytes);
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (...) {
     }
+#endif
 }
 
 void ZeroCopyGpuStream::BindExternalMappedClipWRing(void* mappedPtr, std::size_t capacityBytes) noexcept {
@@ -1016,7 +1020,9 @@ ZeroCopySubmissionStats ZeroCopyGpuStream::SubmitDirtyPages(PagedRenderTree& tre
     stats.mechanism = uploadMechanism_;
     stats.grayscaleSdfTextActive = IsGrayscaleSdfTextRouted();
 
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
+#endif
         constexpr std::size_t kPageVertexBytes = kVerticesPerCommandPage * sizeof(AeroVertex);
         constexpr std::size_t kPageClipWBytes = kVerticesPerCommandPage * sizeof(float);
         const auto* pagesPtr = tree.Pages().data();
@@ -1211,10 +1217,12 @@ ZeroCopySubmissionStats ZeroCopyGpuStream::SubmitDirtyPages(PagedRenderTree& tre
                 lastMergedPageVerts = clampedVerts;
             }
         }
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (...) {
         subDataSpans_.clear();
         clipDrawBatches_.clear();
     }
+#endif
 
     stats.drawCallCount = clipDrawBatches_.size();
     lastStats_ = stats;

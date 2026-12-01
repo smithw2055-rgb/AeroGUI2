@@ -20,8 +20,11 @@
 #include "aero/compiler/MirReachabilityPruner.hpp"
 #include "aero/compiler/StdlibDllLoader.hpp"
 #include "aero/compiler/StdlibModulePack.hpp"
+#include "aero/compiler/XamlSchemaDef.hpp"
 #include "aero/compiler/XamlToRsEmitter.hpp"
+#include "aero/asset/AeroPackageManifest.hpp"
 #include "aero/core/ArbcCodec.hpp"
+#include "aero/runtime/AssemblyRuntimeRegistry.hpp"
 #include "aero/core/StringUtils.hpp"
 #include "realscript/Version.h"
 #include "realscript/aot_cpp/AotCpp.h"
@@ -385,12 +388,14 @@ void WriteBinaryFileAtomic(const std::filesystem::path& path, const std::vector<
 
 [[nodiscard]] rs_comp::CompilationOptions MakeStdlibCompilationOptions(
     std::shared_ptr<rs_comp::CompilerSession> session,
-    bool enableReactiveMacros) {
+    bool enableReactiveMacros,
+    std::shared_ptr<const rs_comp::PrecompiledFrontendPack> extPrecompiled = nullptr) {
     rs_comp::CompilationOptions opts;
-        opts.collectSymbolOccurrences = false;
-        opts.emitDebugInfo = false;
+    opts.collectSymbolOccurrences = false;
+    opts.emitDebugInfo = false;
     opts.allowDefaultBuiltinPacks = true;
     opts.session = std::move(session);
+    opts.precompiledModules = std::move(extPrecompiled);
     if (enableReactiveMacros) {
         opts.macroPlugins.push_back(rs_comp::createStandardReactiveMacroPlugin());
     }
@@ -519,7 +524,8 @@ void PopulateStdlibDerivedCache(ProcessStdlibCacheEntry& entry) {
     rs_comp::BuildSnapshot& outSnapshot,
     std::shared_ptr<const ProcessStdlibCacheEntry>& outEntry,
     bool& outCacheHit,
-    bool allowDiskSnapshotLoad = true) {
+    bool allowDiskSnapshotLoad = true,
+    std::shared_ptr<const rs_comp::PrecompiledFrontendPack> extPrecompiled = nullptr) {
     outCacheHit = false;
     outEntry.reset();
     const StdlibCacheKey key{resolvedRootKey, stdlibHash, packageMask, enableReactiveMacros};
@@ -606,7 +612,7 @@ void PopulateStdlibDerivedCache(ProcessStdlibCacheEntry& entry) {
     }
 
     const rs_comp::Compilation stdlibComp(
-        stdlibSources, MakeStdlibCompilationOptions(warmSession, enableReactiveMacros));
+        stdlibSources, MakeStdlibCompilationOptions(warmSession, enableReactiveMacros, extPrecompiled));
     rs_comp::BuildResult warmupRes = stdlibComp.build(nullptr);
     if (warmupRes.diagnostics.hasErrors()) {
         return false;
@@ -1028,7 +1034,8 @@ constexpr std::uint32_t kProgramCacheVersion = 12u;
 [[nodiscard]] std::pair<std::uint64_t, std::uint64_t> ComputeRawInputBundleKey(
     const AeroV3CompileInput& input,
     std::uint32_t resolvedPackages,
-    std::uint64_t stdlibHash) noexcept {
+    std::uint64_t stdlibHash,
+    const std::vector<std::string>& effectiveRefSpecs = {}) noexcept {
     DualHash128 hasher;
     hasher.mixU32(kProgramCacheVersion);
     hasher.mixU32(realscript::kVersionMajor);
@@ -1076,7 +1083,92 @@ constexpr std::uint32_t kProgramCacheVersion = 12u;
         hasher.mixNormalizedPath(sf.path);
         hasher.mixString(sf.content);
     }
+    hasher.mixU64(static_cast<std::uint64_t>(input.referencedAssemblyDllPaths.size()));
+    for (const auto& refDll : input.referencedAssemblyDllPaths) {
+        hasher.mixNormalizedPath(refDll);
+    }
+    hasher.mixU64(static_cast<std::uint64_t>(effectiveRefSpecs.size()));
+    for (const auto& spec : effectiveRefSpecs) {
+        hasher.mixNormalizedPath(spec);
+        const auto resolved = AssemblyRuntimeRegistry::Global().ResolveAssemblyPath(spec);
+        if (!resolved.empty()) {
+            hasher.mixNormalizedPath(resolved.generic_string());
+            std::error_code szEc, mtEc;
+            const auto sz = std::filesystem::file_size(resolved, szEc);
+            const auto mt = std::filesystem::last_write_time(resolved, mtEc);
+            hasher.mixU64(szEc ? 0u : static_cast<std::uint64_t>(sz));
+            hasher.mixU64(mtEc ? 0u : static_cast<std::uint64_t>(mt.time_since_epoch().count()));
+        }
+    }
     return {hasher.h1, hasher.h2};
+}
+
+void ExtractAssemblyNamesFromXamlText(
+    std::string_view xml,
+    std::vector<std::string>& ioAssemblies,
+    std::unordered_set<std::string>& ioSeenLower) {
+    std::size_t pos = 0u;
+    while (pos < xml.size()) {
+        const std::size_t hit = xml.find("clr-namespace:", pos);
+        if (hit == std::string_view::npos) break;
+        std::size_t endQuote = hit;
+        while (endQuote < xml.size() && xml[endQuote] != '"' && xml[endQuote] != '\'' &&
+               xml[endQuote] != '>' && xml[endQuote] != '\n') {
+            ++endQuote;
+        }
+        const std::string_view spec = xml.substr(hit, endQuote - hit);
+        if (const std::size_t asmPos = spec.find("assembly="); asmPos != std::string_view::npos) {
+            std::string_view asmVal = spec.substr(asmPos + 9u);
+            if (const std::size_t semi = asmVal.find(';'); semi != std::string_view::npos) {
+                asmVal = asmVal.substr(0u, semi);
+            }
+            asmVal = aero::str::Trim(asmVal);
+            if (!asmVal.empty()) {
+                std::string lower(asmVal);
+                for (char& c : lower) {
+                    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                }
+                if (lower != "aero.ui" && lower != "aero.stdlib" && lower != "aerogui_stdlib" &&
+                    lower != "aero.gui.extensions" && lower != "aeroguiextensions" &&
+                    lower != "mscorlib" && !aero::str::StartsWith(lower, "presentation") &&
+                    !aero::str::StartsWith(lower, "windowsbase") &&
+                    !aero::str::StartsWith(lower, "system") &&
+                    !aero::str::StartsWith(lower, "noesis") &&
+                    !aero::str::StartsWith(lower, "microsoft.") &&
+                    ioSeenLower.insert(lower).second) {
+                    ioAssemblies.emplace_back(asmVal);
+                }
+            }
+        }
+        pos = endQuote;
+    }
+}
+
+void ScanSearchDirsForResourceDictAssemblies(
+    const AeroV3CompileInput& input,
+    std::vector<std::string>& ioAssemblies,
+    std::unordered_set<std::string>& ioSeenLower) {
+    std::error_code ec;
+    std::vector<std::filesystem::path> roots;
+    if (!input.resourceSearchRoot.empty()) roots.emplace_back(input.resourceSearchRoot);
+    for (const auto& sp : input.resourceSearchPaths) {
+        if (!sp.empty()) roots.emplace_back(sp);
+    }
+    std::unordered_set<std::string> visitedFiles;
+    for (const auto& r : roots) {
+        if (!std::filesystem::is_directory(r, ec)) continue;
+        for (const auto& entry : std::filesystem::directory_iterator(r, ec)) {
+            if (ec || !entry.is_regular_file(ec)) continue;
+            if (!aero::str::EqualsIgnoreCase(entry.path().extension().string(), ".xaml")) continue;
+            const std::string norm = entry.path().lexically_normal().generic_string();
+            if (!visitedFiles.insert(norm).second) continue;
+            std::ifstream in(entry.path(), std::ios::binary);
+            if (!in.is_open()) continue;
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            ExtractAssemblyNamesFromXamlText(ss.str(), ioAssemblies, ioSeenLower);
+        }
+    }
 }
 
 [[nodiscard]] std::filesystem::path MakeProgramCacheFilePath(
@@ -1355,6 +1447,110 @@ void CompactProcessHeapAfterCompile() noexcept {
 AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) const {
     AeroV3CompileResult result;
 
+    for (const auto& pdir : input.packageSearchDirs) {
+        if (!pdir.empty()) {
+            AssemblyRuntimeRegistry::Global().AddAssemblySearchDirectory(pdir);
+        }
+    }
+
+    std::vector<std::string> effectiveRefAssemblySpecs;
+    std::unordered_set<std::string> seenRefSpecsLower;
+    auto pushRefSpec = [&](std::string_view s) {
+        s = aero::str::Trim(s);
+        if (s.empty()) return;
+        std::string lower(s);
+        for (char& c : lower) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        if (seenRefSpecsLower.insert(lower).second) {
+            effectiveRefAssemblySpecs.emplace_back(s);
+        }
+    };
+    for (const auto& refPath : input.referencedAssemblyDllPaths) {
+        pushRefSpec(refPath);
+    }
+    {
+        const auto selfDeclaredMods = CollectDeclaredModuleNames(input.scriptSources);
+        std::vector<std::string> discoveredXamlAsms;
+        std::unordered_set<std::string> seenXamlLower;
+        if (!input.xamlContent.empty()) {
+            ExtractAssemblyNamesFromXamlText(input.xamlContent, discoveredXamlAsms, seenXamlLower);
+        }
+        for (const auto& addSf : input.additionalXamlSources) {
+            if (!addSf.content.empty()) {
+                ExtractAssemblyNamesFromXamlText(addSf.content, discoveredXamlAsms, seenXamlLower);
+            }
+        }
+        for (const auto& catSf : input.catalogXamlSources) {
+            if (!catSf.xamlContent.empty()) {
+                ExtractAssemblyNamesFromXamlText(catSf.xamlContent, discoveredXamlAsms, seenXamlLower);
+            }
+        }
+        if (!input.xamlContent.empty() || !input.additionalXamlSources.empty()) {
+            ScanSearchDirsForResourceDictAssemblies(input, discoveredXamlAsms, seenXamlLower);
+        }
+        for (const auto& asmSpec : discoveredXamlAsms) {
+            if (selfDeclaredMods.count(asmSpec) == 0u) {
+                pushRefSpec(asmSpec);
+            }
+        }
+        // Also auto-discover `import <PackageModule>;` in scripts when a matching .aeropkg/.dll exists on disk
+        for (const auto& sf : input.scriptSources) {
+            const std::string_view src = sf.content;
+            std::size_t i = 0u;
+            while (i < src.size()) {
+                if (i + 1u < src.size() && src[i] == '/' && src[i + 1u] == '/') {
+                    while (i < src.size() && src[i] != '\n') ++i;
+                    continue;
+                }
+                if (i + 1u < src.size() && src[i] == '/' && src[i + 1u] == '*') {
+                    i += 2u;
+                    while (i + 1u < src.size() && !(src[i] == '*' && src[i + 1u] == '/')) ++i;
+                    i += 2u;
+                    continue;
+                }
+                if (src[i] == '"' || src[i] == '\'') {
+                    const char q = src[i++];
+                    while (i < src.size() && src[i] != q) {
+                        if (src[i] == '\\' && i + 1u < src.size()) ++i;
+                        ++i;
+                    }
+                    if (i < src.size()) ++i;
+                    continue;
+                }
+                const bool wordStart = (i == 0u) || !(
+                    (src[i - 1u] >= 'a' && src[i - 1u] <= 'z') ||
+                    (src[i - 1u] >= 'A' && src[i - 1u] <= 'Z') ||
+                    (src[i - 1u] >= '0' && src[i - 1u] <= '9') ||
+                    src[i - 1u] == '_');
+                if (wordStart && i + 6u < src.size() && src.compare(i, 6u, "import") == 0 &&
+                    (src[i + 6u] == ' ' || src[i + 6u] == '\t')) {
+                    i += 6u;
+                    while (i < src.size() && (src[i] == ' ' || src[i] == '\t')) ++i;
+                    const std::size_t modStart = i;
+                    while (i < src.size() && (
+                        (src[i] >= 'a' && src[i] <= 'z') ||
+                        (src[i] >= 'A' && src[i] <= 'Z') ||
+                        (src[i] >= '0' && src[i] <= '9') ||
+                        src[i] == '_' || src[i] == '.')) {
+                        ++i;
+                    }
+                    const std::string impMod(src.substr(modStart, i - modStart));
+                    while (i < src.size() && (src[i] == ' ' || src[i] == '\t')) ++i;
+                    if (!impMod.empty() && i < src.size() && src[i] == ';' &&
+                        impMod != "Aero.UI" && impMod != "Aero.Native" &&
+                        impMod != "System" && impMod.rfind("System.", 0u) != 0u &&
+                        impMod != "RealScript" && impMod.rfind("RealScript.", 0u) != 0u &&
+                        selfDeclaredMods.count(impMod) == 0u &&
+                        !AssemblyRuntimeRegistry::Global().ResolveAssemblyPath(impMod).empty()) {
+                        pushRefSpec(impMod);
+                    }
+                }
+                ++i;
+            }
+        }
+    }
+
     const std::filesystem::path effectiveCacheDir = ResolveEffectiveCacheDir(input);
     const bool sessionAllowsEarlyHit =
         (input.compilerSession == nullptr) ||
@@ -1394,7 +1590,7 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
     }
 
     const std::uint32_t effectiveStdlibPackages =
-        useDllMode
+        (useDllMode || !effectiveRefAssemblySpecs.empty())
             ? AeroStdlibPkg_All
             : (input.stdlibPackages != AeroStdlibPkg_Auto
                    ? ResolveEffectiveStdlibPackageMask(input.stdlibPackages)
@@ -1456,7 +1652,7 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
     std::uint64_t progH2 = 0u;
     std::filesystem::path progCacheFilePath;
     if (canUseRawProgramCache) {
-        const auto [h1, h2] = ComputeRawInputBundleKey(input, effectiveStdlibPackages, stdlibHash);
+        const auto [h1, h2] = ComputeRawInputBundleKey(input, effectiveStdlibPackages, stdlibHash, effectiveRefAssemblySpecs);
         progH1 = h1;
         progH2 = h2;
         progCacheFilePath = MakeProgramCacheFilePath(effectiveCacheDir, progH1, progH2);
@@ -1469,6 +1665,11 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
                 result,
                 useDllMode ? loadedDll->lazyBundle : nullptr,
                 useDllMode && oneShotLoadedDll != nullptr)) {
+            for (const auto& refSpec : effectiveRefAssemblySpecs) {
+                if (auto refAsm = AssemblyRuntimeRegistry::Global().LoadAssemblyDll(std::filesystem::path(refSpec))) {
+                    result.referencedAssemblyNames.push_back(refAsm->assemblyName);
+                }
+            }
             if (useDllMode) {
                 result.stdlibDllLoadMs = loadedDll->loadAndDecodeMs;
                 oneShotLoadedDll.reset();
@@ -1513,12 +1714,124 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
                 effectiveCacheDir,
                 stdlibHash);
             if (canUseRawProgramCache) {
-                const auto [h1, h2] = ComputeRawInputBundleKey(input, effectiveStdlibPackages, stdlibHash);
+                const auto [h1, h2] = ComputeRawInputBundleKey(input, effectiveStdlibPackages, stdlibHash, effectiveRefAssemblySpecs);
                 progH1 = h1;
                 progH2 = h2;
                 progCacheFilePath = MakeProgramCacheFilePath(effectiveCacheDir, progH1, progH2);
             }
         }
+    }
+
+    // Load referenced Extension Assemblies / .aeropkg packages (and transitive dependencies)
+    // BEFORE XAML emission so XamlSemanticSchema derives exact TypeSymbol inheritance, properties, and events.
+    std::vector<std::shared_ptr<const LoadedAeroAssembly>> loadedRefAssemblies;
+    std::vector<rs_comp::PrecompiledModuleFrontend> refFrontendModules;
+    if (!effectiveRefAssemblySpecs.empty()) {
+        std::unordered_set<std::string> visitedAsmNamesLower;
+        std::vector<std::shared_ptr<const LoadedAeroAssembly>> orderedClosure;
+
+        std::function<bool(const std::shared_ptr<const LoadedAeroAssembly>&)> collectTransitive =
+            [&](const std::shared_ptr<const LoadedAeroAssembly>& asmPtr) -> bool {
+                if (!asmPtr) return true;
+                std::string low = asmPtr->assemblyName;
+                for (char& c : low) {
+                    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                }
+                if (!visitedAsmNamesLower.insert(low).second) {
+                    return true;
+                }
+                if (asmPtr->header && asmPtr->header->dependencyAssembliesCsv &&
+                    asmPtr->header->dependencyAssembliesCsv[0] != '\0') {
+                    std::vector<AeroPackageDependency> subDeps;
+                    DecodePackageDependenciesCsv(asmPtr->header->dependencyAssembliesCsv, subDeps);
+                    for (const auto& sd : subDeps) {
+                        if (sd.name.empty() || aero::str::EqualsIgnoreCase(sd.name, "Aero.Stdlib") ||
+                            aero::str::EqualsIgnoreCase(sd.name, "aerogui_stdlib")) {
+                            continue;
+                        }
+                        auto depLoaded = AssemblyRuntimeRegistry::Global().FindLoadedByName(sd.name);
+                        if (!depLoaded) {
+                            std::string depErr;
+                            depLoaded = AssemblyRuntimeRegistry::Global().LoadAssemblyDll(
+                                std::filesystem::path(sd.name), &depErr);
+                        }
+                        if (depLoaded) {
+                            (void)collectTransitive(depLoaded);
+                        }
+                    }
+                }
+                orderedClosure.push_back(asmPtr);
+                return true;
+            };
+
+        for (const auto& refSpec : effectiveRefAssemblySpecs) {
+            std::string refErr;
+            auto refAsm = AssemblyRuntimeRegistry::Global().LoadAssemblyDll(
+                std::filesystem::path(refSpec), &refErr);
+            if (!refAsm) {
+                result.diagnostics.emplace_back(
+                    "RefAssemblyLoader: " + (refErr.empty() ? ("failed to load '" + refSpec + "'") : refErr));
+                return result;
+            }
+            (void)collectTransitive(refAsm);
+        }
+
+        std::unordered_set<std::string> seenModNames;
+        for (auto& refAsm : orderedClosure) {
+            result.referencedAssemblyNames.push_back(refAsm->assemblyName);
+            if (refAsm->header != nullptr &&
+                (refAsm->header->flags & AERO_ASM_FLAG_HAS_FRONTEND_PACK) != 0u &&
+                refAsm->header->frontendPackBytes != nullptr &&
+                refAsm->header->frontendPackSize > 0u) {
+                rs_comp::PrecompiledFrontendPack extPack;
+                std::string packErr;
+                if (!rs_comp::decodePrecompiledFrontendPack(
+                        refAsm->header->frontendPackBytes,
+                        static_cast<std::size_t>(refAsm->header->frontendPackSize),
+                        extPack,
+                        &packErr,
+                        /*copyBlob=*/false,
+                        /*skipChecksum=*/false)) {
+                    result.diagnostics.emplace_back(
+                        "RefAssemblyLoader: failed decoding frontend pack from '" +
+                        refAsm->assemblyName + "': " + packErr);
+                    return result;
+                }
+                extPack.materializeAllTypes();
+                for (std::size_t mi = 0u; mi < extPack.modules.size(); ++mi) {
+                    (void)extPack.loadGenericTemplates(mi, extPack.modules[mi].genericTemplateSources);
+                }
+                for (auto& m : extPack.modules) {
+                    if (seenModNames.insert(m.name).second) {
+                        refFrontendModules.push_back(std::move(m));
+                    }
+                }
+            }
+            loadedRefAssemblies.push_back(std::move(refAsm));
+        }
+    }
+
+    std::shared_ptr<XamlSemanticSchema> semanticSchema;
+    if (!refFrontendModules.empty() || !input.scriptSources.empty()) {
+        semanticSchema = std::make_shared<XamlSemanticSchema>();
+        if (useDllMode && loadedDll && loadedDll->frontendPack) {
+            auto coreCopy = *loadedDll->frontendPack;
+            coreCopy.materializeAllTypes();
+            semanticSchema->IngestPrecompiledPack(coreCopy);
+        } else {
+            for (const auto& sf : stdlibSources) {
+                semanticSchema->IngestRawScriptSource(sf.content);
+            }
+        }
+        for (const auto& rm : refFrontendModules) {
+            semanticSchema->IngestPrecompiledModule(rm);
+        }
+        for (const auto& sf : input.scriptSources) {
+            if (!sf.content.empty()) {
+                semanticSchema->IngestRawScriptSource(sf.content);
+            }
+        }
+        semanticSchema->FinalizeHierarchy();
     }
 
     // Emit primary XAML -> .g.rs
@@ -1530,6 +1843,7 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
         emitOpts.resourceSearchRoot = input.resourceSearchRoot;
         emitOpts.resourceSearchPaths = input.resourceSearchPaths;
         emitOpts.pruneUnreferencedExternalStyles = true;
+        emitOpts.semanticSchema = semanticSchema;
         emitOpts.usageHintTexts.reserve(
             input.additionalXamlSources.size() + input.scriptSources.size());
         for (const auto& addSf : input.additionalXamlSources) {
@@ -1573,6 +1887,7 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
         addOpts.resourceSearchRoot = input.resourceSearchRoot;
         addOpts.resourceSearchPaths = input.resourceSearchPaths;
         addOpts.pruneUnreferencedExternalStyles = true;
+        addOpts.semanticSchema = semanticSchema;
         addOpts.usageHintTexts.reserve(
             (input.xamlContent.empty() ? 0u : 1u) +
             input.additionalXamlSources.size() +
@@ -1650,6 +1965,7 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
             catOpts.resourceSearchRoot = input.resourceSearchRoot;
             catOpts.resourceSearchPaths = input.resourceSearchPaths;
             catOpts.pruneUnreferencedExternalStyles = !entry.isResourceDictionary;
+            catOpts.semanticSchema = semanticSchema;
             if (!entry.isResourceDictionary) {
                 catOpts.usageHintTexts.push_back(entry.xamlContent);
             }
@@ -1715,6 +2031,11 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
                   return std::unordered_set<std::string>(names.begin(), names.end());
               }()
             : CollectDeclaredModuleNames(stdlibSources);
+    for (const auto& refMod : refFrontendModules) {
+        if (!refMod.name.empty()) {
+            availableModules.insert(refMod.name);
+        }
+    }
     const auto scriptDeclared = CollectDeclaredModuleNames(input.scriptSources);
     availableModules.insert(scriptDeclared.begin(), scriptDeclared.end());
     if (!xamlRes.moduleName.empty()) {
@@ -1792,8 +2113,29 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
     bool stdlibCacheCandidate = false;
     std::shared_ptr<const ProcessStdlibCacheEntry> procEntry;
 
+    std::shared_ptr<rs_comp::PrecompiledFrontendPack> extOnlyFrontendPack;
+    if (!useDllMode && !refFrontendModules.empty()) {
+        extOnlyFrontendPack = std::make_shared<rs_comp::PrecompiledFrontendPack>();
+        for (auto& rm : refFrontendModules) {
+            extOnlyFrontendPack->contentHash ^= rm.publicFingerprint;
+            extOnlyFrontendPack->modules.push_back(std::move(rm));
+        }
+        compOpts.precompiledModules = extOnlyFrontendPack;
+    }
+
     if (useDllMode) {
-        compOpts.precompiledModules = loadedDll->frontendPack;
+        if (refFrontendModules.empty()) {
+            compOpts.precompiledModules = loadedDll->frontendPack;
+        } else {
+            std::vector<rs_comp::PrecompiledGenericTemplateSource> preloadGen;
+            (void)loadedDll->frontendPack->loadGenericTemplates(0u, preloadGen);
+            auto mergedPack = std::make_shared<rs_comp::PrecompiledFrontendPack>(*loadedDll->frontendPack);
+            for (auto& rm : refFrontendModules) {
+                mergedPack->contentHash ^= rm.publicFingerprint;
+                mergedPack->modules.push_back(std::move(rm));
+            }
+            compOpts.precompiledModules = std::move(mergedPack);
+        }
         compOpts.session.reset();
         compOpts.populateSnapshot = false;
     } else if (input.compilerSession != nullptr) {
@@ -1822,7 +2164,9 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
                     unusedSession,
                     previousSnapshot,
                     procEntry,
-                    stdlibCacheCandidate)) {
+                    stdlibCacheCandidate,
+                    true,
+                    extOnlyFrontendPack)) {
                 usePreviousSnapshot = true;
             }
         }
@@ -1840,7 +2184,8 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
                 previousSnapshot,
                 procEntry,
                 stdlibCacheCandidate,
-                true)) {
+                true,
+                extOnlyFrontendPack)) {
             compOpts.session = std::move(procSession);
             usePreviousSnapshot = true;
         }
@@ -1855,6 +2200,7 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
         compOpts.emitDebugInfo = input.emitAotCpp;
     }
     if (!useDllMode &&
+        loadedRefAssemblies.empty() &&
         input.includeStdlib &&
         input.treeShakeStdlib &&
         !usePreviousSnapshot &&
@@ -1938,8 +2284,51 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
     StripAeroNativeMirBodies(mirModules);
 
     if (input.includeStdlib && input.treeShakeStdlib && !useDllMode) {
+        std::vector<std::string> extRootSyms;
+        std::vector<std::string> extRootStrs;
+        if (!loadedRefAssemblies.empty()) {
+            for (const auto& refAsm : loadedRefAssemblies) {
+                for (const auto& em : refAsm->extensionModules) {
+                    for (const auto& fref : em.functionReferences) {
+                        if (!fref.name.empty()) extRootSyms.push_back(fref.name);
+                    }
+                    for (const auto& ts : em.types) {
+                        if (!ts.moduleName.empty() && ts.moduleName != em.name) {
+                            extRootSyms.push_back(ts.moduleName + "::" + ts.name);
+                        }
+                        if (!ts.baseTypeName.empty()) extRootSyms.push_back(ts.baseTypeName);
+                        for (const auto& bi : ts.baseInterfaceNames) {
+                            if (!bi.empty()) extRootSyms.push_back(bi);
+                        }
+                        for (const auto& fld : ts.fields) {
+                            if (!fld.typeName.empty()) extRootSyms.push_back(fld.typeName);
+                        }
+                        for (const auto& m : ts.methods) {
+                            if (!m.returnTypeName.empty()) extRootSyms.push_back(m.returnTypeName);
+                            for (const auto& p : m.parameters) {
+                                if (!p.typeName.empty()) extRootSyms.push_back(p.typeName);
+                            }
+                        }
+                    }
+                    for (const auto& fn : em.functions) {
+                        for (const auto& bb : fn.blocks) {
+                            for (const auto& inst : bb.instructions) {
+                                if (inst.usesStringImmediate()) {
+                                    const std::string_view sv = inst.activeStringImmediate().str();
+                                    if (!sv.empty()) extRootStrs.emplace_back(sv);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         MirPruneStats pruneStats;
-        (void)PruneUnreachableStdlibMir(mirModules, &pruneStats);
+        (void)PruneUnreachableStdlibMir(
+            mirModules,
+            &pruneStats,
+            extRootSyms.empty() ? nullptr : &extRootSyms,
+            extRootStrs.empty() ? nullptr : &extRootStrs);
         result.retainedMirTypes = pruneStats.retainedTypes;
         result.prunedMirTypes = prunedFrontendTypes + pruneStats.prunedTypes;
         result.retainedMirFunctions = pruneStats.retainedFunctions;
@@ -1997,9 +2386,29 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
     }
 
     // Lower MIR -> Bytecode modules and verify
+    std::unordered_set<std::string> dllBaseModuleNames;
+    if (useDllMode && !input.emitAotCpp && loadedDll && loadedDll->header &&
+        loadedDll->header->moduleListCsv != nullptr) {
+        const std::string_view csv(loadedDll->header->moduleListCsv);
+        std::size_t pos = 0u;
+        while (pos < csv.size()) {
+            const std::size_t comma = csv.find(',', pos);
+            const std::string_view tok = aero::str::Trim(
+                comma == std::string_view::npos ? csv.substr(pos) : csv.substr(pos, comma - pos));
+            if (!tok.empty()) {
+                dllBaseModuleNames.emplace(tok);
+            }
+            if (comma == std::string_view::npos) break;
+            pos = comma + 1u;
+        }
+    }
     rs_bc::Lowerer lowerer;
     result.bytecodeModules.reserve(mirModules.size());
     for (auto& mirMod : mirModules) {
+        if (!dllBaseModuleNames.empty() && dllBaseModuleNames.count(mirMod.name) > 0u) {
+            mirMod = rs_mir::Module{};
+            continue;
+        }
         const bool canReuseStdlibBc =
             !input.optimizeBytecode &&
             !input.emitAotCpp &&
@@ -2051,6 +2460,41 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
     const auto tCompEnd = std::chrono::steady_clock::now();
     result.compileFrontendAndMirMs =
         std::chrono::duration<double, std::milli>(tCompEnd - tCompStart).count();
+
+    if (!loadedRefAssemblies.empty()) {
+        std::unordered_set<std::string> userModNames;
+        std::unordered_map<SymbolId, const rs_sem::TypeSymbol*> canonicalTypesById;
+        for (const auto& bm : result.bytecodeModules) {
+            userModNames.insert(bm.name);
+            for (const auto& ts : bm.types) {
+                if (ts.moduleName == bm.name) {
+                    canonicalTypesById[ts.id] = &ts;
+                }
+            }
+        }
+        std::vector<rs_bc::Module> extBc;
+        for (const auto& refAsm : loadedRefAssemblies) {
+            for (const auto& em : refAsm->extensionModules) {
+                if (userModNames.insert(em.name).second) {
+                    rs_bc::Module copyMod = em;
+                    if (!canonicalTypesById.empty()) {
+                        for (auto& ts : copyMod.types) {
+                            if (ts.moduleName != copyMod.name) {
+                                if (const auto cIt = canonicalTypesById.find(ts.id);
+                                    cIt != canonicalTypesById.end()) {
+                                    ts = *cIt->second;
+                                }
+                            }
+                        }
+                    }
+                    extBc.push_back(std::move(copyMod));
+                }
+            }
+        }
+        if (!extBc.empty()) {
+            result.bytecodeModules.insert(result.bytecodeModules.begin(), extBc.begin(), extBc.end());
+        }
+    }
 
     const bool useDirectMoveLink = !input.retainBytecodeModules && !input.emitAotCpp;
     const bool needEncodedBundle = (!useDllMode && !input.skipRawBytecodeOutput) || !progCacheFilePath.empty();

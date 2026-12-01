@@ -328,6 +328,9 @@ struct PageCoalesceGroup {
     BlendingMode blendMode = BlendingMode::Normal;
     bool scissorActive = false;
     RectU32 scissorRectPx{};
+    bool isTriangleList = false;
+    StencilBatchMode stencilMode = StencilBatchMode::None;
+    std::uint8_t stencilClipMask = 0u;
     std::vector<std::uint32_t> pageIndices;
     Rect unionBounds{};
     bool hasValidBounds = false;
@@ -391,6 +394,9 @@ void EmitBatchGroups(
         rec.vertexCount = batchVertCount;
         rec.firstClipW = batchHasPersp ? batchFirstClipW : RenderBatchRecord::kNoClipW;
         rec.hasPerspective3D = batchHasPersp;
+        rec.isTriangleList = g.isTriangleList;
+        rec.stencilMode = g.stencilMode;
+        rec.stencilClipMask = g.stencilClipMask;
         rec.imageSlotId = g.textureId;
         rec.blendMode = g.blendMode;
         rec.scissorActive = g.scissorActive;
@@ -419,6 +425,9 @@ void AppendPageToCoalesceGroups(
     BlendingMode blendMode,
     bool scissorActive,
     const RectU32& scissorRectPx,
+    bool isTriangleList,
+    StencilBatchMode stencilMode,
+    std::uint8_t stencilClipMask,
     float effDpiScale,
     std::vector<PageCoalesceGroup>& ioGroups) {
     Rect pageBounds{};
@@ -437,11 +446,64 @@ void AppendPageToCoalesceGroups(
         }
     }
 
+    const bool hasStencilOrTri = (stencilMode != StencilBatchMode::None) || isTriangleList;
+    if (hasStencilOrTri) {
+        const bool canMergeAdjacent =
+            (stencilMode == StencilBatchMode::FillNonZero) ||
+            (stencilMode == StencilBatchMode::FillEvenOdd) ||
+            (stencilMode == StencilBatchMode::TestClipOnly);
+        if (canMergeAdjacent && !ioGroups.empty()) {
+            PageCoalesceGroup& cand = ioGroups.back();
+            const bool texCompatible =
+                (customBrushId == 0u && cand.customBrushId == 0u)
+                    ? (!usesImageTex || !cand.hasImageTexture || cand.textureId == textureId)
+                    : (cand.textureId == textureId);
+            if (cand.isTriangleList == isTriangleList &&
+                cand.stencilMode == stencilMode &&
+                cand.stencilClipMask == stencilClipMask &&
+                texCompatible &&
+                cand.customBrushId == customBrushId &&
+                cand.blendMode == blendMode &&
+                cand.scissorActive == scissorActive &&
+                (!scissorActive || cand.scissorRectPx == scissorRectPx)) {
+                if (usesImageTex && !cand.hasImageTexture) {
+                    cand.textureId = textureId;
+                    cand.hasImageTexture = true;
+                }
+                cand.pageIndices.push_back(pageIdx);
+                if (hasBounds && cand.hasValidBounds) {
+                    cand.unionBounds = UnionRect(cand.unionBounds, pageBounds);
+                } else {
+                    cand.hasValidBounds = false;
+                }
+                return;
+            }
+        }
+        PageCoalesceGroup newGroup{};
+        newGroup.textureId = textureId;
+        newGroup.hasImageTexture = usesImageTex || (customBrushId > 0u);
+        newGroup.customBrushId = customBrushId;
+        newGroup.blendMode = blendMode;
+        newGroup.scissorActive = scissorActive;
+        newGroup.scissorRectPx = scissorRectPx;
+        newGroup.isTriangleList = isTriangleList;
+        newGroup.stencilMode = stencilMode;
+        newGroup.stencilClipMask = stencilClipMask;
+        newGroup.pageIndices.push_back(pageIdx);
+        newGroup.unionBounds = pageBounds;
+        newGroup.hasValidBounds = hasBounds;
+        ioGroups.push_back(std::move(newGroup));
+        return;
+    }
+
     // Walk backward across strictly disjoint groups within the same barrier segment.
     // Note: textureId == 0 is ImageAtlas::kSharedUiAtlasTextureId (NOT "no texture"!).
     // Only pages WITHOUT CommandPageFlag_UsesImageTexture ignore t1 and can act as a wildcard.
     for (std::size_t idx = ioGroups.size(); idx > 0u; --idx) {
         PageCoalesceGroup& cand = ioGroups[idx - 1u];
+        if (cand.stencilMode != StencilBatchMode::None || cand.isTriangleList) {
+            break;
+        }
         const bool texCompatible =
             (customBrushId == 0u && cand.customBrushId == 0u)
                 ? (!usesImageTex || !cand.hasImageTexture || cand.textureId == textureId)
@@ -477,6 +539,9 @@ void AppendPageToCoalesceGroups(
     newGroup.blendMode = blendMode;
     newGroup.scissorActive = scissorActive;
     newGroup.scissorRectPx = scissorRectPx;
+    newGroup.isTriangleList = false;
+    newGroup.stencilMode = StencilBatchMode::None;
+    newGroup.stencilClipMask = 0u;
     newGroup.pageIndices.push_back(pageIdx);
     newGroup.unionBounds = pageBounds;
     newGroup.hasValidBounds = hasBounds;
@@ -862,6 +927,13 @@ void RenderFramePacketBuilder::BuildInto(
             }
         }
 
+        const bool isTriangleList = hdr.IsTriangleList();
+        const StencilBatchMode stencilMode = hdr.StencilMode();
+        const std::uint8_t stencilClipMask = hdr.StencilClipMask();
+        if (stencilMode != StencilBatchMode::None) {
+            packet->hasAnyStencilOps = true;
+        }
+
         const std::int32_t offscreenPassIdx = findOwningOffscreenPass(hdr.firstNodeId);
         if (offscreenPassIdx >= 0) {
             // Ensure ancestor passes record their child pass composites in exact Painter's order.
@@ -882,6 +954,9 @@ void RenderFramePacketBuilder::BuildInto(
                 blendMode,
                 scissorActive,
                 scissorPx,
+                isTriangleList,
+                stencilMode,
+                stencilClipMask,
                 effDpiScale,
                 offscreenPassGroups[static_cast<std::size_t>(offscreenPassIdx)]);
             continue;
@@ -902,6 +977,9 @@ void RenderFramePacketBuilder::BuildInto(
             blendMode,
             scissorActive,
             scissorPx,
+            isTriangleList,
+            stencilMode,
+            stencilClipMask,
             effDpiScale,
             mainSegmentGroups);
     }

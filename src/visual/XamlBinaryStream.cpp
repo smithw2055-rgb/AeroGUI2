@@ -58,7 +58,8 @@ namespace {
             s = TrimXmlView(inner);
         }
     }
-    if (str::StartsWith(s, "noesis:")) s.remove_prefix(7u);
+    if (str::StartsWith(s, "aero:")) s.remove_prefix(5u);
+    else if (str::StartsWith(s, "noesis:")) s.remove_prefix(7u);
     else if (str::StartsWith(s, "b:")) s.remove_prefix(2u);
     else if (str::StartsWith(s, "local:")) s.remove_prefix(6u);
 
@@ -98,12 +99,12 @@ namespace {
             h *= 1099511628211ULL;
         }
     };
-    if (!m.nodes.empty()) mix(m.nodes.data(), m.nodes.size() * sizeof(BamlNodeRecord));
-    if (!m.attrs.empty()) mix(m.attrs.data(), m.attrs.size() * sizeof(BamlAttrRecord));
-    if (!m.float4Pool.empty()) mix(m.float4Pool.data(), m.float4Pool.size() * sizeof(BamlFloat4));
-    if (!m.bindings.empty()) mix(m.bindings.data(), m.bindings.size() * sizeof(BamlBindingRecord));
-    if (!m.stringOffsets.empty()) mix(m.stringOffsets.data(), m.stringOffsets.size() * sizeof(std::uint32_t));
-    if (!m.stringArena.empty()) mix(m.stringArena.data(), m.stringArena.size());
+    if (!m.Nodes().empty()) mix(m.Nodes().data(), m.Nodes().size() * sizeof(BamlNodeRecord));
+    if (!m.Attrs().empty()) mix(m.Attrs().data(), m.Attrs().size() * sizeof(BamlAttrRecord));
+    if (!m.Float4s().empty()) mix(m.Float4s().data(), m.Float4s().size() * sizeof(BamlFloat4));
+    if (!m.Bindings().empty()) mix(m.Bindings().data(), m.Bindings().size() * sizeof(BamlBindingRecord));
+    if (!m.StringOffsets().empty()) mix(m.StringOffsets().data(), m.StringOffsets().size() * sizeof(std::uint32_t));
+    if (!m.StringArena().empty()) mix(m.StringArena().data(), m.StringArena().size());
     return static_cast<std::uint32_t>((h >> 32u) ^ (h & 0xFFFFFFFFULL));
 }
 
@@ -137,7 +138,7 @@ public:
         std::size_t slot = static_cast<std::size_t>(hash) & mask;
         while (buckets_[slot] != 0u) {
             const std::uint32_t existingId = buckets_[slot];
-            if (mod_.GetString(existingId) == sv) {
+            if (OwnedStr(existingId) == sv) {
                 return existingId;
             }
             slot = (slot + 1u) & mask;
@@ -163,7 +164,7 @@ public:
         std::size_t slot = static_cast<std::size_t>(hash) & mask;
         while (buckets_[slot] != 0u) {
             const std::uint32_t id = buckets_[slot];
-            if (mod_.GetString(id) == sv) {
+            if (OwnedStr(id) == sv) {
                 return id;
             }
             slot = (slot + 1u) & mask;
@@ -172,12 +173,26 @@ public:
     }
 
 private:
+    [[nodiscard]] std::string_view OwnedStr(std::uint32_t strId) const noexcept {
+        if (strId == 0u || strId + 1u >= mod_.stringOffsets.size()) {
+            return {};
+        }
+        const std::uint32_t beg = mod_.stringOffsets[strId];
+        const std::uint32_t end = mod_.stringOffsets[strId + 1u];
+        if (end <= beg || end > mod_.stringArena.size()) {
+            return {};
+        }
+        return std::string_view(mod_.stringArena.data() + beg, end - beg);
+    }
+
     void Rehash(std::size_t newCap) {
         buckets_.assign(newCap, 0u);
         const std::size_t mask = newCap - 1u;
-        const std::uint32_t total = static_cast<std::uint32_t>(mod_.StringCount());
+        const std::uint32_t total = mod_.stringOffsets.empty()
+            ? 0u
+            : static_cast<std::uint32_t>(mod_.stringOffsets.size() - 1u);
         for (std::uint32_t id = 1u; id < total; ++id) {
-            const std::string_view sv = mod_.GetString(id);
+            const std::string_view sv = OwnedStr(id);
             const std::uint64_t hash = HashBytesFnv1a64(sv.data(), sv.size());
             std::size_t slot = static_cast<std::size_t>(hash) & mask;
             while (buckets_[slot] != 0u) {
@@ -360,8 +375,6 @@ void DecodeXmlEntitiesInto(std::string_view raw, std::string& out) {
             if (localName == "RepeatButton") return 32;
             if (localName == "RadioButton") return 35;
             if (localName == "Rectangle") return 68;
-            if (localName == "RiveControl") return 76;
-            if (localName == "RiveInput") return 77;
             if (localName == "ResourceDictionary") return -1;
             if (localName == "RadialGradientBrush") return -10;
             if (localName == "RotateTransform") return -23;
@@ -785,7 +798,8 @@ void CompileAttrInstruction(
     std::vector<std::string_view>& relSegScratch) {
     if (attrName == "Style") {
         ioNodeFlags |= BamlNodeFlag_HasStyleSpec;
-    } else if (attrName == "Text" || attrName == "noesis:RichText.Text" || attrName == "RichText.Text") {
+    } else if (attrName == "Text" || attrName == "aero:RichText.Text" || attrName == "noesis:RichText.Text" ||
+               attrName == "RichText.Text" || str::EndsWith(attrName, ":RichText.Text")) {
         ioNodeFlags |= BamlNodeFlag_HasTextAttr;
     } else if (attrName == "Data") {
         ioNodeFlags |= BamlNodeFlag_HasDataAttr;
@@ -1031,6 +1045,15 @@ void AeroBamlModule::Clear() noexcept {
     bindings.clear();
     stringOffsets.clear();
     stringArena.clear();
+    nodesView = {};
+    attrsView = {};
+    float4View = {};
+    bindingsView = {};
+    stringOffsetsView = {};
+    stringArenaView = {};
+    isZeroCopy = false;
+    mappedBytes = 0u;
+    backingPin.reset();
     strIdXKey = 0u;
     strIdKey = 0u;
     strIdXName = 0u;
@@ -1038,45 +1061,49 @@ void AeroBamlModule::Clear() noexcept {
 }
 
 void AeroBamlModule::ShrinkToFit() {
+    if (isZeroCopy) {
+        return;
+    }
     nodes.shrink_to_fit();
     attrs.shrink_to_fit();
     float4Pool.shrink_to_fit();
     bindings.shrink_to_fit();
     stringOffsets.shrink_to_fit();
     stringArena.shrink_to_fit();
+    SyncViewsFromOwned();
 }
 
 std::int32_t AeroBamlModule::FindAttrValId(std::uint32_t nodeIdx, std::string_view attrName) const noexcept {
-    if (nodeIdx >= nodes.size() || attrName.empty()) {
+    if (nodeIdx >= nodesView.size() || attrName.empty()) {
         return -1;
     }
-    const BamlNodeRecord& n = nodes[nodeIdx];
+    const BamlNodeRecord& n = nodesView[nodeIdx];
     const std::uint32_t end = n.firstAttr + n.attrCount;
-    for (std::uint32_t i = n.firstAttr; i < end && i < attrs.size(); ++i) {
-        if (GetString(attrs[i].nameId) == attrName) {
-            return static_cast<std::int32_t>(attrs[i].valId);
+    for (std::uint32_t i = n.firstAttr; i < end && i < attrsView.size(); ++i) {
+        if (GetString(attrsView[i].nameId) == attrName) {
+            return static_cast<std::int32_t>(attrsView[i].valId);
         }
     }
     return -1;
 }
 
 std::int32_t AeroBamlModule::GetKeyValId(std::uint32_t nodeIdx) const noexcept {
-    if (nodeIdx >= nodes.size()) {
+    if (nodeIdx >= nodesView.size()) {
         return 0;
     }
-    const BamlNodeRecord& n = nodes[nodeIdx];
+    const BamlNodeRecord& n = nodesView[nodeIdx];
     const std::uint32_t end = n.firstAttr + n.attrCount;
     if (strIdXKey != 0u) {
-        for (std::uint32_t i = n.firstAttr; i < end && i < attrs.size(); ++i) {
-            if (attrs[i].nameId == strIdXKey && attrs[i].valId != 0u) {
-                return static_cast<std::int32_t>(attrs[i].valId);
+        for (std::uint32_t i = n.firstAttr; i < end && i < attrsView.size(); ++i) {
+            if (attrsView[i].nameId == strIdXKey && attrsView[i].valId != 0u) {
+                return static_cast<std::int32_t>(attrsView[i].valId);
             }
         }
     }
     if (strIdKey != 0u) {
-        for (std::uint32_t i = n.firstAttr; i < end && i < attrs.size(); ++i) {
-            if (attrs[i].nameId == strIdKey && attrs[i].valId != 0u) {
-                return static_cast<std::int32_t>(attrs[i].valId);
+        for (std::uint32_t i = n.firstAttr; i < end && i < attrsView.size(); ++i) {
+            if (attrsView[i].nameId == strIdKey && attrsView[i].valId != 0u) {
+                return static_cast<std::int32_t>(attrsView[i].valId);
             }
         }
     }
@@ -1084,22 +1111,22 @@ std::int32_t AeroBamlModule::GetKeyValId(std::uint32_t nodeIdx) const noexcept {
 }
 
 std::int32_t AeroBamlModule::GetNameValId(std::uint32_t nodeIdx) const noexcept {
-    if (nodeIdx >= nodes.size()) {
+    if (nodeIdx >= nodesView.size()) {
         return 0;
     }
-    const BamlNodeRecord& n = nodes[nodeIdx];
+    const BamlNodeRecord& n = nodesView[nodeIdx];
     const std::uint32_t end = n.firstAttr + n.attrCount;
     if (strIdXName != 0u) {
-        for (std::uint32_t i = n.firstAttr; i < end && i < attrs.size(); ++i) {
-            if (attrs[i].nameId == strIdXName && attrs[i].valId != 0u) {
-                return static_cast<std::int32_t>(attrs[i].valId);
+        for (std::uint32_t i = n.firstAttr; i < end && i < attrsView.size(); ++i) {
+            if (attrsView[i].nameId == strIdXName && attrsView[i].valId != 0u) {
+                return static_cast<std::int32_t>(attrsView[i].valId);
             }
         }
     }
     if (strIdName != 0u) {
-        for (std::uint32_t i = n.firstAttr; i < end && i < attrs.size(); ++i) {
-            if (attrs[i].nameId == strIdName && attrs[i].valId != 0u) {
-                return static_cast<std::int32_t>(attrs[i].valId);
+        for (std::uint32_t i = n.firstAttr; i < end && i < attrsView.size(); ++i) {
+            if (attrsView[i].nameId == strIdName && attrsView[i].valId != 0u) {
+                return static_cast<std::int32_t>(attrsView[i].valId);
             }
         }
     }
@@ -1436,6 +1463,7 @@ bool CompileXmlToBaml(std::string_view src, AeroBamlModule& outModule) {
         outModule.Clear();
         return false;
     }
+    outModule.SyncViewsFromOwned();
     return true;
 }
 
@@ -1444,11 +1472,15 @@ bool ExtractBamlSubtree(
     std::uint32_t rootNodeIdx,
     AeroBamlModule& out) {
     out.Clear();
-    if (rootNodeIdx >= src.nodes.size()) {
+    const auto& srcNodes = src.Nodes();
+    const auto& srcAttrs = src.Attrs();
+    const auto& srcBindings = src.Bindings();
+    const auto& srcFloat4s = src.Float4s();
+    if (rootNodeIdx >= srcNodes.size()) {
         return false;
     }
-    const std::uint32_t endNodeIdx = src.nodes[rootNodeIdx].subtreeEnd;
-    if (endNodeIdx <= rootNodeIdx || endNodeIdx > src.nodes.size()) {
+    const std::uint32_t endNodeIdx = srcNodes[rootNodeIdx].subtreeEnd;
+    if (endNodeIdx <= rootNodeIdx || endNodeIdx > srcNodes.size()) {
         return false;
     }
 
@@ -1462,20 +1494,20 @@ bool ExtractBamlSubtree(
     };
 
     for (std::uint32_t i = rootNodeIdx; i < endNodeIdx; ++i) {
-        BamlNodeRecord n = src.nodes[i];
+        BamlNodeRecord n = srcNodes[i];
         n.subtreeEnd = n.subtreeEnd - rootNodeIdx;
         n.rawNameId = mapStr(n.rawNameId);
-        n.localNameId = (src.nodes[i].localNameId == src.nodes[i].rawNameId)
+        n.localNameId = (srcNodes[i].localNameId == srcNodes[i].rawNameId)
             ? n.rawNameId
             : mapStr(n.localNameId);
         n.textId = mapStr(n.textId);
 
-        const std::uint32_t oldFirstAttr = src.nodes[i].firstAttr;
-        const std::uint16_t oldAttrCount = src.nodes[i].attrCount;
+        const std::uint32_t oldFirstAttr = srcNodes[i].firstAttr;
+        const std::uint16_t oldAttrCount = srcNodes[i].attrCount;
         n.firstAttr = static_cast<std::uint32_t>(out.attrs.size());
 
         for (std::uint32_t a = 0u; a < oldAttrCount; ++a) {
-            BamlAttrRecord ar = src.attrs[oldFirstAttr + a];
+            BamlAttrRecord ar = srcAttrs[oldFirstAttr + a];
             ar.nameId = mapStr(ar.nameId);
             ar.valId = mapStr(ar.valId);
             ar.propNameId = mapStr(ar.propNameId);
@@ -1484,8 +1516,8 @@ bool ExtractBamlSubtree(
             if (ar.extMode == BamlExtMode_DynamicResource ||
                 ar.extMode == BamlExtMode_StaticResource) {
                 ar.auxId = mapStr(ar.auxId);
-            } else if (ar.extMode == BamlExtMode_SimpleBinding && ar.auxId < src.bindings.size()) {
-                BamlBindingRecord br = src.bindings[ar.auxId];
+            } else if (ar.extMode == BamlExtMode_SimpleBinding && ar.auxId < srcBindings.size()) {
+                BamlBindingRecord br = srcBindings[ar.auxId];
                 br.pathId = mapStr(br.pathId);
                 br.elementNameId = mapStr(br.elementNameId);
                 br.converterKeyId = mapStr(br.converterKeyId);
@@ -1507,9 +1539,9 @@ bool ExtractBamlSubtree(
                     ar.litOp == BamlLitOp_BorderThickness ||
                     ar.litOp == BamlLitOp_CornerRadius ||
                     ar.litOp == BamlLitOp_RenderTransformOrigin) {
-                    if (ar.auxId < src.float4Pool.size()) {
+                    if (ar.auxId < srcFloat4s.size()) {
                         const auto newF4 = static_cast<std::uint32_t>(out.float4Pool.size());
-                        out.float4Pool.push_back(src.float4Pool[ar.auxId]);
+                        out.float4Pool.push_back(srcFloat4s[ar.auxId]);
                         ar.auxId = newF4;
                     }
                 } else if (ar.litOp == BamlLitOp_Text) {
@@ -1522,24 +1554,33 @@ bool ExtractBamlSubtree(
     }
 
     out.ShrinkToFit();
-    return !out.nodes.empty();
+    return !out.Nodes().empty();
 }
 
-void SerializeBaml(const AeroBamlModule& module, std::vector<std::uint8_t>& outBytes) {
+void SerializeBaml(
+    const AeroBamlModule& module,
+    std::vector<std::uint8_t>& outBytes,
+    std::uint32_t extraFlags) {
     AeroBamlFileHeader hdr{};
     hdr.magic = kAeroBamlMagic;
     hdr.version = kAeroBamlVersion;
-    hdr.flags = 0u;
-    hdr.nodeCount = static_cast<std::uint32_t>(module.nodes.size());
-    hdr.attrCount = static_cast<std::uint32_t>(module.attrs.size());
-    hdr.float4Count = static_cast<std::uint32_t>(module.float4Pool.size());
-    hdr.bindingCount = static_cast<std::uint32_t>(module.bindings.size());
+    hdr.flags = BamlHeaderFlag_HasWellKnownIds | extraFlags;
+    hdr.nodeCount = static_cast<std::uint32_t>(module.Nodes().size());
+    hdr.attrCount = static_cast<std::uint32_t>(module.Attrs().size());
+    hdr.float4Count = static_cast<std::uint32_t>(module.Float4s().size());
+    hdr.bindingCount = static_cast<std::uint32_t>(module.Bindings().size());
     hdr.stringCount = static_cast<std::uint32_t>(module.StringCount());
-    hdr.stringArenaBytes = static_cast<std::uint32_t>(module.stringArena.size());
+    hdr.stringArenaBytes = static_cast<std::uint32_t>(module.StringArena().size());
     hdr.checksum32 = ComputeBamlChecksum32(module);
 
+    AeroBamlWellKnownIds wellKnown{};
+    wellKnown.strIdXKey = module.strIdXKey;
+    wellKnown.strIdKey = module.strIdKey;
+    wellKnown.strIdXName = module.strIdXName;
+    wellKnown.strIdName = module.strIdName;
+
     outBytes.clear();
-    outBytes.reserve(module.CompactPayloadBytes());
+    outBytes.reserve(module.CompactPayloadBytes(true));
 
     auto appendRaw = [&](const void* ptr, std::size_t bytes) {
         if (bytes == 0u) return;
@@ -1548,12 +1589,13 @@ void SerializeBaml(const AeroBamlModule& module, std::vector<std::uint8_t>& outB
     };
 
     appendRaw(&hdr, sizeof(hdr));
-    appendRaw(module.nodes.data(), module.nodes.size() * sizeof(BamlNodeRecord));
-    appendRaw(module.attrs.data(), module.attrs.size() * sizeof(BamlAttrRecord));
-    appendRaw(module.float4Pool.data(), module.float4Pool.size() * sizeof(BamlFloat4));
-    appendRaw(module.bindings.data(), module.bindings.size() * sizeof(BamlBindingRecord));
-    appendRaw(module.stringOffsets.data(), module.stringOffsets.size() * sizeof(std::uint32_t));
-    appendRaw(module.stringArena.data(), module.stringArena.size());
+    appendRaw(&wellKnown, sizeof(wellKnown));
+    appendRaw(module.Nodes().data(), module.Nodes().size() * sizeof(BamlNodeRecord));
+    appendRaw(module.Attrs().data(), module.Attrs().size() * sizeof(BamlAttrRecord));
+    appendRaw(module.Float4s().data(), module.Float4s().size() * sizeof(BamlFloat4));
+    appendRaw(module.Bindings().data(), module.Bindings().size() * sizeof(BamlBindingRecord));
+    appendRaw(module.StringOffsets().data(), module.StringOffsets().size() * sizeof(std::uint32_t));
+    appendRaw(module.StringArena().data(), module.StringArena().size());
 }
 
 bool DeserializeBaml(
@@ -1570,9 +1612,16 @@ bool DeserializeBaml(
         return false;
     }
 
+    const bool hasWellKnownIds = (hdr.flags & BamlHeaderFlag_HasWellKnownIds) != 0u;
+    const std::size_t headerBytes =
+        sizeof(AeroBamlFileHeader) + (hasWellKnownIds ? sizeof(AeroBamlWellKnownIds) : 0u);
+    if (size < headerBytes) {
+        return false;
+    }
+
     const std::uint64_t expectedOffsetsCount = static_cast<std::uint64_t>(hdr.stringCount) + 1ULL;
     const std::uint64_t totalBytes =
-        sizeof(AeroBamlFileHeader) +
+        headerBytes +
         static_cast<std::uint64_t>(hdr.nodeCount) * sizeof(BamlNodeRecord) +
         static_cast<std::uint64_t>(hdr.attrCount) * sizeof(BamlAttrRecord) +
         static_cast<std::uint64_t>(hdr.float4Count) * sizeof(BamlFloat4) +
@@ -1584,7 +1633,13 @@ bool DeserializeBaml(
         return false;
     }
 
+    AeroBamlWellKnownIds wellKnown{};
     std::size_t cursor = sizeof(AeroBamlFileHeader);
+    if (hasWellKnownIds) {
+        std::memcpy(&wellKnown, data + cursor, sizeof(wellKnown));
+        cursor += sizeof(wellKnown);
+    }
+
     auto readTable = [&](auto& vec, std::uint32_t count) {
         using Elem = typename std::decay_t<decltype(vec)>::value_type;
         vec.resize(count);
@@ -1600,6 +1655,7 @@ bool DeserializeBaml(
     readTable(outModule.bindings, hdr.bindingCount);
     readTable(outModule.stringOffsets, static_cast<std::uint32_t>(expectedOffsetsCount));
     readTable(outModule.stringArena, hdr.stringArenaBytes);
+    outModule.SyncViewsFromOwned();
 
     if (outModule.stringOffsets.front() != 0u ||
         outModule.stringOffsets.back() != hdr.stringArenaBytes ||
@@ -1608,18 +1664,137 @@ bool DeserializeBaml(
         return false;
     }
 
-    // Validate monotonic offsets and restore well-known attribute string IDs
-    for (std::uint32_t id = 1u; id <= hdr.stringCount; ++id) {
-        if (outModule.stringOffsets[id] < outModule.stringOffsets[id - 1u]) {
-            outModule.Clear();
-            return false;
+    if (hasWellKnownIds) {
+        for (std::uint32_t id = 1u; id <= hdr.stringCount; ++id) {
+            if (outModule.stringOffsets[id] < outModule.stringOffsets[id - 1u]) {
+                outModule.Clear();
+                return false;
+            }
         }
-        const std::string_view sv = outModule.GetString(id);
-        if (sv == "x:Key") outModule.strIdXKey = id;
-        else if (sv == "Key") outModule.strIdKey = id;
-        else if (sv == "x:Name") outModule.strIdXName = id;
-        else if (sv == "Name") outModule.strIdName = id;
+        outModule.strIdXKey = wellKnown.strIdXKey <= hdr.stringCount ? wellKnown.strIdXKey : 0u;
+        outModule.strIdKey = wellKnown.strIdKey <= hdr.stringCount ? wellKnown.strIdKey : 0u;
+        outModule.strIdXName = wellKnown.strIdXName <= hdr.stringCount ? wellKnown.strIdXName : 0u;
+        outModule.strIdName = wellKnown.strIdName <= hdr.stringCount ? wellKnown.strIdName : 0u;
+    } else {
+        for (std::uint32_t id = 1u; id <= hdr.stringCount; ++id) {
+            if (outModule.stringOffsets[id] < outModule.stringOffsets[id - 1u]) {
+                outModule.Clear();
+                return false;
+            }
+            const std::string_view sv = outModule.GetString(id);
+            if (sv == "x:Key") outModule.strIdXKey = id;
+            else if (sv == "Key") outModule.strIdKey = id;
+            else if (sv == "x:Name") outModule.strIdXName = id;
+            else if (sv == "Name") outModule.strIdName = id;
+        }
     }
+    return true;
+}
+
+bool MountZeroCopyBaml(
+    const std::uint8_t* data,
+    std::size_t size,
+    AeroBamlModule& outModule,
+    std::shared_ptr<const void> backingPin,
+    bool forceChecksumVerify) {
+    outModule.Clear();
+    if (data == nullptr || size < sizeof(AeroBamlFileHeader) ||
+        (reinterpret_cast<std::uintptr_t>(data) & 3u) != 0u) {
+        return false;
+    }
+    AeroBamlFileHeader hdr{};
+    std::memcpy(&hdr, data, sizeof(hdr));
+    if (hdr.magic != kAeroBamlMagic || hdr.version != kAeroBamlVersion) {
+        return false;
+    }
+
+    const bool hasWellKnownIds = (hdr.flags & BamlHeaderFlag_HasWellKnownIds) != 0u;
+    const std::size_t headerBytes =
+        sizeof(AeroBamlFileHeader) + (hasWellKnownIds ? sizeof(AeroBamlWellKnownIds) : 0u);
+    if (size < headerBytes) {
+        return false;
+    }
+
+    const std::uint64_t expectedOffsetsCount = static_cast<std::uint64_t>(hdr.stringCount) + 1ULL;
+    const std::uint64_t totalBytes =
+        headerBytes +
+        static_cast<std::uint64_t>(hdr.nodeCount) * sizeof(BamlNodeRecord) +
+        static_cast<std::uint64_t>(hdr.attrCount) * sizeof(BamlAttrRecord) +
+        static_cast<std::uint64_t>(hdr.float4Count) * sizeof(BamlFloat4) +
+        static_cast<std::uint64_t>(hdr.bindingCount) * sizeof(BamlBindingRecord) +
+        expectedOffsetsCount * sizeof(std::uint32_t) +
+        static_cast<std::uint64_t>(hdr.stringArenaBytes);
+
+    if (totalBytes != size || hdr.nodeCount == 0u) {
+        return false;
+    }
+
+    AeroBamlWellKnownIds wellKnown{};
+    std::size_t cursor = sizeof(AeroBamlFileHeader);
+    if (hasWellKnownIds) {
+        std::memcpy(&wellKnown, data + cursor, sizeof(wellKnown));
+        cursor += sizeof(wellKnown);
+    }
+
+    outModule.nodesView = BamlSpan<BamlNodeRecord>{
+        reinterpret_cast<const BamlNodeRecord*>(data + cursor), hdr.nodeCount};
+    cursor += static_cast<std::size_t>(hdr.nodeCount) * sizeof(BamlNodeRecord);
+
+    outModule.attrsView = BamlSpan<BamlAttrRecord>{
+        reinterpret_cast<const BamlAttrRecord*>(data + cursor), hdr.attrCount};
+    cursor += static_cast<std::size_t>(hdr.attrCount) * sizeof(BamlAttrRecord);
+
+    outModule.float4View = BamlSpan<BamlFloat4>{
+        reinterpret_cast<const BamlFloat4*>(data + cursor), hdr.float4Count};
+    cursor += static_cast<std::size_t>(hdr.float4Count) * sizeof(BamlFloat4);
+
+    outModule.bindingsView = BamlSpan<BamlBindingRecord>{
+        reinterpret_cast<const BamlBindingRecord*>(data + cursor), hdr.bindingCount};
+    cursor += static_cast<std::size_t>(hdr.bindingCount) * sizeof(BamlBindingRecord);
+
+    outModule.stringOffsetsView = BamlSpan<std::uint32_t>{
+        reinterpret_cast<const std::uint32_t*>(data + cursor),
+        static_cast<std::size_t>(expectedOffsetsCount)};
+    cursor += static_cast<std::size_t>(expectedOffsetsCount) * sizeof(std::uint32_t);
+
+    outModule.stringArenaView = BamlSpan<char>{
+        reinterpret_cast<const char*>(data + cursor), hdr.stringArenaBytes};
+
+    if (outModule.stringOffsetsView.front() != 0u ||
+        outModule.stringOffsetsView.back() != hdr.stringArenaBytes) {
+        outModule.Clear();
+        return false;
+    }
+
+    const bool skipChecksum =
+        (hdr.flags & BamlHeaderFlag_TrustedContainer) != 0u && !forceChecksumVerify;
+    if (!skipChecksum && ComputeBamlChecksum32(outModule) != hdr.checksum32) {
+        outModule.Clear();
+        return false;
+    }
+
+    if (hasWellKnownIds) {
+        outModule.strIdXKey = wellKnown.strIdXKey <= hdr.stringCount ? wellKnown.strIdXKey : 0u;
+        outModule.strIdKey = wellKnown.strIdKey <= hdr.stringCount ? wellKnown.strIdKey : 0u;
+        outModule.strIdXName = wellKnown.strIdXName <= hdr.stringCount ? wellKnown.strIdXName : 0u;
+        outModule.strIdName = wellKnown.strIdName <= hdr.stringCount ? wellKnown.strIdName : 0u;
+    } else {
+        for (std::uint32_t id = 1u; id <= hdr.stringCount; ++id) {
+            if (outModule.stringOffsetsView[id] < outModule.stringOffsetsView[id - 1u]) {
+                outModule.Clear();
+                return false;
+            }
+            const std::string_view sv = outModule.GetString(id);
+            if (sv == "x:Key") outModule.strIdXKey = id;
+            else if (sv == "Key") outModule.strIdKey = id;
+            else if (sv == "x:Name") outModule.strIdXName = id;
+            else if (sv == "Name") outModule.strIdName = id;
+        }
+    }
+
+    outModule.isZeroCopy = true;
+    outModule.mappedBytes = size;
+    outModule.backingPin = std::move(backingPin);
     return true;
 }
 

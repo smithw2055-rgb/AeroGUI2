@@ -1289,7 +1289,7 @@ public class Storyboard : DependencyObject {
         BeginCore(scope, false);
     }
 
-    internal void BeginWithCompletion(UIElement scope, Action onDone) {
+    public void BeginWithCompletion(UIElement scope, Action onDone) {
         _oneShotCompletion = onDone;
         BeginCore(scope, false);
     }

@@ -3,7 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+    xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
     mc:Ignorable="d"
     d:DesignWidth="1280" d:DesignHeight="960"
     Style="{StaticResource SampleControlStyle}"
@@ -152,7 +152,7 @@
           <ControlTemplate x:Key="RadialProgressBar" TargetType="ProgressBar">
             <Grid>
               <Ellipse Stroke="{DynamicResource Brush.Background.Normal}" StrokeThickness="12"/>
-              <Ellipse x:Name="Progress" Stroke="{TemplateBinding Foreground}" StrokeThickness="8" Margin="2" noesis:Path.TrimStart="0" noesis:Path.TrimEnd="{Binding Value, RelativeSource={RelativeSource TemplatedParent}}" RenderTransformOrigin="0.5,0.5">
+              <Ellipse x:Name="Progress" Stroke="{TemplateBinding Foreground}" StrokeThickness="8" Margin="2" aero:Path.TrimStart="0" aero:Path.TrimEnd="{Binding Value, RelativeSource={RelativeSource TemplatedParent}}" RenderTransformOrigin="0.5,0.5">
                 <Ellipse.RenderTransform>
                   <RotateTransform Angle="-90"/>
                 </Ellipse.RenderTransform>

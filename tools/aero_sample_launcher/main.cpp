@@ -48,6 +48,8 @@ void PrintUsage() {
         "  --backend <name>        Select render backend: auto|d3d11|d3d12|vk|mtl|gl|webgl2|wgpu|sw\n"
         "  --fixed-dt <sec>        Fixed simulation/animation delta time in seconds\n"
         "  --stdlib-dll <path>     Path to aerogui_stdlib DLL\n"
+        "  --pack <file.arpk>      Mount precompiled ARPK v1 resource pack (repeatable)\n"
+        "  --assembly <ext.dll>    Load Extension Assembly / Satellite Resource DLL (repeatable)\n"
         "  --stdlib-source         Fallback to stdlib source tree compilation\n"
         "  --stdlib <dir>          Path to stdlib source dir (implies --stdlib-source)\n"
         "  --profile-startup       Print startup & lazy compilation profile metrics\n"
@@ -80,6 +82,8 @@ int main(int argc, char** argv) {
     bool useStdlibDll = true;
     bool stdlibDllFlagSet = false;
     std::string stdlibDllPath;
+    std::vector<std::string> resourcePackPaths;
+    std::vector<std::string> assemblyDllPaths;
     std::string stdlibDir;
     bool profileStartup = false;
     bool enableStencilJit = false;
@@ -170,6 +174,14 @@ int main(int argc, char** argv) {
             stdlibDllPath = v;
             useStdlibDll = true;
             stdlibDllFlagSet = true;
+        } else if (arg == "--pack") {
+            const char* v = needNext(arg);
+            if (!v) return 2;
+            resourcePackPaths.emplace_back(v);
+        } else if (arg == "--assembly") {
+            const char* v = needNext(arg);
+            if (!v) return 2;
+            assemblyDllPaths.emplace_back(v);
         } else if (arg == "--stdlib-source") {
             useStdlibDll = false;
         } else if (arg == "--stdlib") {
@@ -232,6 +244,18 @@ int main(int argc, char** argv) {
     hostCfg.stencilJitHotnessThreshold = jitThreshold;
 
     aero::AeroAppHost host(hostCfg);
+    for (const auto& pp : resourcePackPaths) {
+        if (!host.MountResourcePackFile(std::filesystem::path(pp))) {
+            std::cerr << host.LastError() << "\n";
+            return 1;
+        }
+    }
+    for (const auto& ap : assemblyDllPaths) {
+        if (!host.LoadAssemblyDll(std::filesystem::path(ap))) {
+            std::cerr << host.LastError() << "\n";
+            return 1;
+        }
+    }
     host.DiscoverAssetDirectories(exeDir);
     if (!host.LoadProgramImageFile(precompiledArbc)) {
         std::cerr << host.LastError() << "\n";
@@ -288,6 +312,19 @@ int main(int argc, char** argv) {
     hostCfg.stencilJitHotnessThreshold = jitThreshold;
 
     aero::AeroAppHost host(hostCfg);
+    for (const auto& pp : resourcePackPaths) {
+        if (!host.MountResourcePackFile(std::filesystem::path(pp))) {
+            std::cerr << host.LastError() << "\n";
+            return 1;
+        }
+    }
+    for (const auto& ap : assemblyDllPaths) {
+        if (!host.LoadAssemblyDll(std::filesystem::path(ap))) {
+            std::cerr << host.LastError() << "\n";
+            return 1;
+        }
+    }
+    compileInput.referencedAssemblyDllPaths = assemblyDllPaths;
     std::string err;
     if (!host.CompileAndLoad(compileInput, &err)) {
         std::cerr << err << "\n";

@@ -3,8 +3,8 @@
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
   xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-  xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
-  xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+  xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
+  xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
   mc:Ignorable="d">
 
   <Color x:Key="BackgroundBlur.Color.MayaBlue">#63C8EA</Color>
@@ -147,7 +147,7 @@
         <Setter Property="BorderBrush" TargetName="border" Value="{StaticResource BackgroundBlur.Brush.Slider.MouseOver.Border}"/>
         <Setter Property="BorderThickness" TargetName="border" Value="0.4"/>
       </Trigger>
-      <Trigger Property="noesis:Element.IsFocusEngaged" Value="true">
+      <Trigger Property="aero:Element.IsFocusEngaged" Value="true">
         <Setter Property="Tag" TargetName="Thumb" Value="FocusEngaged"/>
       </Trigger>
     </ControlTemplate.Triggers>
@@ -162,13 +162,13 @@
     <Setter Property="LargeChange" Value="10"/>
     <Setter Property="IsMoveToPointEnabled" Value="True"/>
     <Setter Property="Template" Value="{StaticResource BackgroundBlur.Template.SliderHorizontal}"/>
-    <Setter Property="noesis:StyleInteraction.Triggers">
+    <Setter Property="tk:StyleInteraction.Triggers">
       <Setter.Value>
-        <noesis:StyleTriggerCollection>
-          <b:EventTrigger EventName="MouseEnter">
-            <noesis:SetFocusAction/>
-          </b:EventTrigger>
-        </noesis:StyleTriggerCollection>
+        <tk:StyleTriggerCollection>
+          <tk:EventTrigger EventName="MouseEnter">
+            <tk:SetFocusAction/>
+          </tk:EventTrigger>
+        </tk:StyleTriggerCollection>
       </Setter.Value>
     </Setter>
   </Style>
@@ -188,13 +188,13 @@
         </LinearGradientBrush>
       </Setter.Value>
     </Setter>
-    <Setter Property="noesis:StyleInteraction.Triggers">
+    <Setter Property="tk:StyleInteraction.Triggers">
       <Setter.Value>
-        <noesis:StyleTriggerCollection>
-          <b:EventTrigger EventName="MouseEnter">
-            <noesis:SetFocusAction/>
-          </b:EventTrigger>
-        </noesis:StyleTriggerCollection>
+        <tk:StyleTriggerCollection>
+          <tk:EventTrigger EventName="MouseEnter">
+            <tk:SetFocusAction/>
+          </tk:EventTrigger>
+        </tk:StyleTriggerCollection>
       </Setter.Value>
     </Setter>
     <Setter Property="Template">
@@ -328,13 +328,13 @@
         </LinearGradientBrush>
       </Setter.Value>
     </Setter>
-    <Setter Property="noesis:StyleInteraction.Triggers">
+    <Setter Property="tk:StyleInteraction.Triggers">
       <Setter.Value>
-        <noesis:StyleTriggerCollection>
-          <b:EventTrigger EventName="MouseEnter">
-            <noesis:SetFocusAction/>
-          </b:EventTrigger>
-        </noesis:StyleTriggerCollection>
+        <tk:StyleTriggerCollection>
+          <tk:EventTrigger EventName="MouseEnter">
+            <tk:SetFocusAction/>
+          </tk:EventTrigger>
+        </tk:StyleTriggerCollection>
       </Setter.Value>
     </Setter>
     <Setter Property="Template">

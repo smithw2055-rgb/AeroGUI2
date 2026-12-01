@@ -15,12 +15,19 @@ AeroGUI 3.0 is a **RealScript-First Visual Microkernel Architecture**. Rather th
         v                                                       v
 +-------------------------------+               +-------------------------------+
 |  Aero.UI Stdlib (RealScript)  |               |     aerogui_compiler          |
-|  - Aero.UI.Core (10 modules)  |               |  - XmlPullLexer + XamlDom     |
-|  - Controls / Shapes / Data   |               |  - XamlSchemaDef & Emitters   |
+|  - Aero.UI.Core               |               |  - XmlPullLexer + XamlDom     |
+|  - Aero.UI.Controls (Core)    |               |  - XamlSemanticSchema         |
 |  - Optional RuntimeXaml       |               |  - CSharpCompatLowerer        |
-|  - Workbench / EditorKit      |               |  - StdlibModulePack / DLL     |
-+---------------+---------------+               +---------------+---------------+
-                | Declarative FFI (Aero.Native::*)              |
++---------------+---------------+               |  - Package (.aeropkg) Builder |
+                ^                               +---------------+---------------+
+                |                                               ^
++---------------+-----------------------------------------------+
+|  Official & 3rd-Party Control Packages (.aeropkg / DLL)       |
+|  - Aero.UI.Toolkit (Behaviors, Navigation, Media, Rive, D&D)  |
+|  - Aero.UI.Workbench (Docking, PropertyGrid, CodeEditor, ...) |
+|  - Custom / 3rd-Party Packages (aero-package.json, SemVer)    |
++---------------+-----------------------------------------------+
+                | Declarative FFI (Aero.Native::*)
                 v                                               v
 +-----------------------------------+       +-----------------------------------+
 |  aerogui_app_runtime (/GR-)       | <---- |  aerogui_app_dev_host (optional)  |

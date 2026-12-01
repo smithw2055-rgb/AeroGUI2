@@ -213,6 +213,10 @@ struct GlFunctionTable {
         AeroGLsizei count,
         AeroGLenum type,
         const void* indices) = nullptr;
+    void (AERO_GL_APIENTRY *DrawArrays)(
+        AeroGLenum mode,
+        AeroGLint first,
+        AeroGLsizei count) = nullptr;
     void (AERO_GL_APIENTRY *ReadPixels)(
         AeroGLint x,
         AeroGLint y,
@@ -311,8 +315,50 @@ struct GlFunctionTable {
         AeroGLsizei count,
         const AeroGLuint* value) = nullptr;
 
+    // Optional stencil & renderbuffer entry points for GPU vector/stencil path rendering
+    void (AERO_GL_APIENTRY *ColorMask)(
+        AeroGLboolean red,
+        AeroGLboolean green,
+        AeroGLboolean blue,
+        AeroGLboolean alpha) = nullptr;
+    void (AERO_GL_APIENTRY *ClearStencil)(AeroGLint s) = nullptr;
+    void (AERO_GL_APIENTRY *StencilFuncSeparate)(
+        AeroGLenum face,
+        AeroGLenum func,
+        AeroGLint ref,
+        AeroGLuint mask) = nullptr;
+    void (AERO_GL_APIENTRY *StencilOpSeparate)(
+        AeroGLenum face,
+        AeroGLenum sfail,
+        AeroGLenum dpfail,
+        AeroGLenum dppass) = nullptr;
+    void (AERO_GL_APIENTRY *StencilMaskSeparate)(
+        AeroGLenum face,
+        AeroGLuint mask) = nullptr;
+    void (AERO_GL_APIENTRY *GenRenderbuffers)(AeroGLsizei n, AeroGLuint* renderbuffers) = nullptr;
+    void (AERO_GL_APIENTRY *DeleteRenderbuffers)(AeroGLsizei n, const AeroGLuint* renderbuffers) = nullptr;
+    void (AERO_GL_APIENTRY *BindRenderbuffer)(AeroGLenum target, AeroGLuint renderbuffer) = nullptr;
+    void (AERO_GL_APIENTRY *RenderbufferStorage)(
+        AeroGLenum target,
+        AeroGLenum internalformat,
+        AeroGLsizei width,
+        AeroGLsizei height) = nullptr;
+    void (AERO_GL_APIENTRY *FramebufferRenderbuffer)(
+        AeroGLenum target,
+        AeroGLenum attachment,
+        AeroGLenum renderbuffertarget,
+        AeroGLuint renderbuffer) = nullptr;
+
     [[nodiscard]] bool IsComplete() const noexcept;
     [[nodiscard]] bool HasFramebufferSupport() const noexcept;
+    [[nodiscard]] bool HasStencilSupport() const noexcept {
+        return DrawArrays != nullptr &&
+               ColorMask != nullptr &&
+               ClearStencil != nullptr &&
+               StencilFuncSeparate != nullptr &&
+               StencilOpSeparate != nullptr &&
+               StencilMaskSeparate != nullptr;
+    }
 };
 
 [[nodiscard]] bool LoadDynamicGlFunctionTable(

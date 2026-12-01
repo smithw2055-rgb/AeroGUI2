@@ -41,7 +41,6 @@ void PopulateEmscriptenGles3Table(GlFunctionTable& t) noexcept {
     t.BlendFuncSeparate = [](AeroGLenum srgb, AeroGLenum drgb, AeroGLenum sa, AeroGLenum da) {
         glBlendFuncSeparate(srgb, drgb, sa, da);
     };
-    t.BlendEquation = [](AeroGLenum mode) { glBlendEquation(mode); };
     t.BlendEquationSeparate = [](AeroGLenum modeRgb, AeroGLenum modeAlpha) {
         glBlendEquationSeparate(modeRgb, modeAlpha);
     };
@@ -98,6 +97,31 @@ void PopulateEmscriptenGles3Table(GlFunctionTable& t) noexcept {
     t.PixelStorei = [](AeroGLenum pname, AeroGLint param) { glPixelStorei(pname, param); };
     t.DrawElements = [](AeroGLenum mode, AeroGLsizei count, AeroGLenum type, const void* indices) {
         glDrawElements(mode, count, type, indices);
+    };
+    t.DrawArrays = [](AeroGLenum mode, AeroGLint first, AeroGLsizei count) {
+        glDrawArrays(mode, first, count);
+    };
+    t.ColorMask = [](AeroGLboolean r, AeroGLboolean g, AeroGLboolean b, AeroGLboolean a) {
+        glColorMask(r, g, b, a);
+    };
+    t.ClearStencil = [](AeroGLint s) { glClearStencil(s); };
+    t.StencilFuncSeparate = [](AeroGLenum face, AeroGLenum func, AeroGLint ref, AeroGLuint mask) {
+        glStencilFuncSeparate(face, func, ref, mask);
+    };
+    t.StencilOpSeparate = [](AeroGLenum face, AeroGLenum sfail, AeroGLenum dpfail, AeroGLenum dppass) {
+        glStencilOpSeparate(face, sfail, dpfail, dppass);
+    };
+    t.StencilMaskSeparate = [](AeroGLenum face, AeroGLuint mask) {
+        glStencilMaskSeparate(face, mask);
+    };
+    t.GenRenderbuffers = [](AeroGLsizei n, AeroGLuint* rbos) { glGenRenderbuffers(n, rbos); };
+    t.DeleteRenderbuffers = [](AeroGLsizei n, const AeroGLuint* rbos) { glDeleteRenderbuffers(n, rbos); };
+    t.BindRenderbuffer = [](AeroGLenum target, AeroGLuint rbo) { glBindRenderbuffer(target, rbo); };
+    t.RenderbufferStorage = [](AeroGLenum target, AeroGLenum internalFmt, AeroGLsizei w, AeroGLsizei h) {
+        glRenderbufferStorage(target, internalFmt, w, h);
+    };
+    t.FramebufferRenderbuffer = [](AeroGLenum target, AeroGLenum attachment, AeroGLenum rboTarget, AeroGLuint rbo) {
+        glFramebufferRenderbuffer(target, attachment, rboTarget, rbo);
     };
     t.ReadPixels = [](AeroGLint x, AeroGLint y, AeroGLsizei w, AeroGLsizei h, AeroGLenum fmt, AeroGLenum type, void* data) {
         glReadPixels(x, y, w, h, fmt, type, data);

@@ -77,6 +77,12 @@ enum CommandPageFlags : std::uint32_t {
     CommandPageFlag_HasPerspective3D = 1u << 1u,
     CommandPageFlag_CustomShader = 1u << 2u,
     CommandPageFlag_UsesImageTexture = 1u << 3u,
+    CommandPageFlag_TriangleList = 1u << 4u,
+    CommandPageFlag_HasStencilOp = 1u << 5u,
+    CommandPageFlag_StencilModeShift = 8u,
+    CommandPageFlag_StencilModeMask = 0x0Fu << 8u,
+    CommandPageFlag_StencilClipMaskShift = 16u,
+    CommandPageFlag_StencilClipMaskMask = 0xFFu << 16u,
 };
 
 struct CommandPageHeader {
@@ -102,6 +108,15 @@ struct CommandPageHeader {
     constexpr void SetBlendMode(std::uint32_t bm) noexcept { blendMode = bm; }
     [[nodiscard]] constexpr std::uint32_t CustomBrushId() const noexcept { return customBrushId; }
     constexpr void SetCustomBrushId(std::uint32_t id) noexcept { customBrushId = id; }
+    [[nodiscard]] constexpr bool IsTriangleList() const noexcept {
+        return (flags & CommandPageFlag_TriangleList) != 0u;
+    }
+    [[nodiscard]] constexpr StencilBatchMode StencilMode() const noexcept {
+        return static_cast<StencilBatchMode>((flags & CommandPageFlag_StencilModeMask) >> CommandPageFlag_StencilModeShift);
+    }
+    [[nodiscard]] constexpr std::uint8_t StencilClipMask() const noexcept {
+        return static_cast<std::uint8_t>((flags & CommandPageFlag_StencilClipMaskMask) >> CommandPageFlag_StencilClipMaskShift);
+    }
 };
 
 struct CustomBrushBatchState {
@@ -581,6 +596,27 @@ public:
 
     void SetUseGpuCustomShaders(bool enabled) noexcept { useGpuCustomShaders_ = enabled; }
     [[nodiscard]] bool UseGpuCustomShaders() const noexcept { return useGpuCustomShaders_; }
+    void SetUseGpuVectorStencil(bool enabled) noexcept { useGpuVectorStencil_ = enabled; }
+    [[nodiscard]] bool UseGpuVectorStencil() const noexcept { return useGpuVectorStencil_; }
+
+    void SetActiveStencilState(StencilBatchMode mode, std::uint8_t clipMask = 0u) noexcept {
+        if (activeStencilMode_ != mode || activeStencilClipMask_ != clipMask) {
+            activeStencilMode_ = mode;
+            activeStencilClipMask_ = clipMask;
+            coalesceBarrierPage_ = pages_.size();
+        }
+    }
+    [[nodiscard]] StencilBatchMode ActiveStencilMode() const noexcept { return activeStencilMode_; }
+    [[nodiscard]] std::uint8_t ActiveStencilClipMask() const noexcept { return activeStencilClipMask_; }
+
+    // Allocate GPU triangle-list vertices (pre-transformed by world2D/world3D) for stencil path fills
+    std::uint32_t AllocateStencilTriangleListNodes(
+        const Point* xyVerts,
+        std::size_t vertCount,
+        const Matrix2D& world2D,
+        const Matrix4x4& world3D,
+        bool hasPerspective3D,
+        const void* owner = nullptr);
 
     // Allocate a 4-vertex analytical SDF radial arc / ring / gauge quad (0 CPU tessellation)
     std::uint32_t AllocateRadialArcNode(
@@ -761,7 +797,8 @@ private:
         const Rect& clipRect,
         bool clipActive,
         std::uint32_t textureId = 0u,
-        std::uint32_t customBrushId = 0u);
+        std::uint32_t customBrushId = 0u,
+        bool isTriangleList = false);
     float* EnsureWritablePageClipW(std::size_t pageIndex);
     void WriteQuadVertices(RenderNodeDescriptor& node) noexcept;
     void ZeroOutNodeVertices(RenderNodeDescriptor& node) noexcept;
@@ -822,6 +859,8 @@ private:
     Rect activeLocal3DClipRect_{};
     Matrix2D activeLocal3DClipRefWorld2D_{};
     BlendingMode activeBlendMode_ = BlendingMode::Normal;
+    StencilBatchMode activeStencilMode_ = StencilBatchMode::None;
+    std::uint8_t activeStencilClipMask_ = 0u;
     std::vector<CommandPage> pages_;
     std::vector<Rect> pageScreenBounds_;
     std::vector<std::uint8_t> pageBoundsState_;
@@ -852,6 +891,7 @@ private:
     std::vector<BlurLayerSpan> blurLayerSpans_;
     std::vector<CustomBrushBatchState> customBrushStates_;
     bool useGpuCustomShaders_ = true;
+    bool useGpuVectorStencil_ = false;
     std::unordered_map<std::uint32_t, StandaloneTextRunRecord> standaloneTextRuns_;
     mutable std::atomic<bool> preCachedGlyphsReady_{false};
     mutable std::mutex preCachedGlyphsMutex_;

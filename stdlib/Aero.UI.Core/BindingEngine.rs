@@ -1557,6 +1557,29 @@ public static class BindingEngine {
     internal static bool _inFlushPass = false;
     internal static bool _inSubtreeFlush = false;
     internal static bool _inPushWave = false;
+
+    public static bool InFlushPass { get { return _inFlushPass; } }
+    public static int CurNativeVmEpoch { get { return _curNativeVmEpoch; } }
+    public static int CurManagedVmEpoch { get { return _curManagedVmEpoch; } }
+    public static int CurLayoutSizeEpoch { get { return _curLayoutSizeEpoch; } }
+    public static bool CanUseFastElementPropEpoch(UIElement el, string prop) {
+        return BindingEntry.CanUseFastElementPropEpoch(el, prop);
+    }
+    public static int GetFastElementEpoch(UIElement el, string prop) {
+        return BindingEntry.GetFastElementEpoch(el, prop);
+    }
+    public static UIElement FindElementScoped(UIElement host, string elementName) {
+        return BindingEntry.FindElementScoped(host, elementName);
+    }
+    public static DependencyObject EvaluateStandaloneBinding(UIElement associatedObject, Binding b) {
+        return BindingEntry.EvaluateStandaloneBinding(associatedObject, b);
+    }
+    public static UIElement StepAncestor(UIElement cur) {
+        return BindingEntry.StepAncestor(cur);
+    }
+    public static bool MatchesAncestorType(UIElement anc, string typeName) {
+        return BindingEntry.MatchesAncestorType(anc, typeName);
+    }
     private static int _lastCompactDisposeEpoch = -1;
     private static int _structEpoch = 1;
     private static bool _hasFlushSnapshot = false;
@@ -1712,7 +1735,7 @@ public static class BindingEngine {
         }
     }
 
-    internal static void MarkFlushDirty() {
+    public static void MarkFlushDirty() {
         _flushPassDirty = true;
     }
 

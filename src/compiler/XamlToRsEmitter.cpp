@@ -682,6 +682,8 @@ namespace aero::xaml_detail {
 
 [[nodiscard]] bool IsIgnoredExternalClrNamespace(std::string_view ns) {
     return ns.empty() ||
+           ns == "AeroGUIExtensions" ||
+           ns == "Aero.GUI.Extensions" ||
            aero::str::StartsWith(ns, "System") ||
            aero::str::StartsWith(ns, "Microsoft") ||
            aero::str::StartsWith(ns, "Windows") ||
@@ -734,6 +736,7 @@ void ExpandControlHierarchy(std::unordered_set<std::string>& usedTypes) {
 }
 
 [[nodiscard]] XamlEmitResult XamlEmitter::Run(std::string_view xamlContent) {
+    ScopedXamlSemanticSchema semanticScope(opts_.semanticSchema.get());
     hasErrors_ = false;
     XamlEmitResult res;
     res.generatedFilePath = MakeGeneratedRsPath(opts_.xamlPath);
@@ -1237,11 +1240,15 @@ static std::string NormalizeCursorKindLiteral(std::string_view raw) {
     if (!typedExpr.empty() && typedExpr.front() == '"') {
         return "DependencyObject.BoxString(" + std::string(typedExpr) + ")";
     }
-    if (const char* enumType = LookupEnumType(propName)) {
-        if (std::string_view(enumType) == "CursorKind") {
+    const std::string semEnumType = LookupXamlEnumTypeFor(targetType, propName);
+    if (!semEnumType.empty()) {
+        if (semEnumType == "CursorKind") {
             return "DependencyObject.BoxInt(UIElement.CursorKindToInt(" + std::string(typedExpr) + "))";
         }
-        return "DependencyObject.BoxInt(EnumConvert.ToInt(" + std::string(typedExpr) + "))";
+        if (LookupEnumType(propName) != nullptr) {
+            return "DependencyObject.BoxInt(EnumConvert.ToInt(" + std::string(typedExpr) + "))";
+        }
+        return "DependencyObject.BoxInt((int)(" + std::string(typedExpr) + "))";
     }
     if (typedExpr == "true" || typedExpr == "false") {
         return "DependencyObject.BoxBool(" + std::string(typedExpr) + ")";
@@ -1285,12 +1292,21 @@ void XamlEmitter::EmitSetterInto(
         return;
     }
     // StyleInteraction.Triggers -> Style.AddBehaviorTrigger(...)
-    if (pAttr->value == "noesis:StyleInteraction.Triggers" ||
+    if (pAttr->value == "aero:StyleInteraction.Triggers" ||
+        pAttr->value == "noesis:StyleInteraction.Triggers" ||
         aero::str::EndsWith(pAttr->value, "StyleInteraction.Triggers")) {
+        if (const std::size_t colon = pAttr->value.find(':'); colon != std::string::npos) {
+            const std::string pfx = pAttr->value.substr(0u, colon);
+            if (const auto it = prefixToNamespace_.find(pfx); it != prefixToNamespace_.end()) {
+                MaybeImportClrNamespace(it->second);
+            }
+        }
         if (const auto* valEl = setterNode.FindPropertyElement("Setter", "Value")) {
             for (const auto& c : valEl->children) {
+                (void)ResolveElementType(*c);
                 if (c->localName == "StyleTriggerCollection") {
                     for (const auto& trig : c->children) {
+                        (void)ResolveElementType(*trig);
                         const std::string tv = EmitBehaviorTriggerObject(*trig, {}, dictVar, out, indent);
                         if (!tv.empty()) {
                             Indent(out, indent);
@@ -1313,7 +1329,9 @@ void XamlEmitter::EmitSetterInto(
     if (propName.empty()) {
         return;
     }
-    if (propName == "noesis:RichText.Text" || propName == "RichText.Text") {
+    if (propName == "RichText.Text" || aero::str::EndsWith(propName, ":RichText.Text")) {
+        MaybeImportPrefixedType(propName);
+        MaybeImportClrNamespace("Aero.UI.Toolkit");
         propName = "RichText.Text";
         Indent(out, indent);
         out << "RichText.Register();\n";
@@ -1976,7 +1994,7 @@ void XamlEmitter::EmitTriggerCollectionInto(
             ext.kind == MarkupExtensionKind::DynamicResource) {
             const std::string key = ResolveResourceKeyFromExtension(ext);
             if (!key.empty()) {
-                if (IsBrushProperty(propName)) {
+                if (IsXamlBrushPropertyFor(targetType, propName)) {
                     return "(Brush)" + LookupResourceExpr(key, dictVar);
                 }
                 if (propName == "Style" || propName == "ItemContainerStyle") {
@@ -2029,11 +2047,21 @@ void XamlEmitter::EmitTriggerCollectionInto(
         return EscapeRsString(rawVal);
     }
 
-    if (const char* enumType = LookupEnumType(propName)) {
-        if (std::string_view(enumType) == "CursorKind") {
+    const std::string semEnumType = LookupXamlEnumTypeFor(targetType, propName);
+    if (!semEnumType.empty()) {
+        if (semEnumType == "CursorKind") {
             return "CursorKind." + NormalizeCursorKindLiteral(rawVal);
         }
-        return std::string(enumType) + "." + std::string(aero::str::Trim(rawVal));
+        return semEnumType + "." + std::string(aero::str::Trim(rawVal));
+    }
+    if (IsXamlBrushPropertyFor(targetType, propName)) {
+        return "new SolidColorBrush(" + EscapeRsString(ResolveColorHexOrString(rawVal)) + ")";
+    }
+    if (IsXamlThicknessPropertyFor(targetType, propName)) {
+        return FormatThicknessExpr(rawVal);
+    }
+    if (IsXamlCornerRadiusPropertyFor(targetType, propName)) {
+        return FormatCornerRadiusExpr(rawVal);
     }
     if (IsBoolPropertyFor(targetType, propName, rawVal)) {
         return aero::str::EqualsIgnoreCase(aero::str::Trim(rawVal), "True") ? "true" : "false";
@@ -2345,7 +2373,9 @@ void XamlEmitter::EmitPropertyAttributeOrBinding(
             propName = "Stroke";
         } else if (aero::str::EndsWith(propName, "Text.StrokeThickness")) {
             propName = "StrokeThickness";
-        } else if (propName == "noesis:RichText.Text" || propName == "RichText.Text") {
+        } else if (propName == "RichText.Text" || aero::str::EndsWith(propName, ":RichText.Text")) {
+            MaybeImportPrefixedType(propName);
+            MaybeImportClrNamespace("Aero.UI.Toolkit");
             propName = "RichText.Text";
             Indent(out, indent);
             out << "RichText.Register();\n";
@@ -2368,14 +2398,16 @@ void XamlEmitter::EmitPropertyAttributeOrBinding(
             }
         }
     }
-    if (propName == "noesis:Loc.Source" || propName == "Loc.Source") {
+    if (propName == "Loc.Source" || aero::str::EndsWith(propName, ":Loc.Source")) {
         propName = "Loc.Source";
         EmitSiblingLanguageDictionaries(out, indent);
     }
-    if (propName == "noesis:TransitionContentPresenter.Enter" ||
-        propName == "TransitionContentPresenter.Enter" ||
-        propName == "noesis:TransitionContentPresenter.Exit" ||
-        propName == "TransitionContentPresenter.Exit") {
+    if (propName == "TransitionContentPresenter.Enter" ||
+        aero::str::EndsWith(propName, ":TransitionContentPresenter.Enter") ||
+        propName == "TransitionContentPresenter.Exit" ||
+        aero::str::EndsWith(propName, ":TransitionContentPresenter.Exit")) {
+        MaybeImportPrefixedType(propName);
+        MaybeImportClrNamespace("Aero.UI.Toolkit");
         const bool isEnter = aero::str::EndsWith(propName, ".Enter");
         std::string key;
         if (LooksLikeMarkupExtension(rawVal)) {
@@ -2534,8 +2566,8 @@ void XamlEmitter::EmitPropertyAttributeOrBinding(
         }
     }
 
-    // Events (`Click="Handler"`)
-    if (IsEventAttribute(propName)) {
+    // Events (`Click="Handler"` or semantic custom control events)
+    if (IsXamlEventAttributeFor(targetType, propName)) {
         if (inPartialClass_) {
             Indent(out, indent);
             out << targetVar << "." << propName << " += this." << aero::str::Trim(rawVal) << ";\n";
@@ -2630,9 +2662,25 @@ void XamlEmitter::EmitPropertyAttributeOrBinding(
         return;
     }
     if (aero::str::EndsWith(propName, "RiveControl.Source")) {
+        MaybeImportPrefixedType(propName);
         Indent(out, indent);
         out << "RiveControl.SetSource(" << targetVar << ", " << EscapeRsString(rawVal) << ");\n";
         return;
+    }
+    if (const std::size_t dotPos = propName.rfind('.');
+        dotPos != std::string_view::npos && ActiveXamlSemanticSchema() != nullptr) {
+        std::string_view ownerPart = propName.substr(0u, dotPos);
+        const std::string_view attachedProp = propName.substr(dotPos + 1u);
+        MaybeImportPrefixedType(ownerPart);
+        if (const std::size_t col = ownerPart.rfind(':'); col != std::string_view::npos) {
+            ownerPart = ownerPart.substr(col + 1u);
+        }
+        if (const auto* setterInfo = ActiveXamlSemanticSchema()->FindAttachedSetter(ownerPart, attachedProp)) {
+            Indent(out, indent);
+            out << ownerPart << ".Set" << attachedProp << "(" << targetVar << ", "
+                << FormatTypedValueLiteral(attachedProp, rawVal, dictVar, ownerPart) << ");\n";
+            return;
+        }
     }
 
     // Content & Header use typed overloads on Aero.UI controls (`RS5151` safe)
@@ -3343,6 +3391,13 @@ void XamlEmitter::EmitElementBody(
             EmitVisualStateGroups(*propNode, targetVar, dictVar, out, indent);
             continue;
         }
+        if (!propNode->prefix.empty() && aero::str::StartsWith(propNode->namespaceUri, "clr-namespace:")) {
+            MaybeImportClrNamespace(ExtractClrNamespace(propNode->namespaceUri));
+        } else if (!propNode->prefix.empty()) {
+            if (const auto it = prefixToNamespace_.find(propNode->prefix); it != prefixToNamespace_.end()) {
+                MaybeImportClrNamespace(it->second);
+            }
+        }
         if (propKey == "Interaction.Triggers") {
             EmitInteractionTriggers(*propNode, targetVar, dictVar, out, indent);
             continue;
@@ -3389,7 +3444,7 @@ void XamlEmitter::EmitElementBody(
                 continue;
             }
         }
-        if (IsBrushProperty(shortProp) && !propNode->children.empty()) {
+        if (IsXamlBrushPropertyFor(resolvedTypeName, shortProp) && !propNode->children.empty()) {
             const auto& brushChild = *propNode->children.front();
             const std::string bVar = EmitBrushObject(
                 brushChild, shortProp, dictVar, out, indent);
@@ -3781,7 +3836,15 @@ void XamlEmitter::EmitElementBody(
         const std::string childVar = EmitConstructedElement(
             *ch, xDataType, dictVar, currentXamlPath, out, indent, explicitBindSourceVar);
         Indent(out, indent);
-        if (IsItemsControlType(resolvedTypeName)) {
+        const XamlSemanticTypeInfo* semTargetInfo =
+            ActiveXamlSemanticSchema() != nullptr ? ActiveXamlSemanticSchema()->FindType(resolvedTypeName) : nullptr;
+        if (semTargetInfo != nullptr && !semTargetInfo->contentProperty.empty() &&
+            semTargetInfo->contentProperty != "Content" &&
+            semTargetInfo->contentProperty != "Items" &&
+            semTargetInfo->contentProperty != "Children" &&
+            semTargetInfo->properties.count(semTargetInfo->contentProperty) > 0u) {
+            out << targetVar << "." << semTargetInfo->contentProperty << " = " << childVar << ";\n";
+        } else if (IsItemsControlType(resolvedTypeName)) {
             out << targetVar << ".AddItem(" << childVar << ");\n";
         } else if (IsContentControlType(resolvedTypeName)) {
             out << targetVar << ".SetContent(" << childVar << ");\n";
@@ -3981,6 +4044,7 @@ void XamlEmitter::EmitInputBindings(
     std::string_view dictVar, 
     std::ostringstream& out, 
     int indent) {
+    (void)ResolveElementType(act);
     const std::string av = FreshVar("act");
     std::string targetName;
     if (const auto* tn = act.FindAttribute("TargetName")) targetName = tn->value;
@@ -4226,6 +4290,7 @@ void XamlEmitter::EmitInputBindings(
     std::string_view dictVar, 
     std::ostringstream& out, 
     int indent) {
+    (void)ResolveElementType(trig);
     const std::string tv = FreshVar("btrig");
     if (trig.localName == "EventTrigger" || trig.localName == "TimerTrigger") {
         std::string evName = "Loaded";
@@ -4414,6 +4479,7 @@ void XamlEmitter::EmitInteractionBehaviors(
     std::ostringstream& out, 
     int indent) {
     for (const auto& beh : behNode.children) {
+        (void)ResolveElementType(*beh);
         if (beh->localName == "MouseDragElementBehavior") {
             const std::string bv = FreshVar("beh");
             Indent(out, indent);

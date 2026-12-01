@@ -2724,12 +2724,38 @@ void TestInteractiveMenu3D(aero::rs_comp::CompilerSession& session, std::uint32_
     }
     MaybeDumpScreenshot(host, "menu3d_main.ppm", 1280u, 720u);
 
-    // 2. Navigate to Start -> StartMenu (Casual/Normal/Expert badges + Back/Esc)
+    // 2. Navigate to Start -> StartMenu (verify FadeOut exit + FadeIn enter transitions, Casual/Normal/Expert badges + Back/Esc)
     float sx = 0.0f, sy = 0.0f;
     if (RequireNodeCenter(host, "Start", sx, sy)) {
+        const aero::VisualNodeId mainContentRootId = host.FindVisualByOwnerName("ContentRoot");
+        const aero::VisualNode* mainCr0 = mainContentRootId.IsValid() ? host.World().GetNode(mainContentRootId) : nullptr;
+        Require(mainCr0 && mainCr0->layout.opacity > 0.95f,
+            "Menu3D MainMenu ContentRoot should start opaque before navigating to Start");
+
         host.InjectClick(sx, sy);
-        for (int f = 0; f < 65; ++f) {
-            host.StepFrame(1.0f / 60.0f, f == 64);
+        // Step 12 frames (0.2s into 0.6s FadeOut): MainMenu must still be mounted and actively fading/sliding out
+        for (int f = 0; f < 12; ++f) {
+            host.StepFrame(1.0f / 60.0f, f == 11);
+        }
+        const aero::VisualNode* mainCrMid = mainContentRootId.IsValid() ? host.World().GetNode(mainContentRootId) : nullptr;
+        Require(host.FindVisualByOwnerName("Start").IsValid() &&
+                !host.FindVisualByOwnerName("Casual").IsValid() &&
+                mainCrMid && mainCrMid->layout.opacity < 0.90f && mainCrMid->transform2D.tx < -30.0f,
+            "Menu3D navigating to Start must play MainMenu FadeOut exit transition before switching content");
+
+        // Step 28 more frames (total 0.67s: right after 0.6s FadeOut finishes and StartMenu 0.3s FadeIn begins)
+        for (int f = 0; f < 28; ++f) {
+            host.StepFrame(1.0f / 60.0f, f == 27);
+        }
+        const aero::VisualNodeId startContentRootId = host.FindVisualByOwnerName("ContentRoot");
+        const aero::VisualNode* startCrMid = startContentRootId.IsValid() ? host.World().GetNode(startContentRootId) : nullptr;
+        Require(host.FindVisualByOwnerName("Casual").IsValid() &&
+                startCrMid && (startCrMid->layout.opacity < 0.98f || std::fabs(startCrMid->transform2D.tx) > 20.0f),
+            "Menu3D StartMenu should play FadeIn enter transition after MainMenu FadeOut completes");
+
+        // Finish StartMenu FadeIn
+        for (int f = 0; f < 30; ++f) {
+            host.StepFrame(1.0f / 60.0f, f == 29);
         }
         float cx = 0.0f, cy = 0.0f, nx = 0.0f, ny = 0.0f;
         Require(RequireNodeCenter(host, "Casual", cx, cy), "Menu3D StartMenu Casual button missing");
@@ -2756,9 +2782,18 @@ void TestInteractiveMenu3D(aero::rs_comp::CompilerSession& session, std::uint32_
 
         float bx = 0.0f, by = 0.0f;
         if (RequireNodeCenter(host, "Back", bx, by)) {
+            const aero::VisualNodeId startCrExitId = host.FindVisualByOwnerName("ContentRoot");
             host.InjectClick(bx, by);
-            for (int f = 0; f < 65; ++f) {
-                host.StepFrame(1.0f / 60.0f, f == 64);
+            // Step 12 frames (0.2s into StartMenu 0.6s FadeOut): StartMenu must still be fading out
+            for (int f = 0; f < 12; ++f) {
+                host.StepFrame(1.0f / 60.0f, f == 11);
+            }
+            const aero::VisualNode* startCrExitMid = startCrExitId.IsValid() ? host.World().GetNode(startCrExitId) : nullptr;
+            Require(host.FindVisualByOwnerName("Casual").IsValid() &&
+                    startCrExitMid && startCrExitMid->layout.opacity < 0.90f,
+                "Menu3D Back from StartMenu must play StartMenu FadeOut exit transition before returning to MainMenu");
+            for (int f = 0; f < 58; ++f) {
+                host.StepFrame(1.0f / 60.0f, f == 57);
             }
         }
         Require(host.FindVisualByOwnerName("Settings").IsValid(),
@@ -3086,6 +3121,86 @@ void TestInteractiveGallery(aero::rs_comp::CompilerSession& session) {
         "Gallery SelectorTree should be visible on screen (x=" + std::to_string(treeVp.x) +
         ", w=" + std::to_string(treeVp.width) + ")");
 
+    // Verify top-right ThemeColorPicker and ThemeAccentPicker indicator circles show current Theme/Accent colors
+    {
+        auto findPickerSwatchEllipse = [&](std::string_view pickerName) -> const aero::VisualNode* {
+            const aero::VisualNodeId pickerId = host.FindVisualByOwnerName(pickerName);
+            if (!pickerId.IsValid()) { return nullptr; }
+            std::vector<aero::VisualNodeId> q{pickerId};
+            for (std::size_t qi = 0u; qi < q.size(); ++qi) {
+                const aero::VisualNode* n = host.World().GetNode(q[qi]);
+                if (!n) { continue; }
+                if (n->kind == aero::VisualKind::Vector &&
+                    std::fabs(n->layout.layoutRect.width - 24.0f) < 0.5f &&
+                    std::fabs(n->layout.layoutRect.height - 24.0f) < 0.5f) {
+                    return n;
+                }
+                for (aero::VisualNodeId ch : n->children) {
+                    q.push_back(ch);
+                }
+            }
+            return nullptr;
+        };
+
+        const aero::VisualNode* themeSwatch = findPickerSwatchEllipse("ThemeColorPicker");
+        const aero::VisualNode* accentSwatch = findPickerSwatchEllipse("ThemeAccentPicker");
+        Require(themeSwatch != nullptr && accentSwatch != nullptr,
+            "Gallery ThemeColorPicker/ThemeAccentPicker 24x24 indicator Ellipse missing");
+        if (themeSwatch && accentSwatch) {
+            // Default Light (#FFF6F7F8 -> 0xFFF8F7F6) & Blue (#FF1098DF -> 0xFFDF9810)
+            Require(themeSwatch->Vector().fillRgba == 0xFFF8F7F6u,
+                "Gallery ThemeColorPicker indicator Ellipse should start filled with Light (#FFF6F7F8)");
+            Require(accentSwatch->Vector().fillRgba == 0xFFDF9810u,
+                "Gallery ThemeAccentPicker indicator Ellipse should start filled with Blue (#FF1098DF)");
+
+            std::vector<std::uint8_t> headerFrame;
+            Require(host.RenderHeadlessRgba(1280u, 800u, headerFrame), "Gallery initial header render failed");
+            const aero::Rect tVp = NodeViewportBounds(*themeSwatch);
+            const aero::Rect aVp = NodeViewportBounds(*accentSwatch);
+            const int tx = std::clamp(static_cast<int>(tVp.x + tVp.width * 0.5f), 0, 1279);
+            const int ty = std::clamp(static_cast<int>(tVp.y + tVp.height * 0.5f), 0, 799);
+            const int ax = std::clamp(static_cast<int>(aVp.x + aVp.width * 0.5f), 0, 1279);
+            const int ay = std::clamp(static_cast<int>(aVp.y + aVp.height * 0.5f), 0, 799);
+            const std::size_t tOff = (static_cast<std::size_t>(ty) * 1280u + static_cast<std::size_t>(tx)) * 4u;
+            const std::size_t aOff = (static_cast<std::size_t>(ay) * 1280u + static_cast<std::size_t>(ax)) * 4u;
+            Require(headerFrame[tOff] > 220u && headerFrame[tOff + 1u] > 220u && headerFrame[tOff + 2u] > 220u,
+                "Gallery ThemeColorPicker indicator circle center pixel should render Light theme color");
+            Require(headerFrame[aOff + 2u] > 180u && headerFrame[aOff] < 50u,
+                "Gallery ThemeAccentPicker indicator circle center pixel should render Blue accent color");
+
+            // Switch theme dynamically via ComboBox selection (Dark=0, Red=0) and verify indicator circles update, then restore (Light=1, Blue=2)
+            const aero::VisualNode* tcpNode = host.World().GetNode(host.FindVisualByOwnerName("ThemeColorPicker"));
+            const aero::VisualNode* tapNode = host.World().GetNode(host.FindVisualByOwnerName("ThemeAccentPicker"));
+            Require(tcpNode && tapNode &&
+                    host.InvokeScriptMethod(
+                        tcpNode->scriptOwner,
+                        "NotifyItemClicked",
+                        {aero::UnifiedValue{aero::rs_rt::NullObject{}}, aero::UnifiedValue{std::int64_t{0}}, aero::UnifiedValue{std::int64_t{0}}}) &&
+                    host.InvokeScriptMethod(
+                        tapNode->scriptOwner,
+                        "NotifyItemClicked",
+                        {aero::UnifiedValue{aero::rs_rt::NullObject{}}, aero::UnifiedValue{std::int64_t{0}}, aero::UnifiedValue{std::int64_t{0}}}),
+                "Gallery ThemeColorPicker/ThemeAccentPicker NotifyItemClicked(0) failed");
+            host.StepFrame(1.0f / 60.0f, true);
+            const aero::VisualNode* themeSwatchDark = findPickerSwatchEllipse("ThemeColorPicker");
+            const aero::VisualNode* accentSwatchRed = findPickerSwatchEllipse("ThemeAccentPicker");
+            Require(themeSwatchDark && themeSwatchDark->Vector().fillRgba == 0xFF181410u,
+                "Gallery ThemeColorPicker indicator Ellipse should update to Dark (#FF101418)");
+            Require(accentSwatchRed && accentSwatchRed->Vector().fillRgba == 0xFF102BDEu,
+                "Gallery ThemeAccentPicker indicator Ellipse should update to Red (#FFDE2B10)");
+
+            (void)host.InvokeScriptMethod(
+                tcpNode->scriptOwner,
+                "NotifyItemClicked",
+                {aero::UnifiedValue{aero::rs_rt::NullObject{}}, aero::UnifiedValue{std::int64_t{1}}, aero::UnifiedValue{std::int64_t{0}}});
+            (void)host.InvokeScriptMethod(
+                tapNode->scriptOwner,
+                "NotifyItemClicked",
+                {aero::UnifiedValue{aero::rs_rt::NullObject{}}, aero::UnifiedValue{std::int64_t{2}}, aero::UnifiedValue{std::int64_t{0}}});
+            host.StepFrame(1.0f / 60.0f, true);
+        }
+    }
+
     // Collect TreeViewItems realized by HierarchicalDataTemplate (categories + child samples)
     std::vector<aero::VisualNodeId> allTreeItems;
     CollectDescendantsByTypeName(host, selectorTreeId, "TreeViewItem", allTreeItems);
@@ -3226,6 +3341,91 @@ void TestInteractiveGallery(aero::rs_comp::CompilerSession& session) {
                 "Gallery Effects should render real Effects.xaml XAML tree (got: " + containerText.substr(0, 120) + ")");
             Require(containerText.find("Effects #1") == std::string::npos,
                 "Gallery Effects must not fall back to placeholder blocks");
+
+            // Scroll Effects.xaml ScrollViewer so both the DropShadowEffect cloud Viewbox and 'color' ListBox are in viewport
+            std::vector<aero::VisualNodeId> effSvs;
+            CollectDescendantsByTypeName(host, containerId, "ScrollViewer", effSvs);
+            if (!effSvs.empty()) {
+                if (const aero::VisualNode* effSvNode = host.World().GetNode(effSvs[0]);
+                    effSvNode && effSvNode->scriptOwner.valid()) {
+                    (void)host.InvokeScriptMethod(
+                        effSvNode->scriptOwner,
+                        "ScrollToVerticalOffset",
+                        {aero::UnifiedValue{aero::FloatValue{500.0f}}});
+                    for (int f = 0; f < 6; ++f) {
+                        host.StepFrame(1.0f / 60.0f, f == 5);
+                    }
+                }
+            }
+
+            // Verify selecting Red in Effects.xaml's 'color' ListBox updates DropShadowEffect.Color & rendered shadow pixels
+            std::vector<std::uint8_t> frameEffectsBlack;
+            Require(host.RenderHeadlessRgba(1280u, 800u, frameEffectsBlack),
+                "Gallery Effects initial render failed");
+
+            const aero::VisualNodeId colorLbId = FindDescendantByOwnerName(host, containerId, "color");
+            Require(colorLbId.IsValid(), "Gallery Effects 'color' ListBox missing");
+            if (colorLbId.IsValid()) {
+                std::vector<aero::VisualNodeId> colorItems;
+                CollectDescendantsByTypeName(host, colorLbId, "ListBoxItem", colorItems);
+                Require(colorItems.size() >= 4u,
+                    "Gallery Effects 'color' ListBox should realize 4 color ListBoxItems");
+                if (colorItems.size() >= 2u) {
+                    const aero::VisualNode* redItemNode = host.World().GetNode(colorItems[1]);
+                    if (redItemNode) {
+                        const aero::Rect rVp = NodeViewportBounds(*redItemNode);
+                        host.InjectClick(rVp.x + rVp.width * 0.5f, rVp.y + rVp.height * 0.5f);
+                        for (int f = 0; f < 6; ++f) {
+                            host.StepFrame(1.0f / 60.0f, f == 5);
+                        }
+                    }
+
+                    // Locate the Viewbox carrying DropShadowEffect inside containerId
+                    const aero::VisualNode* shadowHostNode = nullptr;
+                    std::vector<aero::VisualNodeId> eq{containerId};
+                    for (std::size_t qi = 0u; qi < eq.size(); ++qi) {
+                        const aero::VisualNode* en = host.World().GetNode(eq[qi]);
+                        if (!en) { continue; }
+                        if (en->HasEffectMask() && en->Effect().kind == aero::UIEffectKind::DropShadow) {
+                            shadowHostNode = en;
+                            break;
+                        }
+                        for (aero::VisualNodeId ch : en->children) {
+                            eq.push_back(ch);
+                        }
+                    }
+                    Require(shadowHostNode != nullptr &&
+                            (shadowHostNode->Effect().colorRgba & 0x00FFFFFFu) == 0x000000FFu,
+                        "Gallery Effects DropShadowEffect colorRgba should update to Red (0xFF0000FF) after clicking Red swatch");
+
+                    std::vector<std::uint8_t> frameEffectsRed;
+                    Require(host.RenderHeadlessRgba(1280u, 800u, frameEffectsRed),
+                        "Gallery Effects Red shadow render failed");
+                    if (shadowHostNode) {
+                        const aero::Rect vbVp = NodeViewportBounds(*shadowHostNode);
+                        const int rx0 = std::max(0, static_cast<int>(vbVp.x) - 24);
+                        const int rx1 = std::min(1280, static_cast<int>(vbVp.x + vbVp.width) + 32);
+                        const int ry0 = std::max(0, static_cast<int>(vbVp.y) - 24);
+                        const int ry1 = std::min(800, static_cast<int>(vbVp.y + vbVp.height) + 32);
+                        int redShadowPixels = 0;
+                        for (int py = ry0; py < ry1; ++py) {
+                            for (int px = rx0; px < rx1; ++px) {
+                                const std::size_t off = (static_cast<std::size_t>(py) * 1280u + static_cast<std::size_t>(px)) * 4u;
+                                const int r0 = frameEffectsBlack[off];
+                                const int r1 = frameEffectsRed[off];
+                                const int g1 = frameEffectsRed[off + 1u];
+                                const int b1 = frameEffectsRed[off + 2u];
+                                if (r1 - r0 > 30 && r1 > g1 + 25 && r1 > b1 + 25) {
+                                    ++redShadowPixels;
+                                }
+                            }
+                        }
+                        Require(redShadowPixels >= 80,
+                            "Gallery Effects Red DropShadowEffect must produce visible red shadow pixels around cloud (got " +
+                            std::to_string(redShadowPixels) + ")");
+                    }
+                }
+            }
         }
     }
 

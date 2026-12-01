@@ -669,7 +669,7 @@ public class RowDefinitionCollection : DependencyObject {
         _items.Push(def);
         if (_owner != null) { _owner.SyncGridTracks(); }
     }
-    internal void AddNoSync(RowDefinition def) {
+    public void AddNoSync(RowDefinition def) {
         if (def == null) { return; }
         def._ownerGrid = _owner;
         _items.Push(def);
@@ -702,7 +702,7 @@ public class ColumnDefinitionCollection : DependencyObject {
         _items.Push(def);
         if (_owner != null) { _owner.SyncGridTracks(); }
     }
-    internal void AddNoSync(ColumnDefinition def) {
+    public void AddNoSync(ColumnDefinition def) {
         if (def == null) { return; }
         def._ownerGrid = _owner;
         _items.Push(def);

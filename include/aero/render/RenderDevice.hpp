@@ -92,6 +92,7 @@ struct DeviceCaps {
     bool supportsBc6To7 = false;
     bool supportsAstc = false;
     bool supportsCustomShaders = false;
+    bool supportsGpuVectorStencil = false;
     bool requiresGrayscaleSdfText = false;
     std::uint32_t maxFramesInFlight = 3u;
     std::uint32_t maxTextureSize = 4096u;
@@ -168,6 +169,7 @@ struct RectU32 {
 struct ClearDesc {
     Color color{0.0f, 0.0f, 0.0f, 0.0f};
     bool clearColor = true;
+    bool clearStencil = false;
 };
 
 enum class TextureFilter : std::uint8_t {
@@ -207,6 +209,7 @@ struct RenderTargetDesc {
     OutputColorEncoding outputEncoding = OutputColorEncoding::GammaSRGB;
     float paperWhiteNits = 80.0f;
     bool isExternalBackbuffer = false;
+    bool needStencil = false;
     void* nativeTargetView = nullptr;
     const char* debugName = nullptr;
 };
@@ -228,6 +231,16 @@ enum class RenderPipelineKind : std::uint8_t {
     UberUi = 0,
     EffectPostProcess = 1,
     CustomBrush = 2,
+};
+
+enum class StencilBatchMode : std::uint8_t {
+    None = 0,
+    FillNonZero = 1,          // Triangle list: colorMask=0, winding INCR_WRAP/DECR_WRAP in bits [0..4] (gated by clipMask if != 0)
+    FillEvenOdd = 2,          // Triangle list: colorMask=0, winding INVERT in bit 0 (gated by clipMask if != 0)
+    CoverAndZeroWinding = 3,  // Cover quad: colorMask=1, draw where (stencil & 0x1F) != 0, zero bits [0..4]
+    PromoteWindingToClip = 4, // Cover quad: colorMask=0, where (stencil & 0x1F) != 0 set clipBit & zero bits [0..4]
+    ClearClipBit = 5,         // Cover quad: colorMask=0, zero stencilClipMask bits unconditionally
+    TestClipOnly = 6,         // Normal quad: colorMask=1, draw where (stencil & clipMask) == clipMask, keep stencil
 };
 
 struct EffectUniformParams {
@@ -260,6 +273,9 @@ struct RenderBatchCommand {
     std::uint32_t indexCount = 0u;
     std::size_t clipWFloatOffset = 0u;
     bool hasPerspective3D = false;
+    bool isTriangleList = false;
+    StencilBatchMode stencilMode = StencilBatchMode::None;
+    std::uint8_t stencilClipMask = 0u;
 
     TextureHandle uiAtlasTex{};
     TextureHandle imageTex{};

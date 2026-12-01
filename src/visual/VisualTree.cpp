@@ -2665,7 +2665,9 @@ bool VisualWorld::WouldCreateCycle(VisualNodeId parentId, VisualNodeId childId) 
 }
 
 void VisualWorld::RefreshSubtreeDepths(VisualNodeId id, std::uint16_t depth) noexcept {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     try {
+#endif
         depthRefreshStack_.clear();
         if (depthRefreshStack_.capacity() < 64u) {
             depthRefreshStack_.reserve(64u);
@@ -2686,8 +2688,10 @@ void VisualWorld::RefreshSubtreeDepths(VisualNodeId id, std::uint16_t depth) noe
                 depthRefreshStack_.emplace_back(childId, nextDepth);
             }
         }
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     } catch (...) {
     }
+#endif
 }
 
 std::size_t VisualWorld::EstimatedMemoryBytes() const noexcept {

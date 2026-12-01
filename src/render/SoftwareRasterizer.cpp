@@ -195,6 +195,11 @@ public:
 
     template <typename Fn>
     void ParallelBands4(int totalHeight, Fn&& bandFn, int minUnits = 64) {
+#if defined(__EMSCRIPTEN__)
+        (void)minUnits;
+        bandFn(0, totalHeight);
+        return;
+#else
         if (totalHeight < std::max(4, minUnits) || gInScanlineBand) {
             bandFn(0, totalHeight);
             return;
@@ -227,6 +232,7 @@ public:
 
         // Band 0 on calling thread
         gInScanlineBand = true;
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
         try {
             invokeBand(ctxPtr, 0, totalHeight, step);
         } catch (...) {
@@ -237,6 +243,9 @@ public:
             currentCtx_ = nullptr;
             throw;
         }
+#else
+        invokeBand(ctxPtr, 0, totalHeight, step);
+#endif
         gInScanlineBand = false;
 
         // Wait for bands 1..3
@@ -246,10 +255,12 @@ public:
             currentFn_ = nullptr;
             currentCtx_ = nullptr;
         }
+#endif
     }
 
 private:
     ScanlineWorkerPool() {
+#if !defined(__EMSCRIPTEN__)
         for (std::size_t i = 0u; i < kNumWorkers; ++i) {
             const int bandIdx = static_cast<int>(i + 1u);
             workers_[i] = std::thread([this, bandIdx]() {
@@ -271,10 +282,14 @@ private:
                     }
                     if (fn) {
                         gInScanlineBand = true;
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
                         try {
                             fn(ctx, bandIdx, totalH, stepH);
                         } catch (...) {
                         }
+#else
+                        fn(ctx, bandIdx, totalH, stepH);
+#endif
                         gInScanlineBand = false;
                     }
                     {
@@ -286,9 +301,11 @@ private:
                 }
             });
         }
+#endif
     }
 
     ~ScanlineWorkerPool() {
+#if !defined(__EMSCRIPTEN__)
         {
             std::lock_guard<std::mutex> lk(mtx_);
             stop_ = true;
@@ -297,6 +314,7 @@ private:
         for (auto& t : workers_) {
             if (t.joinable()) t.join();
         }
+#endif
     }
 
     std::thread workers_[kNumWorkers];

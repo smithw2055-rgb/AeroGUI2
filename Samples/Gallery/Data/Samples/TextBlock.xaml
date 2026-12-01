@@ -3,7 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+    xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
     xmlns:sys="clr-namespace:System;assembly=mscorlib"
     mc:Ignorable="d"
     d:DesignWidth="1280" d:DesignHeight="960"
@@ -65,12 +65,12 @@
             </HeaderedContentControl.Header>
             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                    <ComboBox x:Name="Wrap" noesis:Text.Placeholder="Select wrapping" FontSize="12" Width="170" Padding="6,4">
+                    <ComboBox x:Name="Wrap" aero:Text.Placeholder="Select wrapping" FontSize="12" Width="170" Padding="6,4">
                         <sys:String>NoWrap</sys:String>
                         <sys:String>Wrap</sys:String>
                         <sys:String>WrapWithOverflow</sys:String>
                     </ComboBox>
-                    <ComboBox x:Name="Trim" noesis:Text.Placeholder="Select trimming" FontSize="12" Width="170" Padding="6,4" Margin="10,0,0,0">
+                    <ComboBox x:Name="Trim" aero:Text.Placeholder="Select trimming" FontSize="12" Width="170" Padding="6,4" Margin="10,0,0,0">
                         <sys:String>None</sys:String>
                         <sys:String>CharacterEllipsis</sys:String>
                         <sys:String>WordEllipsis</sys:String>
@@ -98,7 +98,7 @@
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <TextBlock Margin="4,0" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource Brush.Border.FocusAccent}">FOREGROUND</TextBlock>
                 <TextBlock Margin="4,0" FontSize="18" FontWeight="Bold" Background="{DynamicResource Brush.Border.FocusAccent}">BACKGROUND</TextBlock>
-                <TextBlock Margin="4,0" FontSize="18" FontWeight="Bold" noesis:Text.Stroke="{DynamicResource Brush.Border.FocusAccent}" StrokeThickness="2">STROKE</TextBlock>
+                <TextBlock Margin="4,0" FontSize="18" FontWeight="Bold" aero:Text.Stroke="{DynamicResource Brush.Border.FocusAccent}" StrokeThickness="2">STROKE</TextBlock>
             </StackPanel>
         </HeaderedContentControl>
     </StackPanel>

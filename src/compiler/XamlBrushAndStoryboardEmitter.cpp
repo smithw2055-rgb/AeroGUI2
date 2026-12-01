@@ -620,6 +620,36 @@ void XamlEmitter::EmitGradientStops(
         }
         return def;
     };
+    auto emitEffectMarkup = [&](std::string_view efVar, std::string_view targetProp, std::string_view rawExt) {
+        if (efVar.empty() || targetProp.empty() || rawExt.empty() || !LooksLikeMarkupExtension(rawExt)) {
+            return;
+        }
+        const auto ext = ParseMarkupExtension(rawExt);
+        if (!ext.IsOk()) {
+            return;
+        }
+        if (ext.kind == MarkupExtensionKind::Binding ||
+            ext.kind == MarkupExtensionKind::TemplateBinding) {
+            ParsedBindingSpec spec;
+            if (!hostUiVar.empty() && TryExtractBindingSpec(ext, spec)) {
+                if (spec.isTemplateBinding && spec.relativeSourceMode.empty()) {
+                    spec.relativeSourceMode = "TemplatedParent";
+                }
+                const std::string bVar = EmitBindingObjectFromSpec(spec, targetProp, {}, out, indent);
+                Indent(out, indent);
+                out << "BindingEngine.BindEffect(" << efVar << ", " << hostUiVar << ", "
+                    << EscapeRsString(targetProp) << ", " << bVar << ");\n";
+            }
+        } else if (ext.kind == MarkupExtensionKind::StaticResource ||
+                   ext.kind == MarkupExtensionKind::DynamicResource) {
+            const std::string key = ResolveResourceKeyFromExtension(ext);
+            if (!key.empty()) {
+                Indent(out, indent);
+                out << efVar << ".SetPropertyValue(" << EscapeRsString(targetProp)
+                    << ", DependencyObject.BoxObject(" << LookupResourceExpr(key, {}) << "));\n";
+            }
+        }
+    };
 
     if (node.localName == "BlurEffect") {
         std::string bindExpr;
@@ -627,9 +657,7 @@ void XamlEmitter::EmitGradientStops(
         const std::string v = FreshVar("eff");
         Indent(out, indent);
         out << "var " << v << " = new BlurEffect(" << FormatFloatLiteral(radius) << ");\n";
-        if (!bindExpr.empty() && !hostUiVar.empty()) {
-            EmitPropertyAttributeOrBinding(hostUiVar, "BlurEffect", "Effect.Radius", bindExpr, "", {}, out, indent);
-        }
+        emitEffectMarkup(v, "Radius", bindExpr);
         return v;
     }
     if (node.localName == "BackdropBlurEffect") {
@@ -638,18 +666,25 @@ void XamlEmitter::EmitGradientStops(
         const std::string v = FreshVar("eff");
         Indent(out, indent);
         out << "var " << v << " = new BackdropBlurEffect(" << FormatFloatLiteral(radius) << ");\n";
+        emitEffectMarkup(v, "Radius", bindExpr);
         return v;
     }
     if (node.localName == "TintEffect") {
-        std::string bOp;
+        std::string bOp, bCol;
         const float op = getStaticOrFloat("Opacity", 0.5f, bOp);
         std::string color = "#FF2266FF";
         if (const auto* cAttr = node.FindAttribute("Color")) {
-            if (!LooksLikeMarkupExtension(cAttr->value)) color = ResolveColorHexOrString(cAttr->value);
+            if (LooksLikeMarkupExtension(cAttr->value)) {
+                bCol = cAttr->value;
+            } else {
+                color = ResolveColorHexOrString(cAttr->value);
+            }
         }
         const std::string v = FreshVar("eff");
         Indent(out, indent);
         out << "var " << v << " = new TintEffect(" << EscapeRsString(color) << ", " << FormatFloatLiteral(op) << ");\n";
+        emitEffectMarkup(v, "Color", bCol);
+        emitEffectMarkup(v, "Opacity", bOp);
         return v;
     }
     if (node.localName == "PixelateEffect") {
@@ -659,6 +694,7 @@ void XamlEmitter::EmitGradientStops(
         const std::string v = FreshVar("eff");
         Indent(out, indent);
         out << "var " << v << " = new PixelateEffect(" << FormatFloatLiteral(sz) << ");\n";
+        emitEffectMarkup(v, "Size", bPx);
         return v;
     }
     if (node.localName == "ChromaticAberrationEffect") {
@@ -667,6 +703,7 @@ void XamlEmitter::EmitGradientStops(
         const std::string v = FreshVar("eff");
         Indent(out, indent);
         out << "var " << v << " = new ChromaticAberrationEffect(" << FormatFloatLiteral(intensity) << ");\n";
+        emitEffectMarkup(v, "Intensity", bIn);
         return v;
     }
     if (node.localName == "DirectionalBlurEffect") {
@@ -676,25 +713,31 @@ void XamlEmitter::EmitGradientStops(
         const std::string v = FreshVar("eff");
         Indent(out, indent);
         out << "var " << v << " = new DirectionalBlurEffect(" << FormatFloatLiteral(r) << ", " << FormatFloatLiteral(d) << ");\n";
+        emitEffectMarkup(v, "Radius", bR);
+        emitEffectMarkup(v, "Angle", bD);
         return v;
     }
     if (node.localName == "SaturationEffect") {
         std::string bS;
         float s = getStaticOrFloat("Saturation", 1.0f, bS);
+        if (node.FindAttribute("Factor") != nullptr) s = getStaticOrFloat("Factor", s, bS);
         const std::string v = FreshVar("eff");
         Indent(out, indent);
         out << "var " << v << " = new SaturationEffect(" << FormatFloatLiteral(s) << ");\n";
+        emitEffectMarkup(v, "Factor", bS);
         return v;
     }
     if (node.localName == "DropShadowEffect") {
-        std::string bRad, bDep, bDir, bOp;
+        std::string bRad, bDep, bDir, bOp, bCol;
         const float radius = getStaticOrFloat("BlurRadius", 5.0f, bRad);
         const float depth = getStaticOrFloat("ShadowDepth", 5.0f, bDep);
         const float dir = getStaticOrFloat("Direction", 315.0f, bDir);
         const float op = getStaticOrFloat("Opacity", 1.0f, bOp);
         std::string color = "#FF000000";
         if (const auto* cAttr = node.FindAttribute("Color")) {
-            if (!LooksLikeMarkupExtension(cAttr->value)) {
+            if (LooksLikeMarkupExtension(cAttr->value)) {
+                bCol = cAttr->value;
+            } else {
                 color = ResolveColorHexOrString(cAttr->value);
             }
         }
@@ -706,6 +749,11 @@ void XamlEmitter::EmitGradientStops(
             << FormatFloatLiteral(dir) << ", "
             << EscapeRsString(color) << ", "
             << FormatFloatLiteral(op) << ");\n";
+        emitEffectMarkup(v, "BlurRadius", bRad);
+        emitEffectMarkup(v, "ShadowDepth", bDep);
+        emitEffectMarkup(v, "Direction", bDir);
+        emitEffectMarkup(v, "Opacity", bOp);
+        emitEffectMarkup(v, "Color", bCol);
         return v;
     }
     return {};

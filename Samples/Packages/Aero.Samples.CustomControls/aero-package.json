@@ -1,0 +1,7 @@
+{
+  "name": "Aero.Samples.CustomControls",
+  "version": "3.0.0",
+  "description": "Sample custom controls (DateTimeControl, RadialTicks, RadialNeedle) demonstrating AeroGUI third-party package authoring",
+  "sources": ["src"],
+  "resources": "Resources"
+}

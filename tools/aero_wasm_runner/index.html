@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AeroGUI 2.0 — WebGL2 Sample Runner</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c111b;
+      --panel: #131b2b;
+      --panel-border: #24314a;
+      --text: #e6edf7;
+      --muted: #8fa3bf;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+      font-size: 13px;
+      overflow: hidden;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--panel-border);
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.3px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-right: 6px;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.18);
+      color: #93c5fd;
+      border: 1px solid rgba(59, 130, 246, 0.35);
+      font-weight: 600;
+    }
+    label.ctrl {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+    }
+    select, button, input[type="checkbox"] {
+      font-family: inherit;
+      font-size: 12.5px;
+    }
+    select, button {
+      background: #1a2438;
+      color: var(--text);
+      border: 1px solid var(--panel-border);
+      border-radius: 6px;
+      padding: 5px 10px;
+      cursor: pointer;
+    }
+    select:hover, button:hover {
+      border-color: var(--accent);
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    button.primary:hover {
+      background: var(--accent-hover);
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .spacer { flex: 1; }
+    main {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: auto;
+      padding: 16px;
+      background:
+        radial-gradient(circle at 20% 20%, rgba(59, 130, 246, 0.08), transparent 40%),
+        radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.06), transparent 40%),
+        var(--bg);
+    }
+    .stage-frame {
+      position: relative;
+      display: inline-flex;
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      overflow: hidden;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+      background: #0f172a;
+    }
+    #canvas {
+      display: block;
+      outline: none;
+      background: #0f172a;
+    }
+    .drop-hint {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(15, 23, 42, 0.85);
+      border: 2px dashed var(--accent);
+      color: #bfdbfe;
+      font-size: 16px;
+      font-weight: 600;
+      pointer-events: none;
+      z-index: 10;
+    }
+    body.dragging .drop-hint {
+      display: flex;
+    }
+    footer {
+      background: var(--panel);
+      border-top: 1px solid var(--panel-border);
+      padding: 6px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .status-row {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .status-row strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      margin-right: 6px;
+      background: var(--warn);
+    }
+    .dot.ok { background: var(--ok); }
+    .dot.err { background: var(--err); }
+    #logBox {
+      display: none;
+      max-height: 140px;
+      overflow: auto;
+      background: #090d15;
+      border: 1px solid var(--panel-border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      white-space: pre-wrap;
+      color: #cbd5e1;
+    }
+    #logBox.open { display: block; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      AeroGUI 2.0
+      <span class="badge">WebGL2 + Wasm</span>
+    </div>
+
+    <label class="ctrl">
+      Sample
+      <select id="sampleSelect">
+        <option value="">Loading manifest...</option>
+      </select>
+    </label>
+
+    <button id="reloadBtn" class="primary" disabled>Reload</button>
+
+    <label class="ctrl">
+      Viewport
+      <select id="sizeSelect">
+        <option value="sample">Sample Default</option>
+        <option value="1000x640">1000 × 640</option>
+        <option value="1280x720">1280 × 720</option>
+        <option value="1280x760">1280 × 760</option>
+        <option value="1440x900">1440 × 900</option>
+      </select>
+    </label>
+
+    <label class="ctrl" title="Use window.devicePixelRatio for HiDPI rendering">
+      <input type="checkbox" id="hidpiToggle" checked />
+      HiDPI
+    </label>
+
+    <button id="pauseBtn" disabled>Pause</button>
+    <button id="stepBtn" disabled>Step</button>
+    <button id="shotBtn" disabled>PNG</button>
+
+    <div class="spacer"></div>
+
+    <input type="file" id="fileInput" accept=".arbc" style="display:none" />
+    <button id="openFileBtn">Open .arbc</button>
+    <button id="toggleLogBtn">Console</button>
+  </header>
+
+  <main id="stage">
+    <div class="stage-frame">
+      <canvas id="canvas" width="1000" height="640" tabindex="0"></canvas>
+    </div>
+    <div class="drop-hint">Drop a precompiled .arbc sample bundle here</div>
+  </main>
+
+  <footer>
+    <div class="status-row">
+      <span><span id="statusDot" class="dot"></span><strong id="statusText">Initializing Wasm...</strong></span>
+      <span>Backend: <strong id="statBackend">-</strong></span>
+      <span>Canvas: <strong id="statSize">-</strong></span>
+      <span>Frames: <strong id="statFrames">0</strong> (<strong id="statFps">0 fps</strong>)</span>
+      <span>Nodes: <strong id="statNodes">0</strong></span>
+      <span>ARBC: <strong id="statBundle">-</strong></span>
+    </div>
+    <div id="logBox"></div>
+  </footer>
+
+  <script src="aero-wasm-runner.js"></script>
+  <script>
+    (function () {
+      const sampleSelect = document.getElementById("sampleSelect");
+      const sizeSelect = document.getElementById("sizeSelect");
+      const hidpiToggle = document.getElementById("hidpiToggle");
+      const reloadBtn = document.getElementById("reloadBtn");
+      const pauseBtn = document.getElementById("pauseBtn");
+      const stepBtn = document.getElementById("stepBtn");
+      const shotBtn = document.getElementById("shotBtn");
+      const openFileBtn = document.getElementById("openFileBtn");
+      const fileInput = document.getElementById("fileInput");
+      const toggleLogBtn = document.getElementById("toggleLogBtn");
+      const logBox = document.getElementById("logBox");
+      const canvas = document.getElementById("canvas");
+
+      const statusDot = document.getElementById("statusDot");
+      const statusText = document.getElementById("statusText");
+      const statBackend = document.getElementById("statBackend");
+      const statSize = document.getElementById("statSize");
+      const statFrames = document.getElementById("statFrames");
+      const statFps = document.getElementById("statFps");
+      const statNodes = document.getElementById("statNodes");
+      const statBundle = document.getElementById("statBundle");
+
+      let Module = null;
+      let api = null;
+      let manifest = [];
+      let currentSample = null;
+      let currentBytes = null;
+      let paused = false;
+      let rafId = 0;
+      let lastRafMs = 0;
+      let fpsFrames = 0;
+      let fpsCpuMsSum = 0;
+      let fpsWindowStart = performance.now();
+      let lastStatusPollMs = 0;
+      let lastIdleState = false;
+
+      function log(msg, level = "INFO") {
+        const ts = new Date().toLocaleTimeString();
+        logBox.textContent += `[${ts}] [${level}] ${msg}\n`;
+        logBox.scrollTop = logBox.scrollHeight;
+        if (level === "ERR") {
+          logBox.classList.add("open");
+        }
+      }
+
+      function setStatus(text, state = "warn") {
+        statusText.textContent = text;
+        statusDot.className = "dot" + (state === "ok" ? " ok" : state === "err" ? " err" : "");
+      }
+
+      function getTargetViewport() {
+        const val = sizeSelect.value;
+        if (val !== "sample" && val.includes("x")) {
+          const [w, h] = val.split("x").map(Number);
+          return { width: w || 1000, height: h || 640 };
+        }
+        if (currentSample) {
+          return {
+            width: currentSample.width || 1000,
+            height: currentSample.height || 640,
+          };
+        }
+        return { width: 1000, height: 640 };
+      }
+
+      function getDpr() {
+        return hidpiToggle.checked ? Math.min(window.devicePixelRatio || 1, 3) : 1;
+      }
+
+      function updateTelemetry() {
+        if (!api) return;
+        try {
+          const raw = api.statusJson();
+          const st = JSON.parse(raw);
+          if (!st.loaded) {
+            statBackend.textContent = "-";
+            return;
+          }
+          statBackend.textContent = `${st.backend} (${st.mode})`;
+          statSize.textContent = `${st.logicalWidth}×${st.logicalHeight} @${st.dpiScale.toFixed(2)}x (${st.width}×${st.height}px)`;
+          statFrames.textContent = String(st.framesRendered);
+          statNodes.textContent = `${st.visualNodes} / ${st.renderNodes}`;
+          lastIdleState = Boolean(st.idle);
+        } catch (_) {}
+      }
+
+      function loadArbcBytes(bytes, label) {
+        if (!api || !Module || !bytes || bytes.byteLength === 0) return;
+        const { width, height } = getTargetViewport();
+        const dpr = getDpr();
+
+        const ptr = api.alloc(bytes.byteLength);
+        if (!ptr) {
+          setStatus("Out of Wasm memory", "err");
+          log("aero_wasm_alloc failed", "ERR");
+          return;
+        }
+        Module.HEAPU8.set(new Uint8Array(bytes), ptr);
+        const t0 = performance.now();
+        const ok = api.loadSample(ptr, bytes.byteLength, width, height, dpr, "#canvas");
+        api.free(ptr);
+        const dtMs = (performance.now() - t0).toFixed(1);
+
+        if (!ok) {
+          const err = api.lastError() || "Unknown error";
+          setStatus(`Load failed: ${err}`, "err");
+          log(`Failed loading '${label}': ${err}`, "ERR");
+          return;
+        }
+
+        statBundle.textContent = `${(bytes.byteLength / 1024).toFixed(1)} KB`;
+        setStatus(`Running ${label} (loaded in ${dtMs} ms)`, "ok");
+        log(`Loaded '${label}' (${(bytes.byteLength / 1024).toFixed(1)} KB) in ${dtMs} ms, viewport ${width}x${height} @${dpr}x`);
+        canvas.focus();
+        updateTelemetry();
+      }
+
+      async function loadSelectedSample() {
+        const name = sampleSelect.value;
+        const entry = manifest.find((s) => s.name === name);
+        if (!entry) return;
+        currentSample = entry;
+        setStatus(`Fetching ${entry.name}.arbc...`, "warn");
+        let fetchedBytes = null;
+        try {
+          const resp = await fetch(entry.url, { cache: "no-store" });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${entry.url}`);
+          fetchedBytes = await resp.arrayBuffer();
+        } catch (err) {
+          setStatus(`Fetch error: ${err.message}`, "err");
+          log(`Fetch failed: ${err.message}`, "ERR");
+          return;
+        }
+        currentBytes = fetchedBytes;
+        try {
+          loadArbcBytes(currentBytes, entry.title || entry.name);
+        } catch (err) {
+          setStatus(`Runtime error: ${err.message}`, "err");
+          log(`Runtime error while loading '${entry.name}': ${err.message}`, "ERR");
+        }
+      }
+
+      function applyResize() {
+        if (!api || !currentBytes) return;
+        const { width, height } = getTargetViewport();
+        const dpr = getDpr();
+        api.resize(width, height, dpr);
+        updateTelemetry();
+      }
+
+      function tickRaf(nowMs) {
+        rafId = requestAnimationFrame(tickRaf);
+        if (!api) return;
+        if (!paused) {
+          const dtSec = lastRafMs > 0 ? Math.min(0.1, Math.max(0.0, (nowMs - lastRafMs) * 0.001)) : 0.016;
+          lastRafMs = nowMs;
+          const tStep0 = performance.now();
+          const rendered = api.stepFrame(dtSec, 0);
+          if (rendered) {
+            fpsFrames += 1;
+            fpsCpuMsSum += (performance.now() - tStep0);
+          }
+        } else {
+          lastRafMs = nowMs;
+        }
+        if (nowMs - fpsWindowStart >= 500) {
+          if (paused) {
+            statFps.textContent = "paused";
+          } else if (fpsFrames === 0 && lastIdleState) {
+            statFps.textContent = "idle";
+          } else {
+            const fps = Math.round((fpsFrames * 1000) / (nowMs - fpsWindowStart));
+            const avgMs = fpsFrames > 0 ? (fpsCpuMsSum / fpsFrames).toFixed(1) : "0.0";
+            statFps.textContent = lastIdleState ? `${fps} fps (idle)` : `${fps} fps · ${avgMs}ms`;
+          }
+          fpsFrames = 0;
+          fpsCpuMsSum = 0;
+          fpsWindowStart = nowMs;
+        }
+        if (nowMs - lastStatusPollMs >= 250) {
+          lastStatusPollMs = nowMs;
+          updateTelemetry();
+        }
+      }
+
+      toggleLogBtn.addEventListener("click", () => logBox.classList.toggle("open"));
+      reloadBtn.addEventListener("click", () => {
+        if (currentSample) loadSelectedSample();
+        else if (currentBytes) loadArbcBytes(currentBytes, "Custom .arbc");
+      });
+      sampleSelect.addEventListener("change", () => loadSelectedSample());
+      sizeSelect.addEventListener("change", applyResize);
+      hidpiToggle.addEventListener("change", applyResize);
+      pauseBtn.addEventListener("click", () => {
+        paused = !paused;
+        pauseBtn.textContent = paused ? "Resume" : "Pause";
+      });
+      stepBtn.addEventListener("click", () => {
+        if (api) {
+          api.stepFrame(0.016, 1);
+          updateTelemetry();
+        }
+      });
+      shotBtn.addEventListener("click", () => {
+        if (api) api.stepFrame(0.0, 1);
+        const link = document.createElement("a");
+        link.download = `${(currentSample && currentSample.name) || "aerogui-webgl2"}.png`;
+        link.href = canvas.toDataURL("image/png");
+        link.click();
+      });
+      openFileBtn.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        currentSample = null;
+        currentBytes = await file.arrayBuffer();
+        loadArbcBytes(currentBytes, file.name);
+        fileInput.value = "";
+      });
+
+      window.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        document.body.classList.add("dragging");
+      });
+      window.addEventListener("dragleave", (e) => {
+        if (e.relatedTarget === null) document.body.classList.remove("dragging");
+      });
+      window.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        document.body.classList.remove("dragging");
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (!file) return;
+        currentSample = null;
+        currentBytes = await file.arrayBuffer();
+        loadArbcBytes(currentBytes, file.name);
+      });
+
+      async function boot() {
+        try {
+          const probeCanvas = document.createElement("canvas");
+          const glTest = probeCanvas.getContext("webgl2");
+          if (!glTest) {
+            setStatus("WebGL2 is not supported by this browser", "err");
+            log("Offscreen canvas.getContext('webgl2') returned null", "ERR");
+            return;
+          }
+
+          Module = await createAeroWasmModule({
+            print: (txt) => log(txt, "STDOUT"),
+            printErr: (txt) => log(txt, "STDERR"),
+          });
+
+          api = {
+            alloc: Module.cwrap("aero_wasm_alloc", "number", ["number"]),
+            free: Module.cwrap("aero_wasm_free", null, ["number"]),
+            unload: Module.cwrap("aero_wasm_unload", null, []),
+            loadSample: Module.cwrap("aero_wasm_load_sample", "number", ["number", "number", "number", "number", "number", "string"]),
+            mountPack: Module.cwrap("aero_wasm_mount_pack", "number", ["number", "number", "string", "number"]),
+            stepFrame: Module.cwrap("aero_wasm_step_frame", "number", ["number", "number"]),
+            resize: Module.cwrap("aero_wasm_resize", null, ["number", "number", "number"]),
+            lastError: Module.cwrap("aero_wasm_last_error", "string", []),
+            statusJson: Module.cwrap("aero_wasm_status_json", "string", []),
+          };
+
+          reloadBtn.disabled = false;
+          pauseBtn.disabled = false;
+          stepBtn.disabled = false;
+          shotBtn.disabled = false;
+
+          rafId = requestAnimationFrame(tickRaf);
+
+          const resp = await fetch("samples/manifest.json", { cache: "no-store" });
+          if (resp.ok) {
+            const data = await resp.json();
+            manifest = Array.isArray(data.samples) ? data.samples : [];
+          }
+
+          sampleSelect.innerHTML = "";
+          if (manifest.length === 0) {
+            const opt = document.createElement("option");
+            opt.value = "";
+            opt.textContent = "No precompiled samples (drop .arbc)";
+            sampleSelect.appendChild(opt);
+            setStatus("Wasm ready — open or drop an .arbc sample", "ok");
+            return;
+          }
+
+          for (const s of manifest) {
+            const opt = document.createElement("option");
+            opt.value = s.name;
+            opt.textContent = `${s.title || s.name} (${(s.bytes / 1024).toFixed(0)} KB)`;
+            sampleSelect.appendChild(opt);
+          }
+
+          const urlSample = new URLSearchParams(window.location.search).get("sample");
+          const initial = (urlSample && manifest.find((s) => s.name.toLowerCase() === urlSample.toLowerCase()))
+            || manifest.find((s) => s.name === "Buttons")
+            || manifest[0];
+          sampleSelect.value = initial.name;
+          await loadSelectedSample();
+        } catch (err) {
+          setStatus(`Init error: ${err.message}`, "err");
+          log(err.stack || String(err), "ERR");
+        }
+      }
+
+      boot();
+    })();
+  </script>
+</body>
+</html>

@@ -11,15 +11,18 @@
 #include <unordered_set>
 #include <vector>
 
+#include "aero/asset/AeroResourcePack.hpp"
 #include "aero/bridge/UiDataBus.hpp"
 #include "aero/foundation/IAllocator.hpp"
 #include "aero/foundation/IAudioProvider.hpp"
 #include "aero/foundation/IFontProvider.hpp"
 #include "aero/foundation/IStreamProvider.hpp"
+#include "aero/render/FontAtlas.hpp"
 #include "aero/render/ITextureProvider.hpp"
 #include "aero/render/RenderDevice.hpp"
 #include "aero/render/SoftwareRenderDevice.hpp"
 #include "aero/render/UIResourceStore.hpp"
+#include "aero/runtime/AssemblyRuntimeRegistry.hpp"
 #include "aero/visual/IView.hpp"
 
 struct aero_device_s {
@@ -1142,4 +1145,100 @@ void aero_audio_provider_reset_default(aero_view_t opt_view, aero_audio_provider
         if (Registry().audios.erase(handle) == 0u) return;
     }
     delete handle;
+}
+
+static void RegisterCApiPackAssets(const aero::AeroResourcePackView& pack, aero::UIResourceStore* st) {
+    if (!st) return;
+    static aero::PackAwareStreamProvider sGlobalPackStream(
+        &aero::AeroResourceRegistry::Global(), &aero::FileStreamProvider::Default());
+    if (st->StreamProvider() == nullptr || st->StreamProvider() == &aero::FileStreamProvider::Default()) {
+        st->SetStreamProvider(&sGlobalPackStream);
+    }
+    const std::uint32_t count = pack.EntryCount();
+    const aero::AeroResourceEntry* entries = pack.EntriesData();
+    for (std::uint32_t i = 0u; entries && i < count; ++i) {
+        const aero::AeroResourceEntry& e = entries[i];
+        if (e.kind == static_cast<std::uint8_t>(aero::AeroResKind::Font)) {
+            const std::uint8_t* ptr = nullptr;
+            std::size_t sz = 0u;
+            if (pack.TryGetZeroCopyPayload(e, ptr, sz) && ptr && sz > 0u) {
+                (void)st->Fonts().LoadTrueTypeFontFromMemory(ptr, sz);
+            }
+        } else if (e.kind == static_cast<std::uint8_t>(aero::AeroResKind::MtsdfPack)) {
+            const std::uint8_t* ptr = nullptr;
+            std::size_t sz = 0u;
+            if (pack.TryGetZeroCopyPayload(e, ptr, sz) && ptr && sz > 0u) {
+                std::vector<aero::AxbMtsdfPathEntry> mtsdf;
+                if (aero::DecodeMtsdfPackPayload(ptr, sz, mtsdf)) {
+                    for (const auto& me : mtsdf) st->RegisterMtsdfPath(me);
+                }
+            }
+        }
+    }
+}
+
+aero_result_t aero_view_mount_resource_pack_file(
+    aero_view_t opt_view,
+    const char* utf8_pack_path,
+    const char* opt_assembly_alias,
+    bool is_app_primary) {
+    if (!utf8_pack_path || utf8_pack_path[0] == '\0') {
+        return AERO_RESULT_INVALID_ARG;
+    }
+    auto view = aero::AeroResourcePackView::MountFromFile(std::filesystem::path(utf8_pack_path));
+    if (!view) {
+        return AERO_RESULT_NOT_FOUND;
+    }
+    RegisterCApiPackAssets(*view, ResolveStore(opt_view));
+    aero::AeroResourceRegistry::Global().MountPack(
+        std::move(view),
+        opt_assembly_alias ? std::string_view(opt_assembly_alias) : std::string_view{},
+        is_app_primary,
+        opt_view);
+    return AERO_RESULT_OK;
+}
+
+aero_result_t aero_view_mount_resource_pack_memory(
+    aero_view_t opt_view,
+    const void* arpk_bytes,
+    size_t byte_size,
+    const char* opt_assembly_alias,
+    bool is_app_primary) {
+    if (!arpk_bytes || byte_size == 0u) {
+        return AERO_RESULT_INVALID_ARG;
+    }
+    const auto* rawPtr = static_cast<const std::uint8_t*>(arpk_bytes);
+    std::shared_ptr<const void> pin;
+    if ((reinterpret_cast<std::uintptr_t>(rawPtr) & 3u) != 0u) {
+        auto copy = std::make_shared<std::vector<std::uint8_t>>(rawPtr, rawPtr + byte_size);
+        rawPtr = copy->data();
+        pin = copy;
+    }
+    auto view = aero::AeroResourcePackView::MountFromMemory(rawPtr, byte_size, std::move(pin));
+    if (!view) {
+        return AERO_RESULT_INVALID_ARG;
+    }
+    RegisterCApiPackAssets(*view, ResolveStore(opt_view));
+    aero::AeroResourceRegistry::Global().MountPack(
+        std::move(view),
+        opt_assembly_alias ? std::string_view(opt_assembly_alias) : std::string_view{},
+        is_app_primary,
+        opt_view);
+    return AERO_RESULT_OK;
+}
+
+aero_result_t aero_view_load_assembly(
+    aero_view_t opt_view,
+    const char* utf8_dll_path) {
+    if (!utf8_dll_path || utf8_dll_path[0] == '\0') {
+        return AERO_RESULT_INVALID_ARG;
+    }
+    auto loaded = aero::AssemblyRuntimeRegistry::Global().LoadAssemblyDll(std::filesystem::path(utf8_dll_path));
+    if (!loaded) {
+        return AERO_RESULT_NOT_FOUND;
+    }
+    if (loaded->resourcePack) {
+        RegisterCApiPackAssets(*loaded->resourcePack, ResolveStore(opt_view));
+    }
+    return AERO_RESULT_OK;
 }

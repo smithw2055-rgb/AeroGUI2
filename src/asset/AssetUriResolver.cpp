@@ -257,4 +257,68 @@ std::string ReadTextAssetWithProbes(
     return {};
 }
 
+ParsedAssetUri ParseAssetUri(std::string_view rawUri, std::string_view baseDir) {
+    ParsedAssetUri out{};
+    rawUri = str::Trim(rawUri);
+    if (rawUri.empty()) {
+        return out;
+    }
+
+    const std::string lower = ToLowerAsciiCopy(rawUri);
+    const std::size_t compPos = lower.find(";component/");
+    if (compPos != std::string::npos) {
+        std::string_view asmPart = rawUri.substr(0u, compPos);
+        const std::string lowerAsm = lower.substr(0u, compPos);
+        if (str::StartsWith(lowerAsm, "pack://")) {
+            const std::size_t tripleComma = lowerAsm.find(",,,", 7u);
+            if (tripleComma != std::string::npos) {
+                asmPart = asmPart.substr(tripleComma + 3u);
+            } else {
+                const std::size_t slashPos = lowerAsm.find('/', 7u);
+                asmPart = (slashPos != std::string::npos) ? asmPart.substr(slashPos + 1u) : asmPart.substr(7u);
+            }
+        }
+        while (!asmPart.empty() && (asmPart.front() == '/' || asmPart.front() == '\\')) {
+            asmPart.remove_prefix(1u);
+        }
+        asmPart = str::Trim(asmPart);
+        if (!asmPart.empty()) {
+            out.assemblyName = ToLowerAsciiCopy(asmPart);
+            out.hasExplicitAssembly = true;
+        }
+        std::string sub = NormalizeAssetUriPath(rawUri.substr(compPos + 11u));
+        while (!sub.empty() && sub.front() == '/') {
+            sub.erase(0u, 1u);
+        }
+        out.subPath = std::move(sub);
+        return out;
+    }
+
+    std::string sub = NormalizeAssetUriPath(rawUri, baseDir);
+    while (!sub.empty() && sub.front() == '/') {
+        sub.erase(0u, 1u);
+    }
+    out.subPath = std::move(sub);
+    return out;
+}
+
+std::uint64_t HashCanonicalUri64(std::string_view normalizedSubPath) noexcept {
+    while (!normalizedSubPath.empty() &&
+           (normalizedSubPath.front() == '/' || normalizedSubPath.front() == '\\')) {
+        normalizedSubPath.remove_prefix(1u);
+    }
+    std::uint64_t h = 14695981039346656037ULL;
+    for (char ch : normalizedSubPath) {
+        unsigned char c = static_cast<unsigned char>(ch);
+        if (c == '\\') {
+            c = '/';
+        } else if (c >= 'A' && c <= 'Z') {
+            c = static_cast<unsigned char>(c - 'A' + 'a');
+        }
+        h ^= static_cast<std::uint64_t>(c);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 } // namespace aero

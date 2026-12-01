@@ -1918,16 +1918,218 @@ std::size_t VisualRenderAdapter::EmitImageVisual(
             }
         }
         const float blurScale = hasBlur ? 0.5f : 1.0f;
-        const float physW = rect.width * sx * blurScale;
-        const float physH = rect.height * sy * blurScale;
+        // Stabilize raster resolution against transient XAML ScaleTransform animations
+        // (e.g. intro bounce 0.0 -> 1.25 -> 1.0 or button hover 1.0 -> 1.08), while still
+        // scaling up for genuinely large HiDPI/zoomed canvases.
+        const float maxWorldScale = std::max(sx, sy);
+        const float stableScale = (maxWorldScale > 1.35f) ? std::min(2.0f, maxWorldScale) : 1.0f;
+        const float physW = rect.width * stableScale * blurScale;
+        const float physH = rect.height * stableScale * blurScale;
         if (physW >= 16.0f && physH >= 16.0f) {
-            const int qw = ((static_cast<int>(std::ceil(physW)) + 31) / 32) * 32;
-            const int qh = ((static_cast<int>(std::ceil(physH)) + 31) / 32) * 32;
+            const int qw = ((static_cast<int>(std::ceil(physW)) + 63) / 64) * 64;
+            const int qh = ((static_cast<int>(std::ceil(physH)) + 63) / 64) * 64;
             req.reqW = static_cast<float>(std::max(64, qw));
             req.reqH = static_cast<float>(std::max(64, qh));
         }
         req.inputs = img.rive.inputs.data();
         req.inputCount = img.rive.inputs.size();
+        req.allowGpuVectorStencil = tree.UseGpuVectorStencil();
+
+        // Unified XAML + Rive vector pipeline: emit Rive shapes directly into PagedRenderTree
+        // using shared UIResourceStore R8_UNORM path mask cache + GPU UberUi gradients & transforms.
+        const bool canDirectEmit =
+            !img.tileWrap &&
+            !img.hasExplicitViewport &&
+            img.viewboxX <= 1e-4f &&
+            img.viewboxY <= 1e-4f &&
+            img.viewboxW >= 0.9999f &&
+            img.viewboxH >= 0.9999f;
+        if (canDirectEmit) {
+            thread_local RiveEvaluatedScene sRiveScene;
+            if (EvaluateRiveToVectorCommands(req, *store, {}, sRiveScene) &&
+                sRiveScene.natW > 0.0f && sRiveScene.natH > 0.0f) {
+                const ImageStretchPlacement place = ComputeImageStretchPlacement(
+                    rect,
+                    sRiveScene.natW,
+                    sRiveScene.natH,
+                    img.stretch,
+                    img.stretchDir);
+                if (!place.valid) {
+                    return 0u;
+                }
+                const float spanU = std::max(1e-5f, place.u1 - place.u0);
+                const float spanV = std::max(1e-5f, place.v1 - place.v0);
+                const float virtualW = place.destRect.width / spanU;
+                const float virtualH = place.destRect.height / spanV;
+                const float vx = place.destRect.x - place.u0 * virtualW;
+                const float vy = place.destRect.y - place.v0 * virtualH;
+                const Matrix2D artboardToNode{
+                    virtualW / sRiveScene.natW, 0.0f,
+                    0.0f, virtualH / sRiveScene.natH,
+                    vx, vy};
+                const Matrix2D artboardWorld2D = Matrix2D::Multiply(world2D, artboardToNode);
+
+                const bool prevClipEnabled = tree.activeClipEnabled_;
+                const Rect prevClipRect = tree.activeClipRect_;
+                const Rect worldClip = TransformRectViewportBounds(place.destRect, world2D, world3D, has3D);
+                tree.activeClipRect_ = prevClipEnabled ? IntersectRects(prevClipRect, worldClip) : worldClip;
+                tree.activeClipEnabled_ = true;
+
+                const Color tintMod = UnpackRgba32(img.tintRgba, effOpacity);
+                if (tintMod.a <= 0.001f) {
+                    tree.activeClipEnabled_ = prevClipEnabled;
+                    tree.activeClipRect_ = prevClipRect;
+                    return 0u;
+                }
+                const StencilBatchMode prevStencilMode = tree.ActiveStencilMode();
+                const std::uint8_t prevStencilClipMask = tree.ActiveStencilClipMask();
+                std::size_t emitted = 0u;
+                for (const RiveVectorCommand& rcmd : sRiveScene.commands) {
+                    const Matrix2D cmdWorld2D = Matrix2D::Multiply(artboardWorld2D, rcmd.localToArtboard);
+
+                    if (rcmd.kind == RiveVectorCommandKind::StencilFillNonZero ||
+                        rcmd.kind == RiveVectorCommandKind::StencilFillEvenOdd) {
+                        if (rcmd.triangleVerts.size() < 3u) continue;
+                        tree.SetActiveStencilState(
+                            (rcmd.kind == RiveVectorCommandKind::StencilFillEvenOdd)
+                                ? StencilBatchMode::FillEvenOdd
+                                : StencilBatchMode::FillNonZero,
+                            rcmd.stencilClipMask);
+                        emitted += tree.AllocateStencilTriangleListNodes(
+                            rcmd.triangleVerts.data(),
+                            rcmd.triangleVerts.size(),
+                            cmdWorld2D,
+                            world3D,
+                            has3D,
+                            &node);
+                        continue;
+                    }
+
+                    if (rcmd.kind == RiveVectorCommandKind::StencilPromoteClip ||
+                        rcmd.kind == RiveVectorCommandKind::StencilClearClip) {
+                        if (rcmd.localQuad.width <= 1e-4f || rcmd.localQuad.height <= 1e-4f) continue;
+                        tree.SetActiveStencilState(
+                            (rcmd.kind == RiveVectorCommandKind::StencilPromoteClip)
+                                ? StencilBatchMode::PromoteWindingToClip
+                                : StencilBatchMode::ClearClipBit,
+                            rcmd.stencilClipMask);
+                        const auto beginNid = static_cast<std::uint32_t>(tree.nodes_.size());
+                        (void)tree.AllocateRenderNode(
+                            rcmd.localQuad.x,
+                            rcmd.localQuad.y,
+                            rcmd.localQuad.width,
+                            rcmd.localQuad.height,
+                            Color{1.0f, 1.0f, 1.0f, 1.0f},
+                            0.0f,
+                            0.0f,
+                            &node);
+                        const auto endNid = static_cast<std::uint32_t>(tree.nodes_.size());
+                        ApplyNodeTransform(tree, beginNid, endNid, cmdWorld2D, world3D, has3D, blend);
+                        emitted += (endNid - beginNid);
+                        continue;
+                    }
+
+                    const Color finalColor{
+                        rcmd.color.r * tintMod.r,
+                        rcmd.color.g * tintMod.g,
+                        rcmd.color.b * tintMod.b,
+                        std::clamp(rcmd.color.a * tintMod.a, 0.0f, 1.0f)};
+                    if (rcmd.localQuad.width <= 1e-4f || rcmd.localQuad.height <= 1e-4f) {
+                        continue;
+                    }
+
+                    if (rcmd.kind == RiveVectorCommandKind::StencilCover) {
+                        tree.SetActiveStencilState(StencilBatchMode::CoverAndZeroWinding, 0u);
+                        const auto beginNid = static_cast<std::uint32_t>(tree.nodes_.size());
+                        if (rcmd.gradientBrushId > 0u) {
+                            (void)tree.AllocateGradientRoundedRectNode(
+                                rcmd.localQuad.x,
+                                rcmd.localQuad.y,
+                                rcmd.localQuad.width,
+                                rcmd.localQuad.height,
+                                rcmd.gradientBrushId,
+                                CornerRadius{0.0f, 0.0f, 0.0f, 0.0f},
+                                false,
+                                finalColor,
+                                1.0f,
+                                &node);
+                        } else {
+                            (void)tree.AllocateRenderNode(
+                                rcmd.localQuad.x,
+                                rcmd.localQuad.y,
+                                rcmd.localQuad.width,
+                                rcmd.localQuad.height,
+                                finalColor,
+                                0.0f,
+                                0.0f,
+                                &node);
+                        }
+                        const auto endNid = static_cast<std::uint32_t>(tree.nodes_.size());
+                        ApplyNodeTransform(tree, beginNid, endNid, cmdWorld2D, world3D, has3D, blend);
+                        emitted += (endNid - beginNid);
+                        continue;
+                    }
+
+                    if (finalColor.a <= 0.001f) {
+                        continue;
+                    }
+                    tree.SetActiveStencilState(
+                        (rcmd.stencilClipMask != 0u) ? StencilBatchMode::TestClipOnly : StencilBatchMode::None,
+                        rcmd.stencilClipMask);
+                    const auto beginNid = static_cast<std::uint32_t>(tree.nodes_.size());
+                    if (rcmd.kind == RiveVectorCommandKind::SolidRect || rcmd.isSolidRect) {
+                        if (rcmd.gradientBrushId > 0u) {
+                            (void)tree.AllocateGradientRoundedRectNode(
+                                rcmd.localQuad.x,
+                                rcmd.localQuad.y,
+                                rcmd.localQuad.width,
+                                rcmd.localQuad.height,
+                                rcmd.gradientBrushId,
+                                CornerRadius{0.0f, 0.0f, 0.0f, 0.0f},
+                                false,
+                                finalColor,
+                                1.0f,
+                                &node);
+                        } else {
+                            (void)tree.AllocateRenderNode(
+                                rcmd.localQuad.x,
+                                rcmd.localQuad.y,
+                                rcmd.localQuad.width,
+                                rcmd.localQuad.height,
+                                finalColor,
+                                0.0f,
+                                0.0f,
+                                &node);
+                        }
+                    } else {
+                        const std::uint32_t nid = tree.AllocateTexturedNode(
+                            rcmd.localQuad.x,
+                            rcmd.localQuad.y,
+                            rcmd.localQuad.width,
+                            rcmd.localQuad.height,
+                            rcmd.mask.u0,
+                            rcmd.mask.v0,
+                            rcmd.mask.u1,
+                            rcmd.mask.v1,
+                            finalColor,
+                            1.0f,
+                            &node,
+                            rcmd.mask.textureId);
+                        if (rcmd.gradientBrushId > 0u) {
+                            AttachNodeGradientBrush(tree, nid, static_cast<std::int32_t>(rcmd.gradientBrushId));
+                        }
+                    }
+                    const auto endNid = static_cast<std::uint32_t>(tree.nodes_.size());
+                    ApplyNodeTransform(tree, beginNid, endNid, cmdWorld2D, world3D, has3D, blend);
+                    emitted += (endNid - beginNid);
+                }
+
+                tree.SetActiveStencilState(prevStencilMode, prevStencilClipMask);
+                tree.activeClipEnabled_ = prevClipEnabled;
+                tree.activeClipRect_ = prevClipRect;
+                return emitted;
+            }
+        }
         entry = store->Images().LoadOrGetRive(req, img.rive.inputsRevision);
     }
     if (!entry && !img.uri.empty()) {
@@ -4357,6 +4559,7 @@ std::size_t VisualRenderAdapter::SyncPagedRenderTree(
                 visitStack.emplace_back(cid, effOp);
             }
         }
+#if !defined(__EMSCRIPTEN__)
         if (dirtyRiveUris.size() >= 2u) {
             struct RivePrefetchPool {
                 std::mutex mtx;
@@ -4455,6 +4658,7 @@ std::size_t VisualRenderAdapter::SyncPagedRenderTree(
             static RivePrefetchPool sRivePool;
             sRivePool.Run(atlas, dirtyRiveUris);
         }
+#endif
     }
 
     if (store != nullptr) {

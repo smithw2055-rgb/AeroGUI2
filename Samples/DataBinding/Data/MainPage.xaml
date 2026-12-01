@@ -2,11 +2,11 @@
   x:Class="DataBinding.MainWindow"
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-  xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+  xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
   xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
   xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
   mc:Ignorable="d"
-  xmlns:noesis="clr-namespace:NoesisGUIExtensions"
+  xmlns:aero="clr-namespace:AeroGUIExtensions"
   Title="NoesisGUI - Solar System"
   Background="#FF060C17"
   d:DesignWidth="1920" d:DesignHeight="1080"
@@ -42,7 +42,7 @@
         <Setter.Value>
           <Binding Path="Orbit">
             <Binding.Converter>
-              <noesis:MathConverter Expression="{}pow({0}/40,0.4)*770.0*0.707"/>
+              <aero:MathConverter Expression="{}pow({0}/40,0.4)*770.0*0.707"/>
             </Binding.Converter>
           </Binding>
         </Setter.Value>
@@ -51,28 +51,28 @@
         <Setter.Value>
           <Binding Path="Orbit">
             <Binding.Converter>
-              <noesis:MathConverter Expression="{}pow({0}/40,0.4)*770.0*0.707"/>
+              <aero:MathConverter Expression="{}pow({0}/40,0.4)*770.0*0.707"/>
             </Binding.Converter>
           </Binding>
         </Setter.Value>
       </Setter>
       <Setter Property="Template" Value="{StaticResource PlanetContainerTemplate}"/>
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-      <Setter Property="noesis:StyleInteraction.Triggers">
+      <Setter Property="tk:StyleInteraction.Triggers">
         <Setter.Value>
-          <noesis:StyleTriggerCollection>
-            <b:EventTrigger x:Name="FocusItemOnHover" EventName="MouseEnter">
-              <b:ControlStoryboardAction Storyboard="{StaticResource HideToolTip}" ControlStoryboardOption="Stop"/>
-              <noesis:SetFocusAction/>
-            </b:EventTrigger>
-            <b:EventTrigger x:Name="HideToolTipOnLeave" EventName="MouseLeave">
-              <b:ControlStoryboardAction Storyboard="{StaticResource HideToolTip}"/>
-            </b:EventTrigger>
-            <b:DataTrigger x:Name="UnselectWhenUnfocused" Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="False">
-              <b:ControlStoryboardAction Storyboard="{StaticResource HideToolTip}" ControlStoryboardOption="Stop"/>
-              <b:ChangePropertyAction PropertyName="IsSelected" Value="False"/>
-            </b:DataTrigger>
-          </noesis:StyleTriggerCollection>
+          <tk:StyleTriggerCollection>
+            <tk:EventTrigger x:Name="FocusItemOnHover" EventName="MouseEnter">
+              <tk:ControlStoryboardAction Storyboard="{StaticResource HideToolTip}" ControlStoryboardOption="Stop"/>
+              <tk:SetFocusAction/>
+            </tk:EventTrigger>
+            <tk:EventTrigger x:Name="HideToolTipOnLeave" EventName="MouseLeave">
+              <tk:ControlStoryboardAction Storyboard="{StaticResource HideToolTip}"/>
+            </tk:EventTrigger>
+            <tk:DataTrigger x:Name="UnselectWhenUnfocused" Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="False">
+              <tk:ControlStoryboardAction Storyboard="{StaticResource HideToolTip}" ControlStoryboardOption="Stop"/>
+              <tk:ChangePropertyAction PropertyName="IsSelected" Value="False"/>
+            </tk:DataTrigger>
+          </tk:StyleTriggerCollection>
         </Setter.Value>
       </Setter>
       <Style.Triggers>
@@ -87,28 +87,28 @@
           <Ellipse.Height>
             <Binding Path="Orbit">
               <Binding.Converter>
-                <noesis:MathConverter Expression="{}pow({0}/40,0.4)*770.0*2"/>
+                <aero:MathConverter Expression="{}pow({0}/40,0.4)*770.0*2"/>
               </Binding.Converter>
             </Binding>
           </Ellipse.Height>
           <Ellipse.Width>
             <Binding Path="Orbit">
               <Binding.Converter>
-                <noesis:MathConverter Expression="{}pow({0}/40,0.4)*770.0*2"/>
+                <aero:MathConverter Expression="{}pow({0}/40,0.4)*770.0*2"/>
               </Binding.Converter>
             </Binding>
           </Ellipse.Width>
           <Canvas.Top>
             <Binding Path="Orbit">
               <Binding.Converter>
-                <noesis:MathConverter Expression="{}pow({0}/40,0.4)*770.0*-0.293"/>
+                <aero:MathConverter Expression="{}pow({0}/40,0.4)*770.0*-0.293"/>
               </Binding.Converter>
             </Binding>
           </Canvas.Top>
           <Canvas.Left>
             <Binding Path="Orbit">
               <Binding.Converter>
-                <noesis:MathConverter Expression="{}pow({0}/40,0.4)*770.0*-1.707"/>
+                <aero:MathConverter Expression="{}pow({0}/40,0.4)*770.0*-1.707"/>
               </Binding.Converter>
             </Binding>
           </Canvas.Left>
@@ -185,20 +185,20 @@
       </DataTemplate.Triggers>
     </DataTemplate>
   </Page.Resources>
-  <noesis:LayoutScaler ReferenceResolution="600,600">
+  <aero:LayoutScaler ReferenceResolution="600,600">
     <Grid Background="Transparent">
-      <b:Interaction.Triggers>
-        <b:StoryboardCompletedTrigger x:Name="RemoveFocusWhenHidingToolTip" Storyboard="{StaticResource HideToolTip}">
-          <b:ChangePropertyAction TargetName="BgCtrl" PropertyName="Focusable" Value="True"/>
-          <noesis:SetFocusAction TargetName="BgCtrl"/>
-          <b:ChangePropertyAction TargetName="BgCtrl" PropertyName="Focusable" Value="False"/>
-        </b:StoryboardCompletedTrigger>
-        <b:EventTrigger x:Name="RemoveFocusWhenClickingBackground" EventName="PreviewMouseDown">
-          <b:ChangePropertyAction TargetName="BgCtrl" PropertyName="Focusable" Value="True"/>
-          <noesis:SetFocusAction TargetName="BgCtrl"/>
-          <b:ChangePropertyAction TargetName="BgCtrl" PropertyName="Focusable" Value="False"/>
-        </b:EventTrigger>
-      </b:Interaction.Triggers>
+      <tk:Interaction.Triggers>
+        <tk:StoryboardCompletedTrigger x:Name="RemoveFocusWhenHidingToolTip" Storyboard="{StaticResource HideToolTip}">
+          <tk:ChangePropertyAction TargetName="BgCtrl" PropertyName="Focusable" Value="True"/>
+          <tk:SetFocusAction TargetName="BgCtrl"/>
+          <tk:ChangePropertyAction TargetName="BgCtrl" PropertyName="Focusable" Value="False"/>
+        </tk:StoryboardCompletedTrigger>
+        <tk:EventTrigger x:Name="RemoveFocusWhenClickingBackground" EventName="PreviewMouseDown">
+          <tk:ChangePropertyAction TargetName="BgCtrl" PropertyName="Focusable" Value="True"/>
+          <tk:SetFocusAction TargetName="BgCtrl"/>
+          <tk:ChangePropertyAction TargetName="BgCtrl" PropertyName="Focusable" Value="False"/>
+        </tk:EventTrigger>
+      </tk:Interaction.Triggers>
       <Canvas HorizontalAlignment="Left" VerticalAlignment="Bottom">
         <Image Source="Images/Space.png" Width="1100" Canvas.Left="0" Canvas.Bottom="0">
           <Image.OpacityMask>
@@ -212,5 +212,5 @@
       <Control x:Name="BgCtrl" Focusable="False"/>
       <ListBox ItemsSource="{Binding Path=SolarSystemObjects}" Margin="10,10,10,10" ItemContainerStyle="{StaticResource PlanetContainerStyle}" Template="{StaticResource PlanetsListTemplate}" ItemsPanel="{StaticResource PlanetsListPanel}" ItemTemplate="{StaticResource SolarSystemObjectTemplate}" Focusable="False"/>
     </Grid>
-  </noesis:LayoutScaler>
+  </aero:LayoutScaler>
 </Page>

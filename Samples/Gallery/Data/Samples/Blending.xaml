@@ -3,8 +3,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
-    xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+    xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
+    xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
     xmlns:local="clr-namespace:Gallery"
     mc:Ignorable="d"
     d:DesignWidth="1280" d:DesignHeight="920"
@@ -41,40 +41,40 @@
             <Border Background="White">
               <Grid Margin="20,50,20,10">
                 <TextBlock Text="Multiply" FontSize="20" Foreground="Black" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-35,0,0"/>
-                <Ellipse Width="80" Height="80" Fill="Magenta" Margin="0,0,40,40" noesis:Element.BlendingMode="Multiply"/>
-                <Ellipse Width="80" Height="80" Fill="Yellow" Margin="40,0,0,40" noesis:Element.BlendingMode="Multiply"/>
-                <Ellipse Width="80" Height="80" Fill="Cyan" Margin="0,40,0,0" noesis:Element.BlendingMode="Multiply"/>
+                <Ellipse Width="80" Height="80" Fill="Magenta" Margin="0,0,40,40" aero:Element.BlendingMode="Multiply"/>
+                <Ellipse Width="80" Height="80" Fill="Yellow" Margin="40,0,0,40" aero:Element.BlendingMode="Multiply"/>
+                <Ellipse Width="80" Height="80" Fill="Cyan" Margin="0,40,0,0" aero:Element.BlendingMode="Multiply"/>
               </Grid>
             </Border>
             <Border Background="Black" Margin="10,0">
               <Grid Margin="20,50,20,10">
                 <TextBlock Text="Screen" FontSize="20" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-35,0,0"/>
-                <Ellipse Width="80" Height="80" Fill="Red" Margin="0,0,40,40" noesis:Element.BlendingMode="Screen"/>
-                <Ellipse Width="80" Height="80" Fill="Lime" Margin="40,0,0,40" noesis:Element.BlendingMode="Screen"/>
-                <Ellipse Width="80" Height="80" Fill="Blue" Margin="0,40,0,0" noesis:Element.BlendingMode="Screen"/>
+                <Ellipse Width="80" Height="80" Fill="Red" Margin="0,0,40,40" aero:Element.BlendingMode="Screen"/>
+                <Ellipse Width="80" Height="80" Fill="Lime" Margin="40,0,0,40" aero:Element.BlendingMode="Screen"/>
+                <Ellipse Width="80" Height="80" Fill="Blue" Margin="0,40,0,0" aero:Element.BlendingMode="Screen"/>
               </Grid>
             </Border>
             <Border Background="Black">
               <Grid Margin="20,50,20,10">
                 <TextBlock Text="Additive" FontSize="20" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-35,0,0"/>
-                <Ellipse Width="80" Height="80" Fill="Red" Margin="0,0,40,40" noesis:Element.BlendingMode="Additive"/>
-                <Ellipse Width="80" Height="80" Fill="Lime" Margin="40,0,0,40" noesis:Element.BlendingMode="Additive"/>
-                <Ellipse Width="80" Height="80" Fill="Blue" Margin="0,40,0,0" noesis:Element.BlendingMode="Additive"/>
+                <Ellipse Width="80" Height="80" Fill="Red" Margin="0,0,40,40" aero:Element.BlendingMode="Additive"/>
+                <Ellipse Width="80" Height="80" Fill="Lime" Margin="40,0,0,40" aero:Element.BlendingMode="Additive"/>
+                <Ellipse Width="80" Height="80" Fill="Blue" Margin="0,40,0,0" aero:Element.BlendingMode="Additive"/>
               </Grid>
             </Border>
           </StackPanel>
           <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
             <Grid>
               <Image Width="160" Source="{StaticResource nature}"/>
-              <Rectangle Fill="{StaticResource grad}" noesis:Element.BlendingMode="Multiply"/>
+              <Rectangle Fill="{StaticResource grad}" aero:Element.BlendingMode="Multiply"/>
             </Grid>
             <Grid Margin="10,0">
               <Image Width="160" Source="{StaticResource nature}"/>
-              <Rectangle Fill="{StaticResource grad}" noesis:Element.BlendingMode="Screen"/>
+              <Rectangle Fill="{StaticResource grad}" aero:Element.BlendingMode="Screen"/>
             </Grid>
             <Grid>
               <Image Width="160" Source="{StaticResource nature}"/>
-              <Rectangle Fill="{StaticResource grad}" noesis:Element.BlendingMode="Additive"/>
+              <Rectangle Fill="{StaticResource grad}" aero:Element.BlendingMode="Additive"/>
             </Grid>
           </StackPanel>
         </StackPanel>

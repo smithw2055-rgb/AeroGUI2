@@ -169,6 +169,13 @@ std::unique_ptr<IDisplaySurface> DisplaySurfaceFactory::CreateDisplaySurface(
             return posix;
         }
         if (posix && outDiagnostics) *outDiagnostics = std::string(posix->LastDiagnostics());
+#elif defined(__EMSCRIPTEN__)
+        auto em = CreateEmscriptenSurface();
+        if (em && em->Initialize(config, callbacks)) {
+            if (outDiagnostics) *outDiagnostics = std::string(em->LastDiagnostics());
+            return em;
+        }
+        if (em && outDiagnostics) *outDiagnostics = std::string(em->LastDiagnostics());
 #endif
         if (!config.allowHeadlessFallback) {
             return nullptr;

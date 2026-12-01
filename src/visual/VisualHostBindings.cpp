@@ -1,5 +1,6 @@
 #include "aero/visual/VisualHostBindings.hpp"
 
+#include "aero/asset/AeroResourcePack.hpp"
 #include "aero/asset/AssetUriResolver.hpp"
 #include "aero/asset/GradientBrush.hpp"
 #include "aero/core/StringUtils.hpp"
@@ -1098,6 +1099,18 @@ bool RegisterVisualHostBindings(
         std::string uriScratch;
         const std::string_view rawUri = ExtractStringArgView(backend, args, 0u, uriScratch);
 
+        if (auto packedStream = AeroResourceRegistry::Global().OpenAssetStream(rawUri)) {
+            const std::uint8_t* view = packedStream->TryDataView();
+            const std::size_t sz = packedStream->Size();
+            if (view != nullptr) {
+                std::size_t bomSkip = 0u;
+                if (sz >= 3u && view[0] == 0xEFu && view[1] == 0xBBu && view[2] == 0xBFu) {
+                    bomSkip = 3u;
+                }
+                return UnifiedValue{StringValue{std::string(reinterpret_cast<const char*>(view + bomSkip), sz - bomSkip)}};
+            }
+        }
+
         std::vector<std::string> searchDirs;
         std::vector<std::string> fallbackBaseDirs;
         if (const UIResourceStore* store = world.ResourceStore()) {
@@ -1136,7 +1149,7 @@ bool RegisterVisualHostBindings(
         return str::Utf8FromCodePoint(cpRaw);
     });
 
-    ok &= RegisterNativeXmlDomBindings(bindings, backend);
+    ok &= RegisterNativeXmlDomBindings(bindings, backend, &world);
 
     return ok;
 }

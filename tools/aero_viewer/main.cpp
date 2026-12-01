@@ -22,8 +22,14 @@ namespace {
 void PrintUsage() {
     std::printf(
         "aero-viewer v3.0 - AeroGUI 3.0 Sample & Composition Viewer\n"
-        "Usage: aero-viewer [options] [sample_dir|file.xaml|file.rs]\n"
-        "  --dir <sample_dir>      Load sample directory (.xaml + .rs/.cs files)\n"
+        "Usage:\n"
+        "  aero-viewer [options] --dir <sample_dir>                     (Directory mode)\n"
+        "  aero-viewer [options] --dll <aerogui_samples.dll> -s <Name>  (Precompiled DLL mode)\n"
+        "  aero-viewer [options] [sample_dir|samples.dll|file.xaml|file.rs]\n"
+        "  --dir <sample_dir>      Load sample from directory (.xaml + .rs/.cs + loose assets)\n"
+        "  --dll <samples.dll>     Load precompiled sample(s) directly from Assembly DLL (.aerors)\n"
+        "  -s, --sample <Name>     Select sample in --dll (e.g. Gallery, Buttons, V3/01_CodeFirstCounter)\n"
+        "  --list-samples          List all packaged samples inside --dll (default: aerogui_samples.dll)\n"
         "  --xaml <file.xaml>      Input XAML file (optional; repeatable via script inputs)\n"
         "  --rs <file.rs|file.cs>  Input RealScript / C#-compat file (repeatable)\n"
         "  --entry <ClassOrFn>     Optional entry class name or factory function\n"
@@ -44,6 +50,8 @@ void PrintUsage() {
         "  --backend <name>        Select render backend: auto|d3d11|d3d12|vk|mtl|gl|webgl2|wgpu|sw\n"
         "  --fixed-dt <sec>        Fixed simulation/animation delta time in seconds (e.g. 0.016667)\n"
         "  --stdlib-dll <path>     Path to aerogui_stdlib DLL (default mode: DLL)\n"
+        "  --pack <file.arpk>      Mount precompiled ARPK v1 resource pack (repeatable)\n"
+        "  --assembly <ext.dll>    Load Extension Assembly / Satellite Resource DLL (repeatable)\n"
         "  --stdlib-source         Load stdlib from source files instead of aerogui_stdlib DLL\n"
         "  --stdlib <dir>          Path to stdlib root directory (implies --stdlib-source)\n"
         "  --cache-dir <dir>       Use custom disk bytecode/stdlib cache directory (source mode)\n"
@@ -117,12 +125,82 @@ void AppendUniqueDir(std::vector<std::string>& list, const std::filesystem::path
     return {};
 }
 
+[[nodiscard]] std::string ResolveDefaultSamplesDllPath(const char* argv0) {
+#if defined(_WIN32)
+    constexpr const char* kFileName = "aerogui_samples.dll";
+#elif defined(__APPLE__)
+    constexpr const char* kFileName = "libaerogui_samples.dylib";
+#else
+    constexpr const char* kFileName = "libaerogui_samples.so";
+#endif
+    std::vector<std::filesystem::path> probes;
+    if (argv0 && argv0[0] != '\0') {
+        std::error_code ec;
+        const std::filesystem::path absExe = std::filesystem::absolute(std::filesystem::path(argv0), ec);
+        const std::filesystem::path exeDir = (!ec && absExe.has_parent_path())
+            ? absExe.parent_path()
+            : std::filesystem::path(argv0).parent_path();
+        if (!exeDir.empty()) {
+            probes.push_back(exeDir / kFileName);
+            probes.push_back(exeDir.parent_path() / kFileName);
+        }
+    }
+    probes.push_back(std::filesystem::current_path() / kFileName);
+    probes.push_back(std::filesystem::current_path() / "build" / "Release" / kFileName);
+    probes.push_back(std::filesystem::current_path() / "build" / "Debug" / kFileName);
+    probes.push_back(std::filesystem::current_path() / "build" / kFileName);
+
+    std::error_code ec;
+    for (const auto& cand : probes) {
+        if (std::filesystem::is_regular_file(cand, ec)) {
+            return cand.lexically_normal().generic_string();
+        }
+    }
+    return kFileName;
+}
+
+int PrintSamplesCatalog(const std::filesystem::path& dllPath) {
+    std::vector<aero::AeroSampleCatalogEntry> samples;
+    std::string err;
+    if (!aero::AeroAppHost::ListSamplesInAssemblyDll(dllPath, samples, &err)) {
+        std::cerr << err << "\n";
+        return 1;
+    }
+    std::printf(
+        "Packaged samples in '%s' (%zu total):\n"
+        "  %-28s %-36s %-11s %s\n",
+        dllPath.generic_string().c_str(),
+        samples.size(),
+        "SAMPLE ID",
+        "ROOT CLASS",
+        "DEFAULT DIP",
+        "MODULES");
+    for (const auto& s : samples) {
+        char dimBuf[32]{};
+        std::snprintf(dimBuf, sizeof(dimBuf), "%ux%u", s.defaultWidth, s.defaultHeight);
+        std::printf(
+            "  %-28s %-36s %-11s %s\n",
+            s.sampleId.c_str(),
+            s.rootClassName.empty() ? "(code-first)" : s.rootClassName.c_str(),
+            dimBuf,
+            s.moduleListCsv.c_str());
+    }
+    std::printf(
+        "\nRun a sample via DLL mode:\n  aero-viewer --dll \"%s\" --sample %s --gpu\n",
+        dllPath.generic_string().c_str(),
+        samples.empty() ? "Gallery" : samples.front().sampleId.c_str());
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const auto tProcStart = std::chrono::steady_clock::now();
 
     std::string sampleDir;
+    std::string samplesDllPath;
+    std::string sampleNameInDll;
+    bool listSamplesOnly = false;
     std::string xamlPath;
     std::vector<std::string> scriptPaths;
     std::string entryName;
@@ -149,6 +227,8 @@ int main(int argc, char** argv) {
 #endif
     bool stdlibDllFlagSet = false;
     std::string stdlibDllPath;
+    std::vector<std::string> resourcePackPaths;
+    std::vector<std::string> assemblyDllPaths;
     std::string stdlibDir;
     std::string cacheDir;
     bool allowCache = true;
@@ -172,6 +252,16 @@ int main(int argc, char** argv) {
             const char* v = needNext(arg);
             if (!v) return 2;
             sampleDir = v;
+        } else if (arg == "--dll" || arg == "--samples-dll") {
+            const char* v = needNext(arg);
+            if (!v) return 2;
+            samplesDllPath = v;
+        } else if (arg == "--sample" || arg == "-s") {
+            const char* v = needNext(arg);
+            if (!v) return 2;
+            sampleNameInDll = v;
+        } else if (arg == "--list-samples") {
+            listSamplesOnly = true;
         } else if (arg == "--xaml") {
             const char* v = needNext(arg);
             if (!v) return 2;
@@ -269,6 +359,14 @@ int main(int argc, char** argv) {
             stdlibDllPath = v;
             useStdlibDll = true;
             stdlibDllFlagSet = true;
+        } else if (arg == "--pack") {
+            const char* v = needNext(arg);
+            if (!v) return 2;
+            resourcePackPaths.emplace_back(v);
+        } else if (arg == "--assembly") {
+            const char* v = needNext(arg);
+            if (!v) return 2;
+            assemblyDllPaths.emplace_back(v);
         } else if (arg == "--stdlib-source") {
             useStdlibDll = false;
         } else if (arg == "--stdlib") {
@@ -291,21 +389,34 @@ int main(int argc, char** argv) {
         } else if (!arg.empty() && arg.front() != '-') {
             const std::filesystem::path posPath(arg);
             std::error_code posEc;
-            if (std::filesystem::is_directory(posPath, posEc)) {
-                sampleDir = std::string(arg);
-            } else {
-                const std::string ext = posPath.extension().string();
-                if (aero::str::EqualsIgnoreCase(ext, ".xaml") ||
-                    aero::str::EqualsIgnoreCase(ext, ".axaml")) {
-                    xamlPath = std::string(arg);
-                } else if (aero::str::EqualsIgnoreCase(ext, ".rs") ||
-                           aero::str::EqualsIgnoreCase(ext, ".cs")) {
-                    scriptPaths.emplace_back(arg);
+            const std::string ext = posPath.extension().string();
+            const bool isSharedLibExt =
+                aero::str::EqualsIgnoreCase(ext, ".dll") ||
+                aero::str::EqualsIgnoreCase(ext, ".so") ||
+                aero::str::EqualsIgnoreCase(ext, ".dylib");
+            if (isSharedLibExt && samplesDllPath.empty()) {
+                samplesDllPath = std::string(arg);
+            } else if (!samplesDllPath.empty() && sampleNameInDll.empty() &&
+                       !std::filesystem::exists(posPath, posEc)) {
+                sampleNameInDll = std::string(arg);
+            } else if (std::filesystem::is_directory(posPath, posEc)) {
+                if (!samplesDllPath.empty() && sampleNameInDll.empty()) {
+                    sampleNameInDll = std::string(arg);
                 } else {
-                    std::cerr << "Unknown positional argument: " << arg << "\n";
-                    PrintUsage();
-                    return 2;
+                    sampleDir = std::string(arg);
                 }
+            } else if (aero::str::EqualsIgnoreCase(ext, ".xaml") ||
+                       aero::str::EqualsIgnoreCase(ext, ".axaml")) {
+                xamlPath = std::string(arg);
+            } else if (aero::str::EqualsIgnoreCase(ext, ".rs") ||
+                       aero::str::EqualsIgnoreCase(ext, ".cs")) {
+                scriptPaths.emplace_back(arg);
+            } else if (!samplesDllPath.empty() && sampleNameInDll.empty()) {
+                sampleNameInDll = std::string(arg);
+            } else {
+                std::cerr << "Unknown positional argument: " << arg << "\n";
+                PrintUsage();
+                return 2;
             }
         } else {
             std::cerr << "Unknown option: " << arg << "\n";
@@ -314,114 +425,18 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (sampleDir.empty() && xamlPath.empty() && scriptPaths.empty()) {
+    if (samplesDllPath.empty() && (listSamplesOnly || (!sampleNameInDll.empty() && sampleDir.empty()))) {
+        samplesDllPath = ResolveDefaultSamplesDllPath(argc > 0 ? argv[0] : nullptr);
+    }
+
+    if (listSamplesOnly) {
+        return PrintSamplesCatalog(std::filesystem::path(samplesDllPath));
+    }
+
+    const bool useSamplesDllMode = !samplesDllPath.empty();
+    if (!useSamplesDllMode && sampleDir.empty() && xamlPath.empty() && scriptPaths.empty()) {
         PrintUsage();
         return 0;
-    }
-
-#ifndef AERO_HAS_COMPILER_V3
-    std::cerr << "aero-viewer was built without AERO_HAS_COMPILER_V3 compiler support.\n";
-    return 1;
-#else
-    aero::AeroV3CompileInput compileInput;
-    aero::AeroAppHostConfig hostCfg;
-
-    if (!sampleDir.empty()) {
-        if (!aero::DiscoverSampleProject(std::filesystem::path(sampleDir), compileInput, hostCfg)) {
-            std::cerr << "Failed to discover sample project: " << sampleDir << "\n";
-            return 1;
-        }
-    }
-
-    compileInput.includeStdlib = true;
-    compileInput.useStdlibDll = useStdlibDll;
-    compileInput.stdlibDllPath = stdlibDllPath;
-    compileInput.retainStdlibDllCache = false;
-    compileInput.treeShakeStdlib = useStdlibDll ? false : !disableTreeShake;
-    compileInput.optimizeBytecode = optimizeO2;
-    compileInput.emitAotCpp = false;
-    compileInput.compilerSession = nullptr;
-    if (useStdlibDll) {
-        compileInput.allowDiskCache = allowCache;
-        compileInput.allowStdlibCache = false;
-        if (allowCache) {
-            if (cacheDir.empty()) {
-                cacheDir = ResolveDefaultViewerCacheDir();
-            }
-            compileInput.cacheDir = cacheDir;
-        } else {
-            compileInput.cacheDir.clear();
-        }
-        compileInput.stdlibRootDir.clear();
-    } else {
-        compileInput.allowDiskCache = allowCache;
-        compileInput.allowStdlibCache = false;
-        if (allowCache) {
-            if (cacheDir.empty()) {
-                cacheDir = ResolveDefaultViewerCacheDir();
-            }
-            compileInput.cacheDir = cacheDir;
-        } else {
-            compileInput.cacheDir.clear();
-        }
-        if (!stdlibDir.empty()) {
-            compileInput.stdlibRootDir = stdlibDir;
-        } else if (compileInput.stdlibRootDir.empty()) {
-            compileInput.stdlibRootDir = ResolveDefaultStdlibDir(argc > 0 ? argv[0] : nullptr);
-        }
-    }
-
-    if (!xamlPath.empty()) {
-        const std::filesystem::path xp = std::filesystem::path(xamlPath).lexically_normal();
-        compileInput.xamlPath = xp.generic_string();
-        if (!ReadFileText(xp, compileInput.xamlContent)) {
-            std::cerr << "Failed to read XAML file: " << xamlPath << "\n";
-            return 1;
-        }
-        compileInput.additionalXamlSources.erase(
-            std::remove_if(
-                compileInput.additionalXamlSources.begin(),
-                compileInput.additionalXamlSources.end(),
-                [&](const aero::SourceFile& sf) {
-                    return aero::str::EqualsIgnoreCase(
-                        std::filesystem::path(sf.path).lexically_normal().generic_string(),
-                        compileInput.xamlPath);
-                }),
-            compileInput.additionalXamlSources.end());
-
-        if (xp.has_parent_path()) {
-            const std::filesystem::path xpDir = xp.parent_path();
-            if (compileInput.resourceSearchRoot.empty()) {
-                compileInput.resourceSearchRoot = xpDir.generic_string();
-            }
-            AppendUniqueDir(compileInput.resourceSearchPaths, xpDir);
-            AppendUniqueDir(hostCfg.assetSearchDirs, xpDir);
-        }
-    }
-
-    for (const auto& sp : scriptPaths) {
-        const std::filesystem::path spPath = std::filesystem::path(sp).lexically_normal();
-        const std::string norm = spPath.generic_string();
-        const bool alreadyAdded = std::any_of(
-            compileInput.scriptSources.begin(),
-            compileInput.scriptSources.end(),
-            [&](const aero::SourceFile& sf) {
-                return aero::str::EqualsIgnoreCase(
-                    std::filesystem::path(sf.path).lexically_normal().generic_string(),
-                    norm);
-            });
-        if (alreadyAdded) {
-            continue;
-        }
-        std::string text;
-        if (!ReadFileText(spPath, text)) {
-            std::cerr << "Failed to read script file: " << sp << "\n";
-            return 1;
-        }
-        aero::SourceFile sf;
-        sf.path = norm;
-        sf.content = std::move(text);
-        compileInput.scriptSources.push_back(std::move(sf));
     }
 
     if (requestedBackend != aero::RequestedBackend::Auto &&
@@ -431,6 +446,16 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (useSamplesDllMode && sampleNameInDll.empty() && entryName.empty()) {
+        std::vector<aero::AeroSampleCatalogEntry> catalogProbe;
+        if (aero::AeroAppHost::ListSamplesInAssemblyDll(
+                std::filesystem::path(samplesDllPath), catalogProbe, nullptr) &&
+            catalogProbe.size() > 1u) {
+            return PrintSamplesCatalog(std::filesystem::path(samplesDllPath));
+        }
+    }
+
+    aero::AeroAppHostConfig hostCfg;
     hostCfg.viewportWidth = width;
     hostCfg.viewportHeight = height;
     hostCfg.headless = headless;
@@ -449,27 +474,206 @@ int main(int argc, char** argv) {
         hostCfg.entryClassName = entryName;
         hostCfg.entryFunctionName = entryName;
     }
-    if (!compileInput.resourceSearchRoot.empty()) {
-        AppendUniqueDir(hostCfg.assetSearchDirs, std::filesystem::path(compileInput.resourceSearchRoot));
-    }
 
-    aero::AeroAppHost host(hostCfg);
-
-    std::string compileErr;
-    if (!host.CompileAndLoad(compileInput, &compileErr)) {
-        std::cerr << compileErr << "\n";
+    std::unique_ptr<aero::AeroAppHost> hostPtr;
+    if (useSamplesDllMode) {
+        hostPtr = std::make_unique<aero::AeroAppHost>(hostCfg);
+        for (const auto& pp : resourcePackPaths) {
+            if (!hostPtr->MountResourcePackFile(std::filesystem::path(pp))) {
+                std::cerr << hostPtr->LastError() << "\n";
+                return 1;
+            }
+        }
+        for (const auto& ap : assemblyDllPaths) {
+            if (!hostPtr->LoadAssemblyDll(std::filesystem::path(ap))) {
+                std::cerr << hostPtr->LastError() << "\n";
+                return 1;
+            }
+        }
+        if (!hostPtr->LoadSampleFromAssemblyDll(
+                std::filesystem::path(samplesDllPath),
+                sampleNameInDll,
+                stdlibDllPath,
+                entryName)) {
+            std::cerr << hostPtr->LastError() << "\n";
+            return 1;
+        }
+    } else {
+#ifndef AERO_HAS_COMPILER_V3
+        std::cerr << "aero-viewer was built without AERO_HAS_COMPILER_V3 compiler support (use --dll <samples.dll>).\n";
         return 1;
+#else
+        aero::AeroV3CompileInput compileInput;
+
+        if (!sampleDir.empty()) {
+            if (!aero::DiscoverSampleProject(std::filesystem::path(sampleDir), compileInput, hostCfg)) {
+                std::cerr << "Failed to discover sample project: " << sampleDir << "\n";
+                return 1;
+            }
+        }
+
+        compileInput.includeStdlib = true;
+        compileInput.useStdlibDll = useStdlibDll;
+        compileInput.stdlibDllPath = stdlibDllPath;
+        compileInput.referencedAssemblyDllPaths = assemblyDllPaths;
+        compileInput.retainStdlibDllCache = false;
+        compileInput.treeShakeStdlib = useStdlibDll ? false : !disableTreeShake;
+        compileInput.optimizeBytecode = optimizeO2;
+        compileInput.emitAotCpp = false;
+        compileInput.compilerSession = nullptr;
+        if (useStdlibDll) {
+            compileInput.allowDiskCache = allowCache;
+            compileInput.allowStdlibCache = false;
+            if (allowCache) {
+                if (cacheDir.empty()) {
+                    cacheDir = ResolveDefaultViewerCacheDir();
+                }
+                compileInput.cacheDir = cacheDir;
+            } else {
+                compileInput.cacheDir.clear();
+            }
+            compileInput.stdlibRootDir.clear();
+        } else {
+            compileInput.allowDiskCache = allowCache;
+            compileInput.allowStdlibCache = false;
+            if (allowCache) {
+                if (cacheDir.empty()) {
+                    cacheDir = ResolveDefaultViewerCacheDir();
+                }
+                compileInput.cacheDir = cacheDir;
+            } else {
+                compileInput.cacheDir.clear();
+            }
+            if (!stdlibDir.empty()) {
+                compileInput.stdlibRootDir = stdlibDir;
+            } else if (compileInput.stdlibRootDir.empty()) {
+                compileInput.stdlibRootDir = ResolveDefaultStdlibDir(argc > 0 ? argv[0] : nullptr);
+            }
+        }
+
+        if (!xamlPath.empty()) {
+            const std::filesystem::path xp = std::filesystem::path(xamlPath).lexically_normal();
+            compileInput.xamlPath = xp.generic_string();
+            if (!ReadFileText(xp, compileInput.xamlContent)) {
+                std::cerr << "Failed to read XAML file: " << xamlPath << "\n";
+                return 1;
+            }
+            compileInput.additionalXamlSources.erase(
+                std::remove_if(
+                    compileInput.additionalXamlSources.begin(),
+                    compileInput.additionalXamlSources.end(),
+                    [&](const aero::SourceFile& sf) {
+                        return aero::str::EqualsIgnoreCase(
+                            std::filesystem::path(sf.path).lexically_normal().generic_string(),
+                            compileInput.xamlPath);
+                    }),
+                compileInput.additionalXamlSources.end());
+
+            if (xp.has_parent_path()) {
+                const std::filesystem::path xpDir = xp.parent_path();
+                if (compileInput.resourceSearchRoot.empty()) {
+                    compileInput.resourceSearchRoot = xpDir.generic_string();
+                }
+                AppendUniqueDir(compileInput.resourceSearchPaths, xpDir);
+                AppendUniqueDir(hostCfg.assetSearchDirs, xpDir);
+            }
+        }
+
+        for (const auto& sp : scriptPaths) {
+            const std::filesystem::path spPath = std::filesystem::path(sp).lexically_normal();
+            const std::string norm = spPath.generic_string();
+            const bool alreadyAdded = std::any_of(
+                compileInput.scriptSources.begin(),
+                compileInput.scriptSources.end(),
+                [&](const aero::SourceFile& sf) {
+                    return aero::str::EqualsIgnoreCase(
+                        std::filesystem::path(sf.path).lexically_normal().generic_string(),
+                        norm);
+                });
+            if (alreadyAdded) {
+                continue;
+            }
+            std::string text;
+            if (!ReadFileText(spPath, text)) {
+                std::cerr << "Failed to read script file: " << sp << "\n";
+                return 1;
+            }
+            aero::SourceFile sf;
+            sf.path = norm;
+            sf.content = std::move(text);
+            compileInput.scriptSources.push_back(std::move(sf));
+        }
+
+        hostCfg.viewportWidth = width;
+        hostCfg.viewportHeight = height;
+        hostCfg.headless = headless;
+        hostCfg.enableHighDpi = !headless && !noDpiFlag;
+        hostCfg.dpiScale = noDpiFlag ? 0.0f : dpiScaleOverride;
+        if (softwareFlagSet) {
+            hostCfg.preferSoftwareRasterizer = preferSoftware;
+        }
+        if (backendFlagSet) {
+            hostCfg.requestedBackend = requestedBackend;
+        }
+        hostCfg.fixedDtSeconds = fixedDtSeconds;
+        hostCfg.optimizeBytecode = optimizeO2;
+        hostCfg.enableStencilJit = enableStencilJit;
+        if (!entryName.empty()) {
+            hostCfg.entryClassName = entryName;
+            hostCfg.entryFunctionName = entryName;
+        }
+        if (!compileInput.resourceSearchRoot.empty()) {
+            AppendUniqueDir(hostCfg.assetSearchDirs, std::filesystem::path(compileInput.resourceSearchRoot));
+        }
+
+        hostPtr = std::make_unique<aero::AeroAppHost>(hostCfg);
+        for (const auto& pp : resourcePackPaths) {
+            if (!hostPtr->MountResourcePackFile(std::filesystem::path(pp))) {
+                std::cerr << hostPtr->LastError() << "\n";
+                return 1;
+            }
+        }
+        for (const auto& ap : assemblyDllPaths) {
+            if (!hostPtr->LoadAssemblyDll(std::filesystem::path(ap))) {
+                std::cerr << hostPtr->LastError() << "\n";
+                return 1;
+            }
+        }
+
+        std::string compileErr;
+        if (!hostPtr->CompileAndLoad(compileInput, &compileErr)) {
+            std::cerr << compileErr << "\n";
+            return 1;
+        }
+        compileInput = {};
+#endif
     }
-    compileInput = {};
+
+    aero::AeroAppHost& host = *hostPtr;
 
     auto printStartupProfile = [&](double firstFrameMs) {
         if (!profileStartup) {
             return;
         }
-        const auto* cr = host.LastCompileResult();
-        const double dllMs = cr ? cr->stdlibDllLoadMs : 0.0;
-        const double compMs = cr ? cr->compileFrontendAndMirMs : 0.0;
-        const double lnkMs = cr ? cr->linkMs : 0.0;
+        const auto& dm = host.LastDllLoadMetrics();
+        const char* modeLabel = "source";
+        double dllMs = 0.0;
+        double compMs = 0.0;
+        double lnkMs = 0.0;
+        if (dm.usedSampleDll) {
+            modeLabel = "samples-dll";
+            dllMs = dm.sampleDllLoadMs + dm.stdlibDllLoadMs;
+            compMs = 0.0;
+            lnkMs = dm.linkMs;
+        } else {
+#ifdef AERO_HAS_COMPILER_V3
+            const auto* cr = host.LastCompileResult();
+            modeLabel = (cr && cr->usedStdlibDll) ? "dll" : "source";
+            dllMs = cr ? cr->stdlibDllLoadMs : 0.0;
+            compMs = cr ? cr->compileFrontendAndMirMs : 0.0;
+            lnkMs = cr ? cr->linkMs : 0.0;
+#endif
+        }
         const auto tNow = std::chrono::steady_clock::now();
         const double totalMs = std::chrono::duration<double, std::milli>(tNow - tProcStart).count();
         const auto prog = host.Program();
@@ -482,7 +686,7 @@ int main(int argc, char** argv) {
         const std::string_view activeBackend = host.ActiveBackendName();
         std::printf(
             "[PROFILE] mode=%s backend=%.*s dll_load_ms=%.2f compile_ms=%.2f link_ms=%.2f first_frame_ms=%.2f total_ms=%.2f lazy_compiled=%zu/%zu (%.1f%%) rss_mb=%.2f\n",
-            (cr && cr->usedStdlibDll) ? "dll" : "source",
+            modeLabel,
             static_cast<int>(activeBackend.size()),
             activeBackend.data(),
             dllMs,
@@ -607,5 +811,4 @@ int main(int argc, char** argv) {
     }
     std::printf("aero-viewer exited cleanly after %llu frames.\n", static_cast<unsigned long long>(rendered));
     return 0;
-#endif
 }

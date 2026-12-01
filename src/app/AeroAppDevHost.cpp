@@ -319,6 +319,7 @@ bool CompileAndLoadIntoAppHost(
     AeroAppHost& host,
     const AeroV3CompileInput& input,
     std::string* outError) {
+    AeroResourceRegistry::Global().SetActiveScopePrefix({});
     AeroV3CompileInput effective = input;
     effective.skipRawBytecodeOutput = true;
     effective.retainBytecodeModules = false;
@@ -331,6 +332,11 @@ bool CompileAndLoadIntoAppHost(
     }
     for (const auto& dir : effective.resourceSearchPaths) {
         host.RegisterAssetDirectory(dir);
+    }
+    for (const auto& dllPath : effective.referencedAssemblyDllPaths) {
+        if (!dllPath.empty()) {
+            (void)host.LoadAssemblyDll(std::filesystem::path(dllPath));
+        }
     }
     auto compiled = std::make_unique<AeroV3CompileResult>(AeroCompilerV3{}.Compile(effective));
     if (!compiled->succeeded || !compiled->programImage) {

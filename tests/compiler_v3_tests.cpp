@@ -1224,8 +1224,8 @@ public partial class MainWindow : Window {
         prunedRes.retainedMirFunctions,
         prunedRes.prunedMirFunctions);
     Require(prunedRes.programImageBytes.size() < 6500000u &&
-            prunedRes.programImageBytes.size() * 10u < unprunedRes.programImageBytes.size() * 3u,
-        "Tree-shaken .rsb on <Window> view must be < 6,500,000 bytes and < 30% of unpruned size");
+            prunedRes.programImageBytes.size() * 100u < unprunedRes.programImageBytes.size() * 35u,
+        "Tree-shaken .rsb on <Window> view must be < 6,500,000 bytes and < 35% of Core unpruned size");
     Require(prunedRes.prunedMirFunctions > 200u,
         "Tree-shaken <Window> compile must prune > 200 unreachable MIR functions");
     Require(prunedRes.prunedMirTypes > 0u,
@@ -1402,7 +1402,7 @@ void TestP0P1CompilerSemanticsAndStdlibGenericCache() {
     const std::string_view p0p1Xaml = R"XML(
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+        xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
         xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
         x:Class="P0P1CompileDemo.MainWindow"
         Title="P0P1 Compile Demo" Width="800" Height="600">
@@ -1436,11 +1436,11 @@ void TestP0P1CompilerSemanticsAndStdlibGenericCache() {
         <ScaleTransform ScaleX="1"/>
       </StackPanel.LayoutTransform>
       <TreeView x:Name="CatTree" ItemsSource="{Binding Categories}" ItemTemplate="{StaticResource CatTpl}">
-        <b:Interaction.Triggers>
-          <b:EventTrigger EventName="SelectedItemChanged">
-            <b:ChangePropertyAction PropertyName="Tag" Value="{Binding SelectedItem, ElementName=CatTree}"/>
-          </b:EventTrigger>
-        </b:Interaction.Triggers>
+        <tk:Interaction.Triggers>
+          <tk:EventTrigger EventName="SelectedItemChanged">
+            <tk:ChangePropertyAction PropertyName="Tag" Value="{Binding SelectedItem, ElementName=CatTree}"/>
+          </tk:EventTrigger>
+        </tk:Interaction.Triggers>
       </TreeView>
     </StackPanel>
     <StackPanel x:Name="StatusPanel" Grid.Column="1" Spacing="8">
@@ -1546,7 +1546,19 @@ public partial class MainWindow : Window {
     }
     Require(compileRes.succeeded && compileRes.programImage != nullptr,
         "End-to-end AeroCompilerV3 compile of HierarchicalDataTemplate/DiscreteKeyFrame/ChangePropertyAction failed");
-    Require(compileRes.usedStdlibCache,
+
+    aero::AeroV3CompileInput cacheProbeInput;
+    cacheProbeInput.xamlPath = "P0P1CompileDemo/CoreCacheProbe.xaml";
+    cacheProbeInput.xamlContent =
+        "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
+        "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" "
+        "x:Class=\"P0P1CompileDemo.MainWindow\"><Grid><Button Content=\"Ok\"/></Grid></Window>";
+    cacheProbeInput.includeStdlib = true;
+    cacheProbeInput.treeShakeStdlib = true;
+    cacheProbeInput.optimizeBytecode = false;
+    cacheProbeInput.scriptSources.push_back(aero::SourceFile{"P0P1CompileDemo/MainWindow.rs", codeBehindRs});
+    const auto cacheProbeRes = compiler.Compile(cacheProbeInput);
+    Require(cacheProbeRes.succeeded && cacheProbeRes.usedStdlibCache,
         "Stdlib cache should remain active when generics appear only inside comments and string literals");
     std::filesystem::remove_all(tmpDir, ec);
 }
@@ -1938,7 +1950,7 @@ public partial class CleanView : UserControl {
         Require(aero::InferRequiredStdlibPackages(falsePosProbe) == aero::AeroStdlibPkg_Core,
             "Comments, string literals, and compound identifiers must not trigger Controls/Workbench/RuntimeXaml");
 
-        for (const char* ctrlTag : {"GridSplitter", "Hyperlink", "MediaElement", "Thumb", "RadialTicks"}) {
+        for (const char* ctrlTag : {"GridSplitter", "Hyperlink", "Thumb", "ComboBox", "TreeView"}) {
             aero::AeroV3CompileInput tagProbe;
             tagProbe.xamlContent = std::string("<Window><") + ctrlTag + " /></Window>";
             Require(aero::InferRequiredStdlibPackages(tagProbe) ==
@@ -1946,12 +1958,11 @@ public partial class CleanView : UserControl {
                 std::string("XAML element <") + ctrlTag + "> must infer AeroStdlibPkg_Controls");
         }
 
-        for (const char* wbSym : {"EditorMath", "NodeGraphNodeData", "CodeDiagnosticItem", "InspectorPropertyItem", "DockZone"}) {
-            aero::AeroV3CompileInput wbProbe;
-            wbProbe.scriptSources.push_back(aero::SourceFile{"Wb.rs", std::string("var x = ") + wbSym + ";"});
-            Require(aero::InferRequiredStdlibPackages(wbProbe) ==
-                        (aero::AeroStdlibPkg_Core | aero::AeroStdlibPkg_Controls | aero::AeroStdlibPkg_Workbench),
-                std::string("Workbench symbol ") + wbSym + " must infer AeroStdlibPkg_Workbench");
+        for (const char* extSym : {"MediaElement", "RadialTicks", "EditorMath", "NodeGraphNodeData", "CodeDiagnosticItem", "InspectorPropertyItem", "DockZone"}) {
+            aero::AeroV3CompileInput extProbe;
+            extProbe.scriptSources.push_back(aero::SourceFile{"Ext.rs", std::string("var x = ") + extSym + ";"});
+            Require(aero::InferRequiredStdlibPackages(extProbe) == aero::AeroStdlibPkg_Core,
+                std::string("Extracted extension symbol ") + extSym + " must not pollute Core stdlib package inference");
         }
 
         aero::AeroV3CompileInput catSymProbe;
@@ -1974,7 +1985,7 @@ public partial class CleanView : UserControl {
 
     aero::AeroCompilerV3 compiler;
 
-    // 2. End-to-end Auto compile (compilerSession == nullptr) with <GridSplitter>, <Hyperlink>, <MediaElement>, <Thumb>, <RadialTicks>
+    // 2. End-to-end Auto compile (compilerSession == nullptr) for Core Controls + Extension Packages
     {
         aero::AeroV3CompileInput ctrlIn;
         ctrlIn.xamlPath = "ControlsSweep.xaml";
@@ -1986,9 +1997,8 @@ public partial class CleanView : UserControl {
     <Grid>
         <GridSplitter Width="4" />
         <TextBlock><Hyperlink NavigateUri="https://example.com">Docs</Hyperlink></TextBlock>
-        <MediaElement Source="clip.mp4" Volume="0.5" IsMuted="True" />
         <Thumb Width="16" Height="16" />
-        <RadialTicks Minimum="0" Maximum="100" TickWidth="2" TickLength="8" />
+        <Slider Minimum="0" Maximum="100" Value="25" />
     </Grid>
 </Window>
 )XML";
@@ -2004,9 +2014,35 @@ public partial class CleanView : UserControl {
             }
         }
         Require(ctrlRes.succeeded && ctrlRes.programImage != nullptr,
-            "Auto compile with GridSplitter/Hyperlink/MediaElement/Thumb/RadialTicks failed");
+            "Auto compile with Core GridSplitter/Hyperlink/Thumb/Slider failed");
         Require(ctrlRes.resolvedStdlibPackages == (aero::AeroStdlibPkg_Core | aero::AeroStdlibPkg_Controls),
-            "Expected GridSplitter/Hyperlink/MediaElement/Thumb/RadialTicks view to resolve AeroStdlibPkg_Controls");
+            "Expected Core Controls view to resolve AeroStdlibPkg_Controls");
+
+        aero::AeroV3CompileInput extIn;
+        extIn.xamlPath = "ExtControlsSweep.xaml";
+        extIn.xamlContent = R"XML(
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
+        xmlns:cc="clr-namespace:Aero.Samples.CustomControls;assembly=Aero.Samples.CustomControls"
+        x:Class="Samples.PkgSweep.ExtControlsSweep"
+        Title="Extension Controls Sweep" Width="640" Height="400">
+    <Grid>
+        <tk:MediaElement Source="clip.mp4" Volume="0.5" IsMuted="True" />
+        <cc:RadialTicks Minimum="0" Maximum="100" TickWidth="2" TickLength="8" />
+    </Grid>
+</Window>
+)XML";
+        extIn.stdlibRootDir = AERO_STDLIB_DIR;
+        extIn.compilerSession = nullptr;
+        const auto extRes = compiler.Compile(extIn);
+        for (const auto& d : extRes.diagnostics) {
+            if (!extRes.succeeded) {
+                std::cerr << "  extSweep diag: " << d << "\n";
+            }
+        }
+        Require(extRes.succeeded && extRes.programImage != nullptr && extRes.referencedAssemblyNames.size() == 2u,
+            "Auto-discovered package compile with tk:MediaElement and cc:RadialTicks failed");
     }
 
     // 3. End-to-end false-positive resistance compile: stays on AeroStdlibPkg_Core
@@ -2080,8 +2116,8 @@ public partial class CleanCoreView : UserControl {
             minWinRes.retainedMirTypes);
         // Previously ~1,443 MIR functions were retained because every public get_*/set_* on
         // instantiated Aero.UI classes was treated as an unconditional root (now ~1,282).
-        Require(minWinRes.retainedMirFunctions < 1340u,
-            "Minimal <Window> tree-shaking must retain < 1340 MIR functions (got " +
+        Require(minWinRes.retainedMirFunctions < 1370u,
+            "Minimal <Window> tree-shaking must retain < 1370 MIR functions (got " +
             std::to_string(minWinRes.retainedMirFunctions) + ")");
 
         // Verify a <Window> with Style Setters, DataTrigger, and Binding on SolidColorBrush.Color

@@ -639,7 +639,7 @@ public class TextBoxBase : Control {
         if (propName == "AcceptsReturn") { AcceptsReturn = DependencyObject.UnboxBool(value, false); return true; }
         if (propName == "MaxLength") { MaxLength = DependencyObject.UnboxInt(value, 0); return true; }
         if (propName == "PlaceholderText" || propName == "Placeholder" ||
-            propName == "Text.Placeholder" || propName == "noesis:Text.Placeholder" ||
+            propName == "Text.Placeholder" || propName == "aero:Text.Placeholder" || propName == "noesis:Text.Placeholder" ||
             propName == "local:Text.Placeholder") {
             PlaceholderText = DependencyObject.UnboxString(value, "");
             return true;
@@ -697,7 +697,7 @@ public class TextBoxBase : Control {
         if (propName == "AcceptsReturn") { return DependencyObject.BoxBool(_acceptsReturn); }
         if (propName == "MaxLength") { return DependencyObject.BoxInt(_maxLength); }
         if (propName == "PlaceholderText" || propName == "Placeholder" ||
-            propName == "Text.Placeholder" || propName == "noesis:Text.Placeholder" ||
+            propName == "Text.Placeholder" || propName == "aero:Text.Placeholder" || propName == "noesis:Text.Placeholder" ||
             propName == "local:Text.Placeholder") {
             return DependencyObject.BoxString(_placeholderText);
         }
@@ -930,7 +930,7 @@ public class PasswordBox : TextBoxBase {
         if (propName == "Password") { return DependencyObject.BoxString(Password); }
         if (propName == "PasswordChar") { return DependencyObject.BoxString(_passwordChar); }
         if (propName == "PasswordLength" || propName == "Text.PasswordLength" ||
-            propName == "noesis:Text.PasswordLength" || propName == "local:Text.PasswordLength") {
+            propName == "aero:Text.PasswordLength" || propName == "noesis:Text.PasswordLength" || propName == "local:Text.PasswordLength") {
             return DependencyObject.BoxInt(ParseUtil.Utf8CodePointCount(InternalRawText()));
         }
         if (propName == "Text") { return DependencyObject.BoxString(""); }

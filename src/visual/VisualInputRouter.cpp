@@ -8,6 +8,7 @@
 
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/ImageAtlas.hpp"
+#include "aero/render/RiveRenderer.hpp"
 
 namespace aero {
 
@@ -346,35 +347,51 @@ namespace {
             const bool isRiveUri = img.uri.size() >= 7u && img.uri.substr(0u, 7u) == "rive://";
             if (img.rive.active || isRiveUri) {
                 if (const UIResourceStore* store = world.ResourceStore()) {
-                    const ImageAtlas& atlas = store->Images();
-                    const ImageAtlasEntry* entry = img.rive.active
-                        ? atlas.FindLoadedRive(img.rive.instanceId, img.rive.assetPath)
-                        : atlas.FindLoaded(img.uri);
-                    if (entry != nullptr) {
-                        const Rect localBox{0.0f, 0.0f, node->layout.layoutRect.width, node->layout.layoutRect.height};
-                        const ImageStretchPlacement place = ComputeImageStretchPlacement(
+                    const Rect localBox{0.0f, 0.0f, node->layout.layoutRect.width, node->layout.layoutRect.height};
+                    bool riveHit = false;
+                    if (img.rive.active &&
+                        HitTestCachedRive(
+                            img.rive.instanceId,
+                            img.rive.assetPath,
+                            *store,
                             localBox,
-                            static_cast<float>(entry->width),
-                            static_cast<float>(entry->height),
                             img.stretch,
                             img.stretchDir,
-                            entry->u0, entry->v0, entry->u1, entry->v1);
-                        if (!place.valid ||
-                            localPt.x < place.destRect.x ||
-                            localPt.y < place.destRect.y ||
-                            localPt.x > place.destRect.x + place.destRect.width ||
-                            localPt.y > place.destRect.y + place.destRect.height ||
-                            place.destRect.width <= 1e-4f ||
-                            place.destRect.height <= 1e-4f) {
+                            localPt,
+                            riveHit)) {
+                        if (!riveHit) {
                             return VisualNodeId{};
                         }
-                        const float rx = (localPt.x - place.destRect.x) / place.destRect.width;
-                        const float ry = (localPt.y - place.destRect.y) / place.destRect.height;
-                        const float u = place.u0 + rx * (place.u1 - place.u0);
-                        const float v = place.v0 + ry * (place.v1 - place.v0);
-                        const Color px = atlas.SampleBilinearRgba(entry->textureId, u, v);
-                        if (px.a < 0.03f) {
-                            return VisualNodeId{};
+                    } else {
+                        const ImageAtlas& atlas = store->Images();
+                        const ImageAtlasEntry* entry = img.rive.active
+                            ? atlas.FindLoadedRive(img.rive.instanceId, img.rive.assetPath)
+                            : atlas.FindLoaded(img.uri);
+                        if (entry != nullptr) {
+                            const ImageStretchPlacement place = ComputeImageStretchPlacement(
+                                localBox,
+                                static_cast<float>(entry->width),
+                                static_cast<float>(entry->height),
+                                img.stretch,
+                                img.stretchDir,
+                                entry->u0, entry->v0, entry->u1, entry->v1);
+                            if (!place.valid ||
+                                localPt.x < place.destRect.x ||
+                                localPt.y < place.destRect.y ||
+                                localPt.x > place.destRect.x + place.destRect.width ||
+                                localPt.y > place.destRect.y + place.destRect.height ||
+                                place.destRect.width <= 1e-4f ||
+                                place.destRect.height <= 1e-4f) {
+                                return VisualNodeId{};
+                            }
+                            const float rx = (localPt.x - place.destRect.x) / place.destRect.width;
+                            const float ry = (localPt.y - place.destRect.y) / place.destRect.height;
+                            const float u = place.u0 + rx * (place.u1 - place.u0);
+                            const float v = place.v0 + ry * (place.v1 - place.v0);
+                            const Color px = atlas.SampleBilinearRgba(entry->textureId, u, v);
+                            if (px.a < 0.03f) {
+                                return VisualNodeId{};
+                            }
                         }
                     }
                 }

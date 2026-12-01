@@ -130,6 +130,9 @@ public:
         GradientSpreadMethod spreadMethod,
         BrushMappingMode mappingMode,
         const std::vector<GradientStop>& stops);
+    std::uint32_t RegisterOrUpdateMutableGradient(
+        std::uint32_t reuseBrushId,
+        GradientBrushDesc desc);
     bool UpdateBrushStopColor(std::uint32_t brushId, std::size_t stopIndex, const Color& color);
     bool UpdateBrushStopOffset(std::uint32_t brushId, std::size_t stopIndex, float offset);
     [[nodiscard]] const GradientBrushDesc* Find(std::uint32_t brushId) const noexcept;

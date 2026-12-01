@@ -114,6 +114,9 @@ struct RenderBatchRecord {
     std::uint32_t vertexCount = 0u;
     std::uint32_t firstClipW = kNoClipW;
     bool hasPerspective3D = false;
+    bool isTriangleList = false;
+    StencilBatchMode stencilMode = StencilBatchMode::None;
+    std::uint8_t stencilClipMask = 0u;
     std::uint32_t imageSlotId = 0u;
     std::uint32_t auxImageSlotId = 0u;
     BlendingMode blendMode = BlendingMode::Normal;
@@ -145,6 +148,7 @@ struct RenderFramePacket {
     float paperWhiteNits = 80.0f;
     Color clearColor{0.06f, 0.08f, 0.11f, 1.0f};
     bool hasAnyPerspective3D = false;
+    bool hasAnyStencilOps = false;
 
     std::vector<AeroVertex> vertices;
     std::vector<float> clipW;
@@ -173,6 +177,7 @@ struct RenderFramePacket {
         paperWhiteNits = 80.0f;
         clearColor = Color{0.06f, 0.08f, 0.11f, 1.0f};
         hasAnyPerspective3D = false;
+        hasAnyStencilOps = false;
         vertices.clear();
         clipW.clear();
         atlasUploads.clear();

@@ -467,6 +467,24 @@ void aero_font_provider_reset_default(aero_view_t opt_view, aero_font_provider_t
 aero_audio_provider_t aero_audio_provider_register(aero_view_t opt_view, const aero_audio_provider_vtable_t* vtable);
 void aero_audio_provider_reset_default(aero_view_t opt_view, aero_audio_provider_t handle);
 
+/* Precompiled ARPK Resource Packs & Extension Assembly (.aerors) Integration */
+aero_result_t aero_view_mount_resource_pack_file(
+    aero_view_t opt_view,
+    const char* utf8_pack_path,
+    const char* opt_assembly_alias,
+    bool is_app_primary);
+
+aero_result_t aero_view_mount_resource_pack_memory(
+    aero_view_t opt_view,
+    const void* arpk_bytes,
+    size_t byte_size,
+    const char* opt_assembly_alias,
+    bool is_app_primary);
+
+aero_result_t aero_view_load_assembly(
+    aero_view_t opt_view,
+    const char* utf8_dll_path);
+
 #ifdef __cplusplus
 }
 #endif

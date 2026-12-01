@@ -1257,6 +1257,8 @@ void PagedRenderTree::Clear() noexcept {
     activeLocal3DClipRect_ = Rect{};
     activeLocal3DClipRefWorld2D_ = Matrix2D::Identity();
     activeBlendMode_ = BlendingMode::Normal;
+    activeStencilMode_ = StencilBatchMode::None;
+    activeStencilClipMask_ = 0u;
     pages_.clear();
     pageScreenBounds_.clear();
     pageBoundsState_.clear();
@@ -1343,9 +1345,12 @@ std::uint32_t PagedRenderTree::EnsurePageForAllocation(
     const Rect& clipRect,
     bool clipActive,
     std::uint32_t textureId,
-    std::uint32_t customBrushId) {
+    std::uint32_t customBrushId,
+    bool isTriangleList) {
     bool effectiveClipActive = clipActive;
     if (effectiveClipActive &&
+        activeStencilMode_ == StencilBatchMode::None &&
+        !isTriangleList &&
         hasHintNextBounds_ &&
         hintNextBounds_.width > 0.0f &&
         hintNextBounds_.height > 0.0f &&
@@ -1362,7 +1367,10 @@ std::uint32_t PagedRenderTree::EnsurePageForAllocation(
                SameClipRect(pg.header, clipRect, effectiveClipActive) &&
                (pg.header.textureId == textureId) &&
                (pg.header.blendMode == desiredBlend) &&
-               (pg.header.customBrushId == customBrushId);
+               (pg.header.customBrushId == customBrushId) &&
+               (pg.header.IsTriangleList() == isTriangleList) &&
+               (pg.header.StencilMode() == activeStencilMode_) &&
+               (pg.header.StencilClipMask() == activeStencilClipMask_);
     };
 
     if (!pages_.empty() && pages_.size() > coalesceBarrierPage_ && pageMatchesState(pages_.back())) {
@@ -1373,6 +1381,8 @@ std::uint32_t PagedRenderTree::EnsurePageForAllocation(
     // shares identical (clipRect, textureId, blendMode) and all intervening pages have screen bounds
     // strictly disjoint from the incoming primitive's screen bounds, Painter's order commutes!
     if (!pages_.empty() &&
+        activeStencilMode_ == StencilBatchMode::None &&
+        !isTriangleList &&
         hasHintNextBounds_ &&
         activeBlurSpanDepth_ == 0u &&
         hintNextBounds_.width > 0.0f &&
@@ -1383,6 +1393,9 @@ std::uint32_t PagedRenderTree::EnsurePageForAllocation(
         std::size_t scanned = 0u;
         for (std::size_t p = pages_.size(); p > minPage && scanned < maxScan; --p, ++scanned) {
             const std::size_t idx = p - 1u;
+            if ((pages_[idx].header.flags & (CommandPageFlag_HasStencilOp | CommandPageFlag_TriangleList)) != 0u) {
+                break;
+            }
             if (pageMatchesState(pages_[idx])) {
                 if (idx + 1u < pages_.size()) {
                     hasOutOfOrderCoalesce_ = true;
@@ -1416,6 +1429,18 @@ std::uint32_t PagedRenderTree::EnsurePageForAllocation(
     newPage.header.customBrushId = customBrushId;
     if (customBrushId > 0u) {
         newPage.header.flags |= CommandPageFlag_CustomShader;
+    }
+    if (isTriangleList) {
+        newPage.header.flags |= CommandPageFlag_TriangleList;
+    }
+    if (activeStencilMode_ != StencilBatchMode::None) {
+        newPage.header.flags |= CommandPageFlag_HasStencilOp;
+        newPage.header.flags |=
+            (static_cast<std::uint32_t>(activeStencilMode_) << CommandPageFlag_StencilModeShift) &
+            CommandPageFlag_StencilModeMask;
+        newPage.header.flags |=
+            (static_cast<std::uint32_t>(activeStencilClipMask_) << CommandPageFlag_StencilClipMaskShift) &
+            CommandPageFlag_StencilClipMaskMask;
     }
     if (effectiveClipActive) {
         newPage.header.clipX = clipRect.x;
@@ -1583,6 +1608,89 @@ void PagedRenderTree::WriteQuadVertices(RenderNodeDescriptor& node) noexcept {
             clipW[3] = w3;
         }
     }
+}
+
+std::uint32_t PagedRenderTree::AllocateStencilTriangleListNodes(
+    const Point* xyVerts,
+    std::size_t vertCount,
+    const Matrix2D& world2D,
+    const Matrix4x4& world3D,
+    bool hasPerspective3D,
+    const void* owner) {
+    if (!xyVerts || vertCount < 3u) {
+        return 0u;
+    }
+    const std::size_t usableVerts = (vertCount / 3u) * 3u;
+    constexpr std::size_t kMaxTriVertsPerPage = (kVerticesPerCommandPage / 3u) * 3u; // 168 (56 triangles)
+    std::uint32_t emittedNodes = 0u;
+    std::size_t cursor = 0u;
+    while (cursor < usableVerts) {
+        const std::size_t chunkVerts = std::min<std::size_t>(kMaxTriVertsPerPage, usableVerts - cursor);
+        const std::uint32_t pageIdx = EnsurePageForAllocation(
+            static_cast<std::uint32_t>(chunkVerts),
+            activeClipRect_,
+            activeClipEnabled_,
+            0u,
+            0u,
+            /*isTriangleList=*/true);
+        CommandPage& page = pages_[pageIdx];
+        const auto vOffset = static_cast<std::uint16_t>(page.header.vertexCount);
+        float* clipWBuf = nullptr;
+        if (hasPerspective3D) {
+            clipWBuf = EnsureWritablePageClipW(pageIdx);
+            page.header.flags |= CommandPageFlag_HasPerspective3D;
+            hasAnyPerspective3D_ = true;
+        }
+        for (std::size_t k = 0u; k < chunkVerts; ++k) {
+            const Point& src = xyVerts[cursor + k];
+            const float wx = world2D.m00 * src.x + world2D.m01 * src.y + world2D.tx;
+            const float wy = world2D.m10 * src.x + world2D.m11 * src.y + world2D.ty;
+            float sx = wx;
+            float sy = wy;
+            float cw = 1.0f;
+            if (hasPerspective3D) {
+                float rw = 1.0f;
+                const Point p3 = world3D.ProjectPoint2D(Point{wx, wy}, &rw);
+                sx = p3.x;
+                sy = p3.y;
+                cw = (std::isfinite(rw) && rw > 1e-3f) ? rw : 1e-3f;
+                if (clipWBuf != nullptr) {
+                    clipWBuf[vOffset + k] = cw;
+                }
+            }
+            AeroVertex v{};
+            v.x = sx;
+            v.y = sy;
+            v.u = 0.0f;
+            v.v = 0.0f;
+            v.rgba = 0xFFFFFFFFu;
+            v.primType = static_cast<std::uint16_t>(AeroPrimType::SolidQuad);
+            v.flags = 0u;
+            page.vertices[vOffset + k] = v;
+        }
+        page.header.vertexCount += static_cast<std::uint32_t>(chunkVerts);
+        page.header.nodeCount += 1u;
+
+        RenderNodeDescriptor desc{};
+        desc.nodeId = static_cast<std::uint32_t>(nodes_.size());
+        desc.pageIndex = pageIdx;
+        desc.vertexOffsetInPage = vOffset;
+        desc.vertexCount = static_cast<std::uint16_t>(chunkVerts);
+        desc.primType = AeroPrimType::SolidQuad;
+        desc.baseRgba = 0xFFFFFFFFu;
+        desc.sourceElement = owner;
+        desc.hasPerspective3D = hasPerspective3D;
+        desc.blendMode = activeBlendMode_;
+        nodes_.push_back(desc);
+
+        if (pageIdx < pageBoundsState_.size()) {
+            pageBoundsState_[pageIdx] = 2u;
+        }
+        MarkPageDirty(pageIdx, vOffset);
+        cursor += chunkVerts;
+        emittedNodes += 1u;
+    }
+    return emittedNodes;
 }
 
 std::uint32_t PagedRenderTree::AllocateRenderNode(

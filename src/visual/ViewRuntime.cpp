@@ -115,6 +115,7 @@ struct PooledRenderTarget {
     std::uint32_t width = 0u;
     std::uint32_t height = 0u;
     TextureFormat format = TextureFormat::RGBA8_UNORM;
+    bool hasStencil = false;
 };
 
 } // namespace
@@ -538,6 +539,7 @@ public:
         if (needTreeSync || !std::atomic_load(&publishedPacket_)) {
             renderTree_.SetRootDpiScale(dpiScale_);
             renderTree_.SetResourceStore(resourceStore_.get());
+            renderTree_.SetUseGpuVectorStencil(device_ != nullptr && device_->Caps().supportsGpuVectorStencil);
             VisualRenderAdapter adapter;
             if (forceRenderSync_) {
                 renderTree_.Clear();
@@ -685,7 +687,7 @@ public:
                 TextureHandle srcSceneTex = optSceneColor;
                 if (!srcSceneTex.IsValid() && standaloneSelfBackdropCapture_) {
                     // Render preceding mainPassItems (batches + earlier offscreen/backdrop composites) into pooled standaloneSceneRt_
-                    if (EnsurePooledRtLocked(standaloneSceneRt_, vpW, vpH)) {
+                    if (EnsurePooledRtLocked(standaloneSceneRt_, vpW, vpH, device_->Caps().supportsGpuVectorStencil)) {
                         if (!pkt->mainPassItems.empty()) {
                             std::size_t targetMainItemIdx = pkt->mainPassItems.size();
                             for (std::size_t mi = capturedMainItemCursor; mi < pkt->mainPassItems.size(); ++mi) {
@@ -895,7 +897,7 @@ public:
                 return;
             }
 
-            if (!EnsurePooledRtLocked(effectOrigRt_, vpW, vpH) ||
+            if (!EnsurePooledRtLocked(effectOrigRt_, vpW, vpH, device_->Caps().supportsGpuVectorStencil) ||
                 !EnsurePooledRtLocked(effectPingRt_, vpW, vpH) ||
                 !EnsurePooledRtLocked(effectPongRt_, vpW, vpH)) {
                 return;
@@ -905,7 +907,7 @@ public:
                 return;
             }
 
-            device_->BeginOffscreenPass(cmdCtx, effectOrigRt_.handle, ClearDesc{Color{0, 0, 0, 0}, true});
+            device_->BeginOffscreenPass(cmdCtx, effectOrigRt_.handle, ClearDesc{Color{0, 0, 0, 0}, true, pkt->hasAnyStencilOps});
             if (!pass.passItems.empty()) {
                 for (const MainPassDrawItem& item : pass.passItems) {
                     if (item.kind == MainPassOpKind::DrawBatch) {
@@ -987,8 +989,17 @@ public:
                 const std::uint32_t ew = std::max<std::uint32_t>(1u, (qw + 1u) / 2u);
                 const std::uint32_t eh = std::max<std::uint32_t>(1u, (qh + 1u) / 2u);
 
-                // First downsample [cx0..cx1, cy0..cy1] of origTex into halfBlurRts_[0] with in-bounds zero padding
-                if (!EnsurePooledRtLocked(halfBlurRts_[0], hw, hh)) {
+                // Use fixed viewport-proportional pooled RTs so multiple BlurEffect passes with
+                // different/animated bounds NEVER recreate FBOs or trigger glCheckFramebufferStatus stalls!
+                const std::uint32_t poolHw = std::max<std::uint32_t>(hw, (vpW + 1u) / 2u);
+                const std::uint32_t poolHh = std::max<std::uint32_t>(hh, (vpH + 1u) / 2u);
+                const std::uint32_t poolQw = std::max<std::uint32_t>(qw, (poolHw + 1u) / 2u);
+                const std::uint32_t poolQh = std::max<std::uint32_t>(qh, (poolHh + 1u) / 2u);
+                const std::uint32_t poolEw = std::max<std::uint32_t>(ew, (poolQw + 1u) / 2u);
+                const std::uint32_t poolEh = std::max<std::uint32_t>(eh, (poolQh + 1u) / 2u);
+
+                // First downsample [cx0..cx1, cy0..cy1] of origTex into [0..hw, 0..hh] of halfBlurRts_[0]
+                if (!EnsurePooledRtLocked(halfBlurRts_[0], poolHw, poolHh)) {
                     return;
                 }
                 {
@@ -1005,66 +1016,90 @@ public:
                     device_->BeginOffscreenPass(cmdCtx, halfBlurRts_[0].handle, ClearDesc{Color{0, 0, 0, 0}, true});
                     DrawEffectQuadLocked(
                         cmdCtx, 0.0f, 0.0f, static_cast<float>(hw), static_cast<float>(hh),
-                        u0, vTop, u1, vBot, hw, hh, origTex, whiteFallback, BlendingMode::Normal, ds0);
+                        u0, vTop, u1, vBot, poolHw, poolHh, origTex, whiteFallback, BlendingMode::Normal, ds0);
                     device_->EndOffscreenPass(cmdCtx, halfBlurRts_[0].handle);
                 }
 
                 TextureHandle curTex = device_->GetRenderTargetTexture(halfBlurRts_[0].handle);
                 std::uint32_t curW = hw;
                 std::uint32_t curH = hh;
+                std::uint32_t curRtW = poolHw;
+                std::uint32_t curRtH = poolHh;
 
-                auto runPyrStep = [&](PooledRenderTarget& dst, std::uint32_t dw, std::uint32_t dh, std::uint8_t mode, float px, float tx, float ty) {
-                    if (!EnsurePooledRtLocked(dst, dw, dh)) return false;
+                auto runPyrStep = [&](
+                    PooledRenderTarget& dst,
+                    std::uint32_t dstRtW,
+                    std::uint32_t dstRtH,
+                    std::uint32_t dw,
+                    std::uint32_t dh,
+                    std::uint8_t mode,
+                    float px,
+                    float tx,
+                    float ty) {
+                    if (!EnsurePooledRtLocked(dst, dstRtW, dstRtH)) return false;
+                    const float fCurRtW = static_cast<float>(curRtW);
+                    const float fCurRtH = static_cast<float>(curRtH);
+                    const float srcU1 = static_cast<float>(curW) / fCurRtW;
+                    const float srcVTop = originTopLeft ? 0.0f : 1.0f;
+                    const float srcVBot = originTopLeft
+                        ? (static_cast<float>(curH) / fCurRtH)
+                        : (1.0f - static_cast<float>(curH) / fCurRtH);
                     EffectUniformParams ep{};
                     ep.passMode = mode;
                     ep.texelSizeX = tx;
                     ep.texelSizeY = ty;
                     ep.paramX = px;
                     ep.paramY = 1.0f;
-                    if (mode == 1u) {
-                        ep.uvMinX = 0.5f / static_cast<float>(curW);
-                        ep.uvMaxX = std::max(ep.uvMinX, 1.0f - ep.uvMinX);
-                        ep.uvMinY = 0.5f / static_cast<float>(curH);
-                        ep.uvMaxY = std::max(ep.uvMinY, 1.0f - ep.uvMinY);
-                    } else {
-                        ep.uvMinX = 0.0f;
-                        ep.uvMinY = 0.0f;
-                        ep.uvMaxX = 1.0f;
-                        ep.uvMaxY = 1.0f;
-                    }
+                    ep.uvMinX = 0.5f / fCurRtW;
+                    ep.uvMaxX = std::max(ep.uvMinX, (static_cast<float>(curW) - 0.5f) / fCurRtW);
+                    ep.uvMinY = originTopLeft
+                        ? (0.5f / fCurRtH)
+                        : (1.0f - (static_cast<float>(curH) - 0.5f) / fCurRtH);
+                    ep.uvMaxY = originTopLeft
+                        ? std::max(ep.uvMinY, (static_cast<float>(curH) - 0.5f) / fCurRtH)
+                        : std::max(ep.uvMinY, 1.0f - 0.5f / fCurRtH);
                     device_->BeginOffscreenPass(cmdCtx, dst.handle, ClearDesc{Color{0, 0, 0, 0}, true});
                     DrawEffectQuadLocked(
                         cmdCtx, 0.0f, 0.0f, static_cast<float>(dw), static_cast<float>(dh),
-                        0.0f, originTopLeft ? 0.0f : 1.0f, 1.0f, originTopLeft ? 1.0f : 0.0f,
-                        dw, dh, curTex, whiteFallback, BlendingMode::Normal, ep);
+                        0.0f, srcVTop, srcU1, srcVBot,
+                        dstRtW, dstRtH, curTex, whiteFallback, BlendingMode::Normal, ep);
                     device_->EndOffscreenPass(cmdCtx, dst.handle);
                     curTex = device_->GetRenderTargetTexture(dst.handle);
                     curW = dw;
                     curH = dh;
+                    curRtW = dstRtW;
+                    curRtH = dstRtH;
                     return true;
                 };
 
                 if (rPx <= 24.0f || qw < 4u || qh < 4u) {
                     const float rHalf = std::clamp(rPx * 0.5f, 0.5f, 12.0f);
-                    (void)runPyrStep(halfBlurRts_[1], hw, hh, 1u, rHalf, 1.0f / static_cast<float>(hw), 0.0f);
-                    (void)runPyrStep(halfBlurRts_[0], hw, hh, 1u, rHalf, 0.0f, 1.0f / static_cast<float>(hh));
+                    (void)runPyrStep(halfBlurRts_[1], poolHw, poolHh, hw, hh, 1u, rHalf, 1.0f / static_cast<float>(curRtW), 0.0f);
+                    (void)runPyrStep(halfBlurRts_[0], poolHw, poolHh, hw, hh, 1u, rHalf, 0.0f, 1.0f / static_cast<float>(curRtH));
                 } else if (rPx <= 48.0f || ew < 4u || eh < 4u) {
-                    (void)runPyrStep(quarterBlurRts_[0], qw, qh, 10u, 1.0f, 0.5f / static_cast<float>(curW), 0.5f / static_cast<float>(curH));
+                    (void)runPyrStep(quarterBlurRts_[0], poolQw, poolQh, qw, qh, 10u, 1.0f, 0.5f / static_cast<float>(curRtW), 0.5f / static_cast<float>(curRtH));
                     const float rQuarter = std::clamp(rPx * 0.25f, 0.5f, 12.0f);
-                    (void)runPyrStep(quarterBlurRts_[1], qw, qh, 1u, rQuarter, 1.0f / static_cast<float>(qw), 0.0f);
-                    (void)runPyrStep(quarterBlurRts_[0], qw, qh, 1u, rQuarter, 0.0f, 1.0f / static_cast<float>(qh));
-                    (void)runPyrStep(halfBlurRts_[1], hw, hh, 10u, 1.0f, 0.5f / static_cast<float>(curW), 0.5f / static_cast<float>(curH));
+                    (void)runPyrStep(quarterBlurRts_[1], poolQw, poolQh, qw, qh, 1u, rQuarter, 1.0f / static_cast<float>(curRtW), 0.0f);
+                    (void)runPyrStep(quarterBlurRts_[0], poolQw, poolQh, qw, qh, 1u, rQuarter, 0.0f, 1.0f / static_cast<float>(curRtH));
+                    (void)runPyrStep(halfBlurRts_[1], poolHw, poolHh, hw, hh, 10u, 1.0f, 0.5f / static_cast<float>(curRtW), 0.5f / static_cast<float>(curRtH));
                 } else {
-                    (void)runPyrStep(quarterBlurRts_[0], qw, qh, 10u, 1.0f, 0.5f / static_cast<float>(curW), 0.5f / static_cast<float>(curH));
-                    (void)runPyrStep(eighthBlurRts_[0], ew, eh, 10u, 1.0f, 0.5f / static_cast<float>(curW), 0.5f / static_cast<float>(curH));
+                    (void)runPyrStep(quarterBlurRts_[0], poolQw, poolQh, qw, qh, 10u, 1.0f, 0.5f / static_cast<float>(curRtW), 0.5f / static_cast<float>(curRtH));
+                    (void)runPyrStep(eighthBlurRts_[0], poolEw, poolEh, ew, eh, 10u, 1.0f, 0.5f / static_cast<float>(curRtW), 0.5f / static_cast<float>(curRtH));
                     const float rEighth = std::clamp(rPx * 0.125f, 1.0f, 32.0f);
-                    (void)runPyrStep(eighthBlurRts_[1], ew, eh, 1u, rEighth, 1.0f / static_cast<float>(ew), 0.0f);
-                    (void)runPyrStep(eighthBlurRts_[0], ew, eh, 1u, rEighth, 0.0f, 1.0f / static_cast<float>(eh));
-                    (void)runPyrStep(quarterBlurRts_[1], qw, qh, 10u, 1.0f, 0.5f / static_cast<float>(curW), 0.5f / static_cast<float>(curH));
-                    (void)runPyrStep(halfBlurRts_[1], hw, hh, 10u, 1.0f, 0.5f / static_cast<float>(curW), 0.5f / static_cast<float>(curH));
+                    (void)runPyrStep(eighthBlurRts_[1], poolEw, poolEh, ew, eh, 1u, rEighth, 1.0f / static_cast<float>(curRtW), 0.0f);
+                    (void)runPyrStep(eighthBlurRts_[0], poolEw, poolEh, ew, eh, 1u, rEighth, 0.0f, 1.0f / static_cast<float>(curRtH));
+                    (void)runPyrStep(quarterBlurRts_[1], poolQw, poolQh, qw, qh, 10u, 1.0f, 0.5f / static_cast<float>(curRtW), 0.5f / static_cast<float>(curRtH));
+                    (void)runPyrStep(halfBlurRts_[1], poolHw, poolHh, hw, hh, 10u, 1.0f, 0.5f / static_cast<float>(curRtW), 0.5f / static_cast<float>(curRtH));
                 }
 
                 // Upsample blurred crop back into dstRt at [fx0..fx1, fy0..fy1] in (vpW, vpH) space
+                const float fFinRtW = static_cast<float>(curRtW);
+                const float fFinRtH = static_cast<float>(curRtH);
+                const float finU1 = static_cast<float>(curW) / fFinRtW;
+                const float finVTop = originTopLeft ? 0.0f : 1.0f;
+                const float finVBot = originTopLeft
+                    ? (static_cast<float>(curH) / fFinRtH)
+                    : (1.0f - static_cast<float>(curH) / fFinRtH);
                 EffectUniformParams finEp{};
                 finEp.passMode = 0u;
                 finEp.paramX = 1.0f;
@@ -1076,7 +1111,7 @@ public:
                 device_->BeginOffscreenPass(cmdCtx, dstRt, ClearDesc{Color{0, 0, 0, 0}, true});
                 DrawEffectQuadLocked(
                     cmdCtx, fx0, fy0, fx1, fy1,
-                    0.0f, originTopLeft ? 0.0f : 1.0f, 1.0f, originTopLeft ? 1.0f : 0.0f,
+                    0.0f, finVTop, finU1, finVBot,
                     vpW, vpH, curTex, whiteFallback, BlendingMode::Normal, finEp, outCol);
                 device_->EndOffscreenPass(cmdCtx, dstRt);
             };
@@ -1199,6 +1234,7 @@ public:
         if (targetRt.IsValid()) {
             ClearDesc clr{};
             clr.clearColor = clearMainTarget_;
+            clr.clearStencil = pkt->hasAnyStencilOps;
             clr.color = clearColor_;
             device_->BeginOffscreenPass(cmdCtx, targetRt, clr);
         }
@@ -1500,7 +1536,6 @@ private:
         SymbolId applyTemplateSubtree = 0u;
         SymbolId ensureLoadedSubtree = 0u;
         SymbolId popupSetOverlayHost = 0u;
-        SymbolId registerWorkbenchFactories = 0u;
         SymbolId registerCompiledXamlCatalog = 0u;
         SymbolId stepGame = 0u;
         SymbolId rootSyncHudFromSim = 0u;
@@ -1601,6 +1636,7 @@ private:
             }
         }
         imageSlotTextures_.clear();
+        imageSlotTexDescs_.clear();
         for (auto& kv : mtsdfMaskTextures_) {
             if (kv.second.IsValid()) {
                 device_->DestroyTexture(kv.second);
@@ -1719,17 +1755,21 @@ private:
         symbols_.applyTemplateSubtree = find("UIElement::ApplyTemplateSubtree");
         symbols_.ensureLoadedSubtree = find("UIElement::EnsureLoadedSubtree");
         symbols_.popupSetOverlayHost = find("PopupService::SetOverlayHost");
-        symbols_.registerWorkbenchFactories = find("Aero.UI::__RegisterWorkbenchXamlFactories");
-        if (symbols_.registerWorkbenchFactories == 0u) {
-            symbols_.registerWorkbenchFactories = find("__RegisterWorkbenchXamlFactories");
-        }
         symbols_.registerCompiledXamlCatalog = find("__AeroCompiledXamlCatalogInit::RegisterAll");
     }
 
     bool InstantiateAndMountEntry(std::string_view entryHint) {
         domains_.setActiveDomain(DomainKind::UiPresentation);
-        if (symbols_.registerWorkbenchFactories != 0u) {
-            (void)InvokeSymbol(symbols_.registerWorkbenchFactories, rs_rt::ValueSpan{}, nullptr, DomainKind::UiPresentation);
+        if (programImage_) {
+            for (const auto& mod : programImage_->modules()) {
+                if (mod.name.rfind("__AeroAssemblyInit_", 0u) == 0u) {
+                    const SymbolId initSym = FindBytecodeFunctionSymbol(
+                        *programImage_, mod.name + "::RegisterAll");
+                    if (initSym != 0u) {
+                        (void)InvokeSymbol(initSym, rs_rt::ValueSpan{}, nullptr, DomainKind::UiPresentation);
+                    }
+                }
+            }
         }
         if (symbols_.registerCompiledXamlCatalog != 0u) {
             (void)InvokeSymbol(symbols_.registerCompiledXamlCatalog, rs_rt::ValueSpan{}, nullptr, DomainKind::UiPresentation);
@@ -2195,6 +2235,7 @@ private:
                     device_->DestroyTexture(it->second);
                 }
                 imageSlotTextures_.erase(it);
+                imageSlotTexDescs_.erase(relSlot);
             }
         }
         for (const AtlasDeltaUpload& up : uploads) {
@@ -2240,6 +2281,7 @@ private:
                     }
                 }
                 imageSlotTextures_[up.slotId] = tex;
+                imageSlotTexDescs_.erase(up.slotId);
                 continue;
             }
 
@@ -2247,7 +2289,15 @@ private:
             if (!px || up.region.width == 0u || up.region.height == 0u) continue;
             const std::uint32_t bpp = TextureFormatBytesPerPixelOrBlock(up.format);
             auto it = imageSlotTextures_.find(up.slotId);
-            if (it == imageSlotTextures_.end() || !it->second.IsValid() || up.isFullReplace) {
+            const auto descIt = imageSlotTexDescs_.find(up.slotId);
+            const bool canReuseInPlace =
+                (it != imageSlotTextures_.end() && it->second.IsValid()) &&
+                (descIt != imageSlotTexDescs_.end()) &&
+                descIt->second.width == up.fullWidth &&
+                descIt->second.height == up.fullHeight &&
+                descIt->second.format == up.format &&
+                !IsCompressedTextureFormat(up.format);
+            if (it == imageSlotTextures_.end() || !it->second.IsValid() || (up.isFullReplace && !canReuseInPlace)) {
                 if (it != imageSlotTextures_.end() && it->second.IsValid()) {
                     device_->DestroyTexture(it->second);
                 }
@@ -2258,11 +2308,15 @@ private:
                 td.isSrgb = IsSrgbTextureFormat(up.format);
                 td.isDynamic = true;
                 imageSlotTextures_[up.slotId] = device_->CreateTexture(td, up.isFullReplace ? px : nullptr);
+                imageSlotTexDescs_[up.slotId] = SlotTexDesc{up.fullWidth, up.fullHeight, up.format};
                 if (!up.isFullReplace && imageSlotTextures_[up.slotId].IsValid()) {
                     device_->UpdateTextureRegion(imageSlotTextures_[up.slotId], up.region, px, up.region.width * bpp);
                 }
             } else {
-                device_->UpdateTextureRegion(it->second, up.region, px, up.region.width * bpp);
+                const RectU32 uploadRect = up.isFullReplace
+                    ? RectU32{0u, 0u, up.fullWidth, up.fullHeight}
+                    : up.region;
+                device_->UpdateTextureRegion(it->second, uploadRect, px, uploadRect.width * bpp);
             }
         }
     }
@@ -2484,9 +2538,9 @@ private:
             pass.clipRectPx);
     }
 
-    bool EnsurePooledRtLocked(PooledRenderTarget& rt, std::uint32_t w, std::uint32_t h) {
+    bool EnsurePooledRtLocked(PooledRenderTarget& rt, std::uint32_t w, std::uint32_t h, bool needStencil = false) {
         if (w == 0u || h == 0u) return false;
-        if (rt.handle.IsValid() && rt.width == w && rt.height == h) {
+        if (rt.handle.IsValid() && rt.width == w && rt.height == h && (!needStencil || rt.hasStencil)) {
             return true;
         }
         if (rt.handle.IsValid()) {
@@ -2499,6 +2553,7 @@ private:
         desc.format = TextureFormat::RGBA8_UNORM;
         desc.outputEncoding = outputEncoding_;
         desc.paperWhiteNits = paperWhiteNits_;
+        desc.needStencil = needStencil;
         rt.handle = device_->CreateRenderTarget(desc);
         if (!rt.handle.IsValid()) {
             return false;
@@ -2506,6 +2561,7 @@ private:
         rt.width = w;
         rt.height = h;
         rt.format = desc.format;
+        rt.hasStencil = needStencil;
         return true;
     }
 
@@ -2547,7 +2603,10 @@ private:
         cmd.pipeline = batch.pipeline;
         cmd.vertexByteOffset = baseVertexByteOffset_ + static_cast<std::size_t>(batch.firstVertex) * sizeof(AeroVertex);
         cmd.vertexCount = batch.vertexCount;
-        cmd.indexCount = (batch.vertexCount / 4u) * 6u;
+        cmd.isTriangleList = batch.isTriangleList;
+        cmd.stencilMode = batch.stencilMode;
+        cmd.stencilClipMask = batch.stencilClipMask;
+        cmd.indexCount = batch.isTriangleList ? batch.vertexCount : ((batch.vertexCount / 4u) * 6u);
         cmd.hasPerspective3D = batch.hasPerspective3D;
         cmd.clipWFloatOffset = (batch.hasPerspective3D && batch.firstClipW != RenderBatchRecord::kNoClipW)
             ? (baseClipWFloatOffset_ + batch.firstClipW)
@@ -2735,7 +2794,13 @@ private:
 
     TextureHandle uiAtlasTex_{};
     TextureHandle fallbackWhiteTex_{};
+    struct SlotTexDesc {
+        std::uint32_t width = 0u;
+        std::uint32_t height = 0u;
+        TextureFormat format = TextureFormat::RGBA8_UNORM;
+    };
     std::unordered_map<std::uint32_t, TextureHandle> imageSlotTextures_;
+    std::unordered_map<std::uint32_t, SlotTexDesc> imageSlotTexDescs_;
     std::unordered_map<std::uint64_t, TextureHandle> mtsdfMaskTextures_;
     std::unordered_map<std::uint64_t, CustomShaderHandle> customShaders_;
 

@@ -1160,10 +1160,7 @@ public class ContentControl : Control {
             _presenter.SetContentBox(ShouldRealizeContent() ? _contentBox : null);
         }
         NotifyBoundPropertyChanged("Content", _contentBox);
-        if (UIElement._attachedPropHook != null) {
-            var hook = UIElement._attachedPropHook;
-            hook(this, "DragDrop.__ContentChanged", _contentBox);
-        }
+        UIElement.NotifyAttachedHooks(this, "__ContentChanged", _contentBox);
         OnContentChanged(DependencyObject.Unbox(oldBox), DependencyObject.Unbox(_contentBox));
         UpdateTriggersAndStates();
     }
@@ -1185,10 +1182,7 @@ public class ContentControl : Control {
             _presenter.SetContentAndTemplate(ShouldRealizeContent() ? _contentBox : null, _contentTemplate);
         }
         NotifyBoundPropertyChanged("Content", _contentBox);
-        if (UIElement._attachedPropHook != null) {
-            var hook = UIElement._attachedPropHook;
-            hook(this, "DragDrop.__ContentChanged", _contentBox);
-        }
+        UIElement.NotifyAttachedHooks(this, "__ContentChanged", _contentBox);
         OnContentChanged(DependencyObject.Unbox(oldBox), DependencyObject.Unbox(_contentBox));
         UpdateTriggersAndStates();
     }

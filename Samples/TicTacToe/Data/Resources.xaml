@@ -1,10 +1,10 @@
 ﻿<ResourceDictionary
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-  xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+  xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
   xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
   xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-  xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+  xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
   xmlns:system="clr-namespace:System"
   mc:Ignorable="d">
 
@@ -380,23 +380,23 @@
         </TransformGroup>
       </Setter.Value>
     </Setter>
-    <Setter Property="noesis:StyleInteraction.Triggers">
+    <Setter Property="tk:StyleInteraction.Triggers">
       <Setter.Value>
-        <noesis:StyleTriggerCollection>
-          <b:EventTrigger x:Name="FocusOnHover" EventName="MouseEnter">
-            <noesis:SetFocusAction/>
-          </b:EventTrigger>
-          <b:DataTrigger x:Name="NoughtSoundOnPlayer1" Binding="{Binding Content, RelativeSource={RelativeSource AncestorType=ToggleButton}}" Value="1">
-            <b:PlaySoundAction Source="Sounds/NoughtEffect.mp3" Volume="0.3"/>
-          </b:DataTrigger>
-          <b:DataTrigger x:Name="CrossSoundOnPlayer2" Binding="{Binding Content, RelativeSource={RelativeSource AncestorType=ToggleButton}}" Value="2">
-            <b:PlaySoundAction Source="Sounds/CrossEffect.mp3" Volume="0.3"/>
-          </b:DataTrigger>
-          <b:EventTrigger x:Name="UpdatePlayerOnClick" EventName="Click">
-            <b:ChangePropertyAction PropertyName="Content" Value="{Binding Path=(Custom.State_Int32), RelativeSource={RelativeSource AncestorType=ToggleButton}}"/>
-            <b:InvokeCommandAction Command="{Binding CheckCommand, Mode=OneWay}" CommandParameter="{Binding Path=(Custom.Index_Int32), RelativeSource={RelativeSource AncestorType=ToggleButton}}"/>
-          </b:EventTrigger>
-        </noesis:StyleTriggerCollection>
+        <tk:StyleTriggerCollection>
+          <tk:EventTrigger x:Name="FocusOnHover" EventName="MouseEnter">
+            <tk:SetFocusAction/>
+          </tk:EventTrigger>
+          <tk:DataTrigger x:Name="NoughtSoundOnPlayer1" Binding="{Binding Content, RelativeSource={RelativeSource AncestorType=ToggleButton}}" Value="1">
+            <tk:PlaySoundAction Source="Sounds/NoughtEffect.mp3" Volume="0.3"/>
+          </tk:DataTrigger>
+          <tk:DataTrigger x:Name="CrossSoundOnPlayer2" Binding="{Binding Content, RelativeSource={RelativeSource AncestorType=ToggleButton}}" Value="2">
+            <tk:PlaySoundAction Source="Sounds/CrossEffect.mp3" Volume="0.3"/>
+          </tk:DataTrigger>
+          <tk:EventTrigger x:Name="UpdatePlayerOnClick" EventName="Click">
+            <tk:ChangePropertyAction PropertyName="Content" Value="{Binding Path=(Custom.State_Int32), RelativeSource={RelativeSource AncestorType=ToggleButton}}"/>
+            <tk:InvokeCommandAction Command="{Binding CheckCommand, Mode=OneWay}" CommandParameter="{Binding Path=(Custom.Index_Int32), RelativeSource={RelativeSource AncestorType=ToggleButton}}"/>
+          </tk:EventTrigger>
+        </tk:StyleTriggerCollection>
       </Setter.Value>
     </Setter>
     <Style.Triggers>

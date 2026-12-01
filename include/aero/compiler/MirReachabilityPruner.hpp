@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 #include <vector>
 
 #include "aero/core/RsAliases.hpp"
@@ -26,6 +27,8 @@ struct MirPruneStats {
 /// triggers, restores the unpruned MIR cleanly and returns false.
 bool PruneUnreachableStdlibMir(
     std::vector<rs_mir::Module>& mirModules,
-    MirPruneStats* outStats = nullptr);
+    MirPruneStats* outStats = nullptr,
+    const std::vector<std::string>* extraRootSymbolNames = nullptr,
+    const std::vector<std::string>* extraRootStringLiterals = nullptr);
 
 } // namespace aero

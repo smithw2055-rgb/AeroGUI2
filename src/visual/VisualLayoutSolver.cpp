@@ -278,17 +278,22 @@ void ComputeViewboxScale(
                     out);
                 return out;
             } else if (imgData.rive.active) {
-                RiveRenderRequest req{};
-                req.assetPath = imgData.rive.assetPath;
-                req.instanceId = imgData.rive.instanceId;
-                req.tLoopSec = imgData.rive.tLoopSec;
-                req.tStateSec = imgData.rive.tStateSec;
-                req.reqW = imgData.rive.reqW;
-                req.reqH = imgData.rive.reqH;
-                req.stretch = imgData.stretch;
-                req.inputs = imgData.rive.inputs.data();
-                req.inputCount = imgData.rive.inputs.size();
-                entry = store->Images().LoadOrGetRive(req, imgData.rive.inputsRevision);
+                float natW = 0.0f;
+                float natH = 0.0f;
+                if (!QueryRiveNaturalSize(imgData.rive.assetPath, store->Images(), {}, natW, natH) ||
+                    natW <= 0.0f || natH <= 0.0f) {
+                    return Size{0.0f, 0.0f};
+                }
+                Size out{};
+                (void)ResolveStretchedExtent(
+                    natW,
+                    natH,
+                    innerAvailW,
+                    innerAvailH,
+                    node.Image().stretch,
+                    node.Image().stretchDir,
+                    out);
+                return out;
             } else {
                 entry = store->Images().LoadOrGet(imgData.uri);
             }

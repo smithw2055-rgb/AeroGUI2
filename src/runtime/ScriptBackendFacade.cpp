@@ -1,6 +1,7 @@
 #include "aero/runtime/ScriptBackendFacade.hpp"
 
 #include "aero/runtime/AeroObservableList.hpp"
+#include "aero/runtime/AssemblyRuntimeRegistry.hpp"
 
 #include <cstdlib>
 #include <limits>
@@ -786,8 +787,12 @@ struct AotProgramReflectionCache {
 } // namespace
 
 bool IsStdlibModuleName(std::string_view moduleName) noexcept {
-    return moduleName.rfind("Aero.", 0u) == 0u ||
-           moduleName.rfind("RealScript.", 0u) == 0u;
+    if (moduleName.rfind("Aero.", 0u) == 0u ||
+        moduleName.rfind("RealScript.", 0u) == 0u ||
+        moduleName.rfind("__Aero", 0u) == 0u) {
+        return true;
+    }
+    return AssemblyRuntimeRegistry::Global().HasLoadedExtensionModule(moduleName);
 }
 
 bool NameMatchesTypeSpec(

@@ -3,7 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+    xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
     xmlns:sys="clr-namespace:System;assembly=mscorlib"
     mc:Ignorable="d"
     d:DesignWidth="1280" d:DesignHeight="720"
@@ -28,13 +28,13 @@
                     </TextBlock>
                     <TextBlock Style="{StaticResource SampleSectionDesc}" Margin="0,5,0,0">
                         <Run>By setting the extension property</Run>
-                        <Run FontWeight="Bold">noesis:Text.Placeholder</Run>
+                        <Run FontWeight="Bold">aero:Text.Placeholder</Run>
                         <Run>a hint text will be shown when ComboBox has nothing selected.</Run>
                     </TextBlock>
                 </StackPanel>
             </HeaderedContentControl.Header>
             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                <ComboBox x:Name="Colors" noesis:Text.Placeholder="Pick a color" Margin="0,5,0,0" Width="150" HorizontalAlignment="Left" SelectedValuePath="Content">
+                <ComboBox x:Name="Colors" aero:Text.Placeholder="Pick a color" Margin="0,5,0,0" Width="150" HorizontalAlignment="Left" SelectedValuePath="Content">
                     <ComboBoxItem Content="Red"/>
                     <ComboBoxItem Content="Green"/>
                     <ComboBoxItem Content="Blue"/>

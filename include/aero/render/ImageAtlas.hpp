@@ -207,7 +207,8 @@ public:
         std::uint64_t contentHash = 0u,
         bool hasContentHash = false);
 
-    // Pack a small static RGBA8 mask strictly into kSharedUiAtlasTextureId (never falls back to standalone slots).
+    // Pack a static RGBA8 mask into a shared UI atlas page (never falls back to standalone slots).
+    // When outTextureId is non-null, allows spilling into additional shared atlas pages (1024/2048).
     [[nodiscard]] bool TryPackMaskIntoSharedAtlas(
         std::uint64_t maskKey,
         std::uint32_t width,
@@ -217,7 +218,8 @@ public:
         float& outU0,
         float& outV0,
         float& outU1,
-        float& outV1);
+        float& outV1,
+        std::uint32_t* outTextureId = nullptr);
 
     // Resolve URI (memory provider -> direct path -> localBaseDir -> baseDir -> searchDirs), decode & cache
     const ImageAtlasEntry* LoadOrGet(
@@ -377,6 +379,7 @@ private:
     };
 
     struct PackedMaskUvEntry {
+        std::uint32_t textureId = 0u;
         std::uint32_t width = 0u;
         std::uint32_t height = 0u;
         float u0 = 0.0f;

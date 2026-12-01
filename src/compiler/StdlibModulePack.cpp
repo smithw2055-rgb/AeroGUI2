@@ -181,8 +181,7 @@ std::uint32_t ResolveEffectiveStdlibPackageMask(std::uint32_t requestedMask) noe
         return AeroStdlibPkg_All;
     }
     std::uint32_t mask = requestedMask | AeroStdlibPkg_Core;
-    if ((mask & AeroStdlibPkg_RuntimeXaml) != 0u ||
-        (mask & AeroStdlibPkg_Workbench) != 0u) {
+    if ((mask & AeroStdlibPkg_RuntimeXaml) != 0u) {
         mask |= AeroStdlibPkg_Controls;
     }
     return mask & (AeroStdlibPkg_All | AeroStdlibPkg_GameHud);
@@ -212,75 +211,18 @@ constexpr std::array<std::string_view, 1> kRuntimeXamlIdentTokens = {
 };
 static_assert(IsStrictlySortedTokens(kRuntimeXamlIdentTokens));
 
-constexpr std::array<std::string_view, 38> kWorkbenchIdentTokens = {
-    "AssetBrowser",
-    "CodeDiagnosticItem",
-    "CodeEditor",
-    "CodeEditorView",
-    "ColorPicker",
-    "CurveEditor",
-    "DataGrid",
-    "DockLayout",
-    "DockPane",
-    "DockSplitNode",
-    "DockTabGroup",
-    "DockZone",
-    "DockingWorkspace",
-    "EditLifecyclePhase",
-    "EditorMath",
-    "InspectorPanel",
-    "InspectorPropertyItem",
-    "NodeGraphCanvas",
-    "NodeGraphEditor",
-    "NodeGraphLinkData",
-    "NodeGraphNodeData",
-    "NumericScrubber",
-    "PropertyAssetActionEventArgs",
-    "PropertyAssetActionEventHandler",
-    "PropertyCardActionEventArgs",
-    "PropertyCardActionEventHandler",
-    "PropertyGrid",
-    "TimelineEditor",
-    "TreeListView",
-    "ValueEditEventHandler",
-    "ValueEditLifecycleEventArgs",
-    "Vector2Field",
-    "Vector3Field",
-    "Viewport3D",
-    "ViewportInputEventArgs",
-    "ViewportInputEventHandler",
-    "ViewportSurface",
-    "__RegisterWorkbenchXamlFactories",
-};
-static_assert(IsStrictlySortedTokens(kWorkbenchIdentTokens));
-
-constexpr std::array<std::string_view, 103> kControlsIdentTokens = {
+constexpr std::array<std::string_view, 55> kControlsIdentTokens = {
     "AeroFluent",
-    "BackgroundEffectBehavior",
-    "BehaviorBase",
-    "BehaviorDataTrigger",
-    "BehaviorEventTrigger",
-    "BehaviorTriggerBase",
     "Button",
     "ButtonBase",
     "Calendar",
-    "ChangePropertyAction",
     "CheckBox",
     "ComboBox",
     "ComboBoxItem",
     "CommandTriggerHelper",
-    "ComparisonCondition",
-    "ConditionBehavior",
-    "ConditionalExpression",
     "ContextMenu",
-    "ControlStoryboardAction",
     "DatePicker",
-    "DateTimeControl",
     "DragDrop",
-    "EventTrigger",
-    "FluidMoveBehavior",
-    "FluidMoveSetTagBehavior",
-    "GoToStateAction",
     "GridSplitter",
     "GridView",
     "GridViewColumn",
@@ -289,77 +231,53 @@ constexpr std::array<std::string_view, 103> kControlsIdentTokens = {
     "GridViewRowPresenter",
     "HeaderedItemsControl",
     "Hyperlink",
-    "Interaction",
-    "InvokeCommandAction",
     "ItemsControl",
     "ItemsPanelTemplate",
     "ItemsPresenter",
-    "KeyTrigger",
     "ListBox",
     "ListBoxItem",
     "ListView",
     "ListViewItem",
-    "MediaElement",
     "Menu",
     "MenuBase",
     "MenuItem",
-    "MouseDragElementBehavior",
-    "NavDestination",
-    "NavigateBackAction",
-    "NavigateToAction",
     "Navigation",
     "NavigationService",
     "PasswordBox",
-    "PauseMediaAction",
-    "PlayMediaAction",
-    "PlaySoundAction",
     "Popup",
     "PopupService",
     "ProgressBar",
-    "PropertyChangedTrigger",
-    "RadialNeedle",
-    "RadialTicks",
     "RadioButton",
     "RangeBase",
-    "RemoveElementAction",
     "RepeatButton",
-    "RewindMediaAction",
     "RichText",
     "RichTextBox",
-    "RiveControl",
-    "RiveInput",
     "ScrollBar",
     "ScrollViewer",
-    "SelectAction",
-    "SelectAllAction",
     "SelectableItem",
     "Selector",
-    "SetFocusAction",
     "Slider",
     "StatusBar",
     "StatusBarItem",
-    "StopMediaAction",
-    "StoryboardCompletedTrigger",
-    "StyleInteraction",
     "TabControl",
     "TabItem",
     "TextBox",
     "TextBoxBase",
     "Thumb",
     "TickBar",
-    "TimerTrigger",
     "ToggleButton",
     "ToolBar",
+};
+static_assert(IsStrictlySortedTokens(kControlsIdentTokens));
+
+constexpr std::array<std::string_view, 5> kControlsIdentTokensTail = {
     "ToolTip",
     "ToolTipService",
     "Track",
-    "TransitionContentPresenter",
-    "TranslateZoomRotateBehavior",
     "TreeView",
     "TreeViewItem",
-    "TriggerAction",
 };
-static_assert(IsStrictlySortedTokens(kControlsIdentTokens));
+static_assert(IsStrictlySortedTokens(kControlsIdentTokensTail));
 
 constexpr std::array<std::string_view, 30> kControlsFluentCallTokens = {
     "Box",
@@ -414,10 +332,8 @@ void MatchPackageIdentifierToken(std::string_view tok, std::uint32_t& mask) noex
     if (ContainsSortedToken(kRuntimeXamlIdentTokens, tok)) {
         mask |= AeroStdlibPkg_RuntimeXaml | AeroStdlibPkg_Controls;
     }
-    if (ContainsSortedToken(kWorkbenchIdentTokens, tok)) {
-        mask |= AeroStdlibPkg_Workbench | AeroStdlibPkg_Controls;
-    }
-    if (ContainsSortedToken(kControlsIdentTokens, tok)) {
+    if (ContainsSortedToken(kControlsIdentTokens, tok) ||
+        ContainsSortedToken(kControlsIdentTokensTail, tok)) {
         mask |= AeroStdlibPkg_Controls;
     }
 }
@@ -826,9 +742,6 @@ std::vector<SourceFile> LoadStdlibModulePack(
         if ((effectiveMask & AeroStdlibPkg_RuntimeXaml) != 0u) {
             AppendModuleDirectorySources(resolvedRoot / "Aero.UI.RuntimeXaml", {}, sources);
         }
-        if ((effectiveMask & AeroStdlibPkg_Workbench) != 0u) {
-            AppendModuleDirectorySources(resolvedRoot / "Aero.UI.Workbench", {}, sources);
-        }
     } else {
         AppendModuleDirectorySources(resolvedRoot / "Aero.UI", "Core.rs", sources);
     }
@@ -952,6 +865,7 @@ void CollectCatalogXamlEntries(
                 "/Theme/" + fname,
                 "Data/Theme/" + fname,
                 "/Data/Theme/" + fname,
+                "/Aero.GUI.Extensions;component/Theme/" + fname,
                 "/Noesis.GUI.Extensions;component/Theme/" + fname,
                 fname,
             };
@@ -996,6 +910,7 @@ void CollectCatalogXamlEntries(
                         "/Theme/" + fname,
                         "Data/Theme/" + fname,
                         "/Data/Theme/" + fname,
+                        "/Aero.GUI.Extensions;component/Theme/" + fname,
                         "/Noesis.GUI.Extensions;component/Theme/" + fname,
                         fname,
                     };

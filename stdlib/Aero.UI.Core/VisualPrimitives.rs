@@ -196,13 +196,13 @@ public class Inline : DependencyObject {
         return null;
     }
 
-    internal Inline CloneStyleState() {
+    public Inline CloneStyleState() {
         var c = new Inline();
         c.CopyStyleFrom(this);
         return c;
     }
 
-    internal void CopyStyleFrom(Inline other) {
+    public void CopyStyleFrom(Inline other) {
         if (other == null) { return; }
         FontWeight = other.FontWeight;
         FontStyle = other.FontStyle;
@@ -248,6 +248,19 @@ public class TextBlock : FrameworkElement {
     internal string _rawRichText = "";
     internal bool _richNeedsResolve = false;
     internal static Action<TextBlock, string> _richTextHandler;
+
+    public static void RegisterRichTextHandler(Action<TextBlock, string> handler) {
+        _richTextHandler = handler;
+    }
+
+    public void SetRichTextRawState(string raw, bool needsResolve) {
+        _rawRichText = raw == null ? "" : raw;
+        _richNeedsResolve = needsResolve;
+    }
+
+    public void MarkRichNeedsResolve(bool needsResolve) {
+        _richNeedsResolve = needsResolve;
+    }
 
     public TextBlock() : base(VisualKind.Text) {
         _foreground = Brushes.DefaultForeground();
@@ -549,7 +562,7 @@ public class TextBlock : FrameworkElement {
     public Brush Stroke { get; set; }
     public float StrokeThickness { get; set; } = 0.0f;
 
-    internal void ClearRichInlines() {
+    public void ClearRichInlines() {
         if (_inlines == null) { return; }
         for (int k = 0; k < _inlines.Length; k += 1) {
             if (_inlines[k] != null) { _inlines[k].OwnerTextBlock = null; }
@@ -557,14 +570,14 @@ public class TextBlock : FrameworkElement {
         _inlines.Clear();
     }
 
-    internal void PushRichInline(Inline inl) {
+    public void PushRichInline(Inline inl) {
         if (inl == null) { return; }
         if (_inlines == null) { _inlines = new Inline[0]; }
         inl.OwnerTextBlock = this;
         _inlines.Push(inl);
     }
 
-    internal void FinishRichText(bool emptyClear) {
+    public void FinishRichText(bool emptyClear) {
         if (emptyClear) {
             _text = "";
             SyncTextToNative();
@@ -585,7 +598,7 @@ public class TextBlock : FrameworkElement {
 
     public override bool SetPropertyValue(string propName, DependencyObject value) {
         if (propName == "Text") { Text = DependencyObject.UnboxString(value, ""); return true; }
-        if (propName == "RichText.Text" || propName == "noesis:RichText.Text") {
+        if (propName == "RichText.Text" || propName.EndsWith(":RichText.Text")) {
             string raw = DependencyObject.UnboxString(value, "");
             if (_richTextHandler != null) {
                 _richTextHandler(this, raw);
@@ -722,7 +735,7 @@ public class Image : FrameworkElement {
             tintCol);
     }
 
-    internal bool ApplyRiveDirect(
+    public bool ApplyRiveDirect(
         string assetPath, int instanceId, float tLoopSec, float tStateSec,
         float reqW, float reqH, Stretch stretch,
         string[] inputNames, DependencyObject[] inputValues, bool inputsDirty) {
@@ -1054,11 +1067,11 @@ public class Shape : FrameworkElement {
             Stretch = Stretch.Fill;
             return true;
         }
-        if (propName == "TrimStart" || propName == "Path.TrimStart" || propName == "noesis:Path.TrimStart") {
+        if (propName == "TrimStart" || propName == "Path.TrimStart" || propName == "aero:Path.TrimStart" || propName == "noesis:Path.TrimStart") {
             TrimStart = DependencyObject.UnboxFloat(value, 0.0f);
             return true;
         }
-        if (propName == "TrimEnd" || propName == "Path.TrimEnd" || propName == "noesis:Path.TrimEnd") {
+        if (propName == "TrimEnd" || propName == "Path.TrimEnd" || propName == "aero:Path.TrimEnd" || propName == "noesis:Path.TrimEnd") {
             TrimEnd = DependencyObject.UnboxFloat(value, 1.0f);
             return true;
         }
@@ -1104,10 +1117,10 @@ public class Shape : FrameworkElement {
         }
         if (propName == "StrokeThickness") { return DependencyObject.BoxFloat(_strokeThickness); }
         if (propName == "Stretch") { return DependencyObject.BoxInt(EnumConvert.ToInt(_stretch)); }
-        if (propName == "TrimStart" || propName == "Path.TrimStart" || propName == "noesis:Path.TrimStart") {
+        if (propName == "TrimStart" || propName == "Path.TrimStart" || propName == "aero:Path.TrimStart" || propName == "noesis:Path.TrimStart") {
             return DependencyObject.BoxFloat(_trimStart);
         }
-        if (propName == "TrimEnd" || propName == "Path.TrimEnd" || propName == "noesis:Path.TrimEnd") {
+        if (propName == "TrimEnd" || propName == "Path.TrimEnd" || propName == "aero:Path.TrimEnd" || propName == "noesis:Path.TrimEnd") {
             return DependencyObject.BoxFloat(_trimEnd);
         }
         return base.GetPropertyValue(propName);

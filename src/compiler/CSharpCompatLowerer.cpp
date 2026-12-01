@@ -619,6 +619,8 @@ struct CompatToken final {
         "System",
         "Microsoft",
         "Windows",
+        "AeroGUIExtensions",
+        "Aero.GUI.Extensions",
         "Noesis",
         "NoesisGUIExtensions",
         "Xamarin",
@@ -641,6 +643,8 @@ struct CompatToken final {
     return ns == "System.Windows" ||
            aero::str::StartsWith(ns, "System.Windows.") ||
            ns == "System.Collections.ObjectModel" ||
+           ns == "AeroGUIExtensions" ||
+           ns == "Aero.GUI.Extensions" ||
            ns == "Noesis" ||
            aero::str::StartsWith(ns, "Noesis.") ||
            ns == "Aero.UI" ||

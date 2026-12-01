@@ -219,7 +219,7 @@ bool UIResourceStore::StoreOrLookupPathMaskLocked(
     }
     ImageAtlas& atlas = Images();
     const std::size_t incomingBytes = rgba8.size();
-    constexpr std::size_t kMaxPathMaskEntries = 96u;
+    constexpr std::size_t kMaxPathMaskEntries = 512u;
     constexpr std::size_t kMaxPathMaskTotalBytes = 16u * 1024u * 1024u;
     constexpr std::size_t kLargeMaskThresholdBytes = 64u * 1024u;
 
@@ -460,6 +460,28 @@ bool UIResourceStore::LookupCachedPathMask(
     return false;
 }
 
+bool UIResourceStore::TouchCachedPathMasks(
+    const std::uint64_t* keys,
+    std::size_t count) noexcept {
+    if (count == 0u) {
+        return true;
+    }
+    if (keys == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (std::size_t i = 0u; i < count; ++i) {
+        if (pathMaskEntries_.find(keys[i]) == pathMaskEntries_.end()) {
+            return false;
+        }
+    }
+    const std::uint64_t tick = ++pathMaskAccessSeq_;
+    for (std::size_t i = 0u; i < count; ++i) {
+        pathMaskEntries_[keys[i]].lastUsedTick = tick;
+    }
+    return true;
+}
+
 bool UIResourceStore::StoreCachedPathMask(
     std::uint64_t key,
     std::uint32_t texW,
@@ -482,6 +504,313 @@ bool UIResourceStore::StoreCachedPathMask(
         v1,
         std::move(rgba8),
         outEntry);
+}
+
+bool UIResourceStore::StoreCachedAlpha8PathMask(
+    std::uint64_t key,
+    std::uint32_t texW,
+    std::uint32_t texH,
+    float u0,
+    float v0,
+    float u1,
+    float v1,
+    std::vector<std::uint8_t>&& alpha8,
+    RasterizedPathMaskEntry& outEntry,
+    std::uint64_t groupHash,
+    bool allowSharedAtlasPack,
+    bool isDynamicSingleSlot) {
+    const std::size_t pxCount = static_cast<std::size_t>(texW) * static_cast<std::size_t>(texH);
+    if (texW == 0u || texH == 0u || alpha8.size() != pxCount) {
+        return false;
+    }
+    const std::uint64_t effGroup = (groupHash != 0u) ? groupHash : key;
+    ImageAtlas& atlas = Images();
+    constexpr std::size_t kMaxPathMaskEntries = 768u;
+    constexpr std::size_t kMaxPathMaskTotalBytes = 20u * 1024u * 1024u;
+    constexpr std::size_t kSharedPackMaxPixels = 65536u; // up to 256x256, 384x160, 512x128
+
+    if (allowSharedAtlasPack && !isDynamicSingleSlot &&
+        pxCount <= kSharedPackMaxPixels && texW <= 512u && texH <= 512u) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (const auto it = pathMaskEntries_.find(key); it != pathMaskEntries_.end()) {
+                it->second.lastUsedTick = ++pathMaskAccessSeq_;
+                outEntry = it->second;
+                return true;
+            }
+        }
+        std::vector<std::uint8_t> rgba(pxCount * 4u, 255u);
+        for (std::size_t i = 0u; i < pxCount; ++i) {
+            rgba[i * 4u + 3u] = alpha8[i];
+        }
+        float aU0 = 0.0f, aV0 = 0.0f, aU1 = 1.0f, aV1 = 1.0f;
+        std::uint32_t packedTexId = 0u;
+        if (atlas.TryPackMaskIntoSharedAtlas(key, texW, texH, rgba.data(), rgba.size(), aU0, aV0, aU1, aV1, &packedTexId)) {
+            const float spanU = aU1 - aU0;
+            const float spanV = aV1 - aV0;
+            RasterizedPathMaskEntry entry{};
+            entry.textureId = packedTexId;
+            entry.texWidth = texW;
+            entry.texHeight = texH;
+            entry.u0 = aU0 + u0 * spanU;
+            entry.v0 = aV0 + v0 * spanV;
+            entry.u1 = aU0 + u1 * spanU;
+            entry.v1 = aV0 + v1 * spanV;
+            entry.groupHash = effGroup;
+            entry.byteSize = 0u;
+            std::vector<std::uint32_t> evictIds;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (const auto prevIt = pathMaskEntries_.find(key); prevIt != pathMaskEntries_.end()) {
+                    pathMaskTotalBytes_ = (pathMaskTotalBytes_ >= prevIt->second.byteSize)
+                        ? (pathMaskTotalBytes_ - prevIt->second.byteSize) : 0u;
+                    if (prevIt->second.textureId > 0u && prevIt->second.byteSize > 0u) evictIds.push_back(prevIt->second.textureId);
+                    prevIt->second = entry;
+                    prevIt->second.lastUsedTick = ++pathMaskAccessSeq_;
+                    entry.lastUsedTick = prevIt->second.lastUsedTick;
+                } else {
+                    while (!pathMaskEntries_.empty() && pathMaskEntries_.size() >= kMaxPathMaskEntries) {
+                        auto lru = pathMaskEntries_.end();
+                        for (auto it = pathMaskEntries_.begin(); it != pathMaskEntries_.end(); ++it) {
+                            if (pathMaskFrameStartSeq_ > 0u && it->second.lastUsedTick > pathMaskFrameStartSeq_) continue;
+                            if (lru == pathMaskEntries_.end() || it->second.lastUsedTick < lru->second.lastUsedTick) lru = it;
+                        }
+                        if (lru == pathMaskEntries_.end()) break;
+                        pathMaskTotalBytes_ = (pathMaskTotalBytes_ >= lru->second.byteSize)
+                            ? (pathMaskTotalBytes_ - lru->second.byteSize) : 0u;
+                        if (lru->second.textureId > 0u && lru->second.byteSize > 0u) evictIds.push_back(lru->second.textureId);
+                        pathMaskEntries_.erase(lru);
+                    }
+                    entry.lastUsedTick = ++pathMaskAccessSeq_;
+                    pathMaskEntries_.emplace(key, entry);
+                }
+            }
+            for (std::uint32_t id : evictIds) {
+                atlas.ReleaseRgbaTextureSlot(id);
+            }
+            outEntry = entry;
+            return true;
+        }
+    }
+
+    const std::size_t slotIncomingBytes = alpha8.size();
+    std::uint32_t reuseSlotId = 0u;
+    std::vector<std::uint32_t> surplusReleaseIds;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto it = pathMaskEntries_.find(key); it != pathMaskEntries_.end()) {
+            it->second.lastUsedTick = ++pathMaskAccessSeq_;
+            outEntry = it->second;
+            return true;
+        }
+        auto evictIter = [&](std::unordered_map<std::uint64_t, RasterizedPathMaskEntry>::iterator victim) {
+            if (victim == pathMaskEntries_.end()) return;
+            const std::size_t victimBytes = victim->second.byteSize;
+            pathMaskTotalBytes_ = (pathMaskTotalBytes_ >= victimBytes)
+                ? (pathMaskTotalBytes_ - victimBytes) : 0u;
+            if (victim->second.textureId > 0u && victimBytes > 0u) {
+                if (reuseSlotId == 0u) reuseSlotId = victim->second.textureId;
+                else surplusReleaseIds.push_back(victim->second.textureId);
+            }
+            pathMaskEntries_.erase(victim);
+        };
+        if (isDynamicSingleSlot && effGroup != 0u) {
+            for (auto it = pathMaskEntries_.begin(); it != pathMaskEntries_.end();) {
+                if (it->second.groupHash == effGroup) {
+                    auto cur = it++;
+                    evictIter(cur);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        while (!pathMaskEntries_.empty() &&
+               (pathMaskEntries_.size() >= kMaxPathMaskEntries ||
+                (pathMaskTotalBytes_ + slotIncomingBytes > kMaxPathMaskTotalBytes))) {
+            auto lruStandalone = pathMaskEntries_.end();
+            auto lruAny = pathMaskEntries_.end();
+            for (auto it = pathMaskEntries_.begin(); it != pathMaskEntries_.end(); ++it) {
+                if (pathMaskFrameStartSeq_ > 0u && it->second.lastUsedTick > pathMaskFrameStartSeq_) continue;
+                if (lruAny == pathMaskEntries_.end() || it->second.lastUsedTick < lruAny->second.lastUsedTick) lruAny = it;
+                if (it->second.byteSize > 0u &&
+                    (lruStandalone == pathMaskEntries_.end() || it->second.lastUsedTick < lruStandalone->second.lastUsedTick)) {
+                    lruStandalone = it;
+                }
+            }
+            if (lruStandalone != pathMaskEntries_.end() &&
+                (pathMaskTotalBytes_ + slotIncomingBytes > kMaxPathMaskTotalBytes)) {
+                evictIter(lruStandalone);
+            } else if (lruAny != pathMaskEntries_.end()) {
+                evictIter(lruAny);
+            } else {
+                break;
+            }
+        }
+    }
+    for (std::uint32_t id : surplusReleaseIds) {
+        atlas.ReleaseRgbaTextureSlot(id);
+    }
+
+    const std::uint32_t texId = atlas.RegisterOrUpdateAlpha8TextureSlot(reuseSlotId, texW, texH, std::move(alpha8));
+    if (texId == 0u) {
+        if (reuseSlotId != 0u) atlas.ReleaseRgbaTextureSlot(reuseSlotId);
+        return false;
+    }
+
+    RasterizedPathMaskEntry entry{};
+    entry.textureId = texId;
+    entry.texWidth = texW;
+    entry.texHeight = texH;
+    entry.u0 = u0;
+    entry.v0 = v0;
+    entry.u1 = u1;
+    entry.v1 = v1;
+    entry.groupHash = effGroup;
+    entry.byteSize = slotIncomingBytes;
+
+    std::uint32_t replacedSlotId = 0u;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto prevIt = pathMaskEntries_.find(key); prevIt != pathMaskEntries_.end()) {
+            pathMaskTotalBytes_ = (pathMaskTotalBytes_ >= prevIt->second.byteSize)
+                ? (pathMaskTotalBytes_ - prevIt->second.byteSize) : 0u;
+            if (prevIt->second.textureId > 0u && prevIt->second.textureId != texId) {
+                replacedSlotId = prevIt->second.textureId;
+            }
+            prevIt->second = entry;
+            prevIt->second.lastUsedTick = ++pathMaskAccessSeq_;
+            entry.lastUsedTick = prevIt->second.lastUsedTick;
+        } else {
+            entry.lastUsedTick = ++pathMaskAccessSeq_;
+            pathMaskEntries_.emplace(key, entry);
+        }
+        pathMaskTotalBytes_ += slotIncomingBytes;
+    }
+    if (replacedSlotId != 0u) {
+        atlas.ReleaseRgbaTextureSlot(replacedSlotId);
+    }
+    outEntry = entry;
+    return true;
+}
+
+bool UIResourceStore::StoreCachedRgbaSprite(
+    std::uint64_t key,
+    std::uint32_t texW,
+    std::uint32_t texH,
+    float u0,
+    float v0,
+    float u1,
+    float v1,
+    std::vector<std::uint8_t>&& rgba8,
+    RasterizedPathMaskEntry& outEntry,
+    std::uint64_t groupHash,
+    bool isDynamicSingleSlot) {
+    const std::size_t expectedBytes = static_cast<std::size_t>(texW) * static_cast<std::size_t>(texH) * 4u;
+    if (texW == 0u || texH == 0u || rgba8.size() != expectedBytes) {
+        return false;
+    }
+    const std::uint64_t effGroup = (groupHash != 0u) ? groupHash : key;
+    ImageAtlas& atlas = Images();
+    constexpr std::size_t kMaxPathMaskEntries = 768u;
+    constexpr std::size_t kMaxPathMaskTotalBytes = 20u * 1024u * 1024u;
+
+    std::uint32_t reuseSlotId = 0u;
+    std::vector<std::uint32_t> surplusReleaseIds;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto it = pathMaskEntries_.find(key); it != pathMaskEntries_.end()) {
+            it->second.lastUsedTick = ++pathMaskAccessSeq_;
+            outEntry = it->second;
+            return true;
+        }
+        auto evictIter = [&](std::unordered_map<std::uint64_t, RasterizedPathMaskEntry>::iterator victim) {
+            if (victim == pathMaskEntries_.end()) return;
+            const std::size_t victimBytes = victim->second.byteSize;
+            pathMaskTotalBytes_ = (pathMaskTotalBytes_ >= victimBytes)
+                ? (pathMaskTotalBytes_ - victimBytes) : 0u;
+            if (victim->second.textureId > 0u && victimBytes > 0u) {
+                if (reuseSlotId == 0u) reuseSlotId = victim->second.textureId;
+                else surplusReleaseIds.push_back(victim->second.textureId);
+            }
+            pathMaskEntries_.erase(victim);
+        };
+        if (isDynamicSingleSlot && effGroup != 0u) {
+            for (auto it = pathMaskEntries_.begin(); it != pathMaskEntries_.end();) {
+                if (it->second.groupHash == effGroup) {
+                    auto cur = it++;
+                    evictIter(cur);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        while (!pathMaskEntries_.empty() &&
+               (pathMaskEntries_.size() >= kMaxPathMaskEntries ||
+                (pathMaskTotalBytes_ + expectedBytes > kMaxPathMaskTotalBytes))) {
+            auto lruStandalone = pathMaskEntries_.end();
+            auto lruAny = pathMaskEntries_.end();
+            for (auto it = pathMaskEntries_.begin(); it != pathMaskEntries_.end(); ++it) {
+                if (pathMaskFrameStartSeq_ > 0u && it->second.lastUsedTick > pathMaskFrameStartSeq_) continue;
+                if (lruAny == pathMaskEntries_.end() || it->second.lastUsedTick < lruAny->second.lastUsedTick) lruAny = it;
+                if (it->second.byteSize > 0u &&
+                    (lruStandalone == pathMaskEntries_.end() || it->second.lastUsedTick < lruStandalone->second.lastUsedTick)) {
+                    lruStandalone = it;
+                }
+            }
+            if (lruStandalone != pathMaskEntries_.end() &&
+                (pathMaskTotalBytes_ + expectedBytes > kMaxPathMaskTotalBytes)) {
+                evictIter(lruStandalone);
+            } else if (lruAny != pathMaskEntries_.end()) {
+                evictIter(lruAny);
+            } else {
+                break;
+            }
+        }
+    }
+    for (std::uint32_t id : surplusReleaseIds) {
+        atlas.ReleaseRgbaTextureSlot(id);
+    }
+
+    const std::uint32_t texId = atlas.RegisterOrUpdateRgbaTextureSlot(reuseSlotId, texW, texH, std::move(rgba8));
+    if (texId == 0u) {
+        if (reuseSlotId != 0u) atlas.ReleaseRgbaTextureSlot(reuseSlotId);
+        return false;
+    }
+
+    RasterizedPathMaskEntry entry{};
+    entry.textureId = texId;
+    entry.texWidth = texW;
+    entry.texHeight = texH;
+    entry.u0 = u0;
+    entry.v0 = v0;
+    entry.u1 = u1;
+    entry.v1 = v1;
+    entry.groupHash = effGroup;
+    entry.byteSize = expectedBytes;
+
+    std::uint32_t replacedSlotId = 0u;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto prevIt = pathMaskEntries_.find(key); prevIt != pathMaskEntries_.end()) {
+            pathMaskTotalBytes_ = (pathMaskTotalBytes_ >= prevIt->second.byteSize)
+                ? (pathMaskTotalBytes_ - prevIt->second.byteSize) : 0u;
+            if (prevIt->second.textureId > 0u && prevIt->second.textureId != texId) {
+                replacedSlotId = prevIt->second.textureId;
+            }
+            prevIt->second = entry;
+            prevIt->second.lastUsedTick = ++pathMaskAccessSeq_;
+            entry.lastUsedTick = prevIt->second.lastUsedTick;
+        } else {
+            entry.lastUsedTick = ++pathMaskAccessSeq_;
+            pathMaskEntries_.emplace(key, entry);
+        }
+        pathMaskTotalBytes_ += expectedBytes;
+    }
+    if (replacedSlotId != 0u) {
+        atlas.ReleaseRgbaTextureSlot(replacedSlotId);
+    }
+    outEntry = entry;
+    return true;
 }
 
 bool UIResourceStore::GetOrRasterizePathMask(

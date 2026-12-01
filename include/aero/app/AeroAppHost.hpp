@@ -12,7 +12,9 @@
 #include <utility>
 #include <vector>
 
+#include "aero/asset/AeroResourcePack.hpp"
 #include "aero/core/RsAliases.hpp"
+#include "aero/foundation/IStreamProvider.hpp"
 #include "aero/host/HostDrivers.hpp"
 #include "aero/host/NativeWindowHost.hpp"
 #include "aero/render/PagedRenderTree.hpp"
@@ -49,6 +51,7 @@ struct AeroAppHostConfig {
     bool enableStencilJit = false;
     std::uint32_t stencilJitHotnessThreshold = 32u;
     std::string windowTitle = "AeroGUI 3.0";
+    std::string canvasSelector = "#canvas";
     std::string entryClassName;
     std::string entryFunctionName;
     std::vector<std::string> assetSearchDirs;
@@ -61,6 +64,15 @@ struct PlayedSoundRecord {
     std::string uri;
     std::string resolvedPath;
     float volume = 1.0f;
+};
+
+struct AeroDllLoadMetrics {
+    bool usedSampleDll = false;
+    std::string assemblyName;
+    std::string sampleId;
+    double sampleDllLoadMs = 0.0;
+    double stdlibDllLoadMs = 0.0;
+    double linkMs = 0.0;
 };
 
 struct AeroStencilJitStats {
@@ -141,6 +153,41 @@ public:
 
     void RegisterAssetDirectory(std::string_view dir);
     void DiscoverAssetDirectories(const std::filesystem::path& sampleRoot);
+
+    // Mounts a precompiled ARPK v1 resource pack (from file or 4B/64B-aligned memory) and
+    // registers any embedded TrueType/OpenType fonts and MTSDF vector icons into UIResourceStore.
+    bool MountResourcePackFile(
+        const std::filesystem::path& packPath,
+        std::string_view assemblyAlias = {},
+        bool isAppPrimaryPack = true);
+    bool MountResourcePackMemory(
+        const std::uint8_t* data,
+        std::size_t size,
+        std::string_view assemblyAlias = {},
+        bool isAppPrimaryPack = true);
+    // Loads an Extension Assembly or Pure-Resource Satellite DLL, mounting its .aerors ARPK
+    // resource section (ABML, fonts, images, MTSDF) and registering any extension bytecode modules.
+    bool LoadAssemblyDll(const std::filesystem::path& dllPath);
+
+    // Enumerates packaged samples inside a multi-sample Assembly DLL (e.g. aerogui_samples.dll).
+    [[nodiscard]] static bool ListSamplesInAssemblyDll(
+        const std::filesystem::path& dllPath,
+        std::vector<AeroSampleCatalogEntry>& outSamples,
+        std::string* outError = nullptr);
+
+    // Loads and mounts a precompiled sample (or single-app Assembly) directly from an Assembly DLL
+    // + aerogui_stdlib.dll without invoking the XAML/RealScript compiler at runtime.
+    [[nodiscard]] bool LoadSampleFromAssemblyDll(
+        const std::filesystem::path& dllPath,
+        std::string_view sampleNameOrId = {},
+        std::string_view stdlibDllPath = {},
+        std::string_view entryOverride = {});
+
+    [[nodiscard]] const AeroDllLoadMetrics& LastDllLoadMetrics() const noexcept {
+        return lastDllLoadMetrics_;
+    }
+
+    void UnmountHostResourcePacks() noexcept;
     using DevOpaqueDeleterFn = void (*)(void*) noexcept;
     void SetDevCompileResultOpaque(void* result, DevOpaqueDeleterFn deleter) noexcept;
     [[nodiscard]] const void* DevCompileResultOpaque() const noexcept;
@@ -301,7 +348,6 @@ private:
         SymbolId applyTemplateSubtree = 0u;
         SymbolId ensureLoadedSubtree = 0u;
         SymbolId popupSetOverlayHost = 0u;
-        SymbolId registerWorkbenchFactories = 0u;
         SymbolId registerCompiledXamlCatalog = 0u;
     };
 
@@ -346,6 +392,9 @@ private:
 
     AeroAppHostConfig config_;
     std::shared_ptr<UIResourceStore> resourceStore_;
+    FileStreamProvider hostFileStreamProvider_;
+    PackAwareStreamProvider packStreamProvider_;
+    std::shared_ptr<const void> activeProgramBackingPin_;
     mutable ExecutionDomainContext domains_;
     VisualWorld world_;
     DrawingCommandBuffer drawBuffer_;
@@ -387,6 +436,7 @@ private:
     std::size_t lastLazyCompiledCount_ = 0u;
     std::uint32_t idleLazyFrames_ = 0u;
     std::vector<PlayedSoundRecord> playedSounds_;
+    AeroDllLoadMetrics lastDllLoadMetrics_{};
     std::string lastError_;
     Size lastNotifiedViewport_{-1.0f, -1.0f};
     std::optional<std::chrono::steady_clock::time_point> scheduledWakeAt_;

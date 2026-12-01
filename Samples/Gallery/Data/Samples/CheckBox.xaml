@@ -3,8 +3,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
-    xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+    xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
+    xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
     xmlns:local="clr-namespace:Gallery"
     mc:Ignorable="d"
     d:DesignWidth="1280" d:DesignHeight="720"
@@ -143,138 +143,138 @@
             </HeaderedContentControl.Header>
             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                 <CheckBox x:Name="SelectAll" Content="Select all" IsThreeState="True">
-                    <b:Interaction.Triggers>
-                        <b:EventTrigger EventName="Click">
-                            <b:Interaction.Behaviors>
-                                <b:ConditionBehavior>
-                                    <b:ConditionalExpression>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=SelectAll}" RightOperand="True"/>
-                                    </b:ConditionalExpression>
-                                </b:ConditionBehavior>
-                            </b:Interaction.Behaviors>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="Option1"/>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="Option2"/>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="Option3"/>
-                        </b:EventTrigger>
-                        <b:EventTrigger EventName="Click">
-                            <b:Interaction.Behaviors>
-                                <b:ConditionBehavior>
-                                    <b:ConditionalExpression>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=SelectAll}" RightOperand="{x:Null}"/>
-                                    </b:ConditionalExpression>
-                                </b:ConditionBehavior>
-                            </b:Interaction.Behaviors>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectAll"/>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option1"/>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option2"/>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option3"/>
-                        </b:EventTrigger>
-                        <b:EventTrigger EventName="Click">
-                            <b:Interaction.Behaviors>
-                                <b:ConditionBehavior>
-                                    <b:ConditionalExpression>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=SelectAll}" RightOperand="False"/>
-                                    </b:ConditionalExpression>
-                                </b:ConditionBehavior>
-                            </b:Interaction.Behaviors>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option1"/>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option2"/>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option3"/>
-                        </b:EventTrigger>
-                    </b:Interaction.Triggers>
+                    <tk:Interaction.Triggers>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:Interaction.Behaviors>
+                                <tk:ConditionBehavior>
+                                    <tk:ConditionalExpression>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=SelectAll}" RightOperand="True"/>
+                                    </tk:ConditionalExpression>
+                                </tk:ConditionBehavior>
+                            </tk:Interaction.Behaviors>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="Option1"/>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="Option2"/>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="Option3"/>
+                        </tk:EventTrigger>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:Interaction.Behaviors>
+                                <tk:ConditionBehavior>
+                                    <tk:ConditionalExpression>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=SelectAll}" RightOperand="{x:Null}"/>
+                                    </tk:ConditionalExpression>
+                                </tk:ConditionBehavior>
+                            </tk:Interaction.Behaviors>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectAll"/>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option1"/>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option2"/>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option3"/>
+                        </tk:EventTrigger>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:Interaction.Behaviors>
+                                <tk:ConditionBehavior>
+                                    <tk:ConditionalExpression>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=SelectAll}" RightOperand="False"/>
+                                    </tk:ConditionalExpression>
+                                </tk:ConditionBehavior>
+                            </tk:Interaction.Behaviors>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option1"/>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option2"/>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="Option3"/>
+                        </tk:EventTrigger>
+                    </tk:Interaction.Triggers>
                 </CheckBox>
                 <CheckBox x:Name="Option1" Content="Option 1" Margin="32,8,0,0">
-                    <b:Interaction.Triggers>
-                        <b:EventTrigger EventName="Click">
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="{x:Null}" TargetName="SelectAll"/>
-                        </b:EventTrigger>
-                        <b:EventTrigger EventName="Click">
-                            <b:Interaction.Behaviors>
-                                <b:ConditionBehavior>
-                                    <b:ConditionalExpression>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="True"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="True"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="True"/>
-                                    </b:ConditionalExpression>
-                                </b:ConditionBehavior>
-                            </b:Interaction.Behaviors>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="SelectAll"/>
-                        </b:EventTrigger>
-                        <b:EventTrigger EventName="Click">
-                            <b:Interaction.Behaviors>
-                                <b:ConditionBehavior>
-                                    <b:ConditionalExpression>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="False"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="False"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="False"/>
-                                    </b:ConditionalExpression>
-                                </b:ConditionBehavior>
-                            </b:Interaction.Behaviors>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectAll"/>
-                        </b:EventTrigger>
-                    </b:Interaction.Triggers>
+                    <tk:Interaction.Triggers>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="{x:Null}" TargetName="SelectAll"/>
+                        </tk:EventTrigger>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:Interaction.Behaviors>
+                                <tk:ConditionBehavior>
+                                    <tk:ConditionalExpression>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="True"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="True"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="True"/>
+                                    </tk:ConditionalExpression>
+                                </tk:ConditionBehavior>
+                            </tk:Interaction.Behaviors>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="SelectAll"/>
+                        </tk:EventTrigger>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:Interaction.Behaviors>
+                                <tk:ConditionBehavior>
+                                    <tk:ConditionalExpression>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="False"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="False"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="False"/>
+                                    </tk:ConditionalExpression>
+                                </tk:ConditionBehavior>
+                            </tk:Interaction.Behaviors>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectAll"/>
+                        </tk:EventTrigger>
+                    </tk:Interaction.Triggers>
                 </CheckBox>
                 <CheckBox x:Name="Option2" Content="Option 2" Margin="32,8,0,0">
-                    <b:Interaction.Triggers>
-                        <b:EventTrigger EventName="Click">
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="{x:Null}" TargetName="SelectAll"/>
-                        </b:EventTrigger>
-                        <b:EventTrigger EventName="Click">
-                            <b:Interaction.Behaviors>
-                                <b:ConditionBehavior>
-                                    <b:ConditionalExpression>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="True"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="True"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="True"/>
-                                    </b:ConditionalExpression>
-                                </b:ConditionBehavior>
-                            </b:Interaction.Behaviors>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="SelectAll"/>
-                        </b:EventTrigger>
-                        <b:EventTrigger EventName="Click">
-                            <b:Interaction.Behaviors>
-                                <b:ConditionBehavior>
-                                    <b:ConditionalExpression>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="False"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="False"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="False"/>
-                                    </b:ConditionalExpression>
-                                </b:ConditionBehavior>
-                            </b:Interaction.Behaviors>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectAll"/>
-                        </b:EventTrigger>
-                    </b:Interaction.Triggers>
+                    <tk:Interaction.Triggers>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="{x:Null}" TargetName="SelectAll"/>
+                        </tk:EventTrigger>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:Interaction.Behaviors>
+                                <tk:ConditionBehavior>
+                                    <tk:ConditionalExpression>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="True"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="True"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="True"/>
+                                    </tk:ConditionalExpression>
+                                </tk:ConditionBehavior>
+                            </tk:Interaction.Behaviors>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="SelectAll"/>
+                        </tk:EventTrigger>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:Interaction.Behaviors>
+                                <tk:ConditionBehavior>
+                                    <tk:ConditionalExpression>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="False"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="False"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="False"/>
+                                    </tk:ConditionalExpression>
+                                </tk:ConditionBehavior>
+                            </tk:Interaction.Behaviors>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectAll"/>
+                        </tk:EventTrigger>
+                    </tk:Interaction.Triggers>
                 </CheckBox>
                 <CheckBox x:Name="Option3" Content="Option 3" Margin="32,8,0,0">
-                    <b:Interaction.Triggers>
-                        <b:EventTrigger EventName="Click">
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="{x:Null}" TargetName="SelectAll"/>
-                        </b:EventTrigger>
-                        <b:EventTrigger EventName="Click">
-                            <b:Interaction.Behaviors>
-                                <b:ConditionBehavior>
-                                    <b:ConditionalExpression>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="True"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="True"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="True"/>
-                                    </b:ConditionalExpression>
-                                </b:ConditionBehavior>
-                            </b:Interaction.Behaviors>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="SelectAll"/>
-                        </b:EventTrigger>
-                        <b:EventTrigger EventName="Click">
-                            <b:Interaction.Behaviors>
-                                <b:ConditionBehavior>
-                                    <b:ConditionalExpression>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="False"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="False"/>
-                                        <b:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="False"/>
-                                    </b:ConditionalExpression>
-                                </b:ConditionBehavior>
-                            </b:Interaction.Behaviors>
-                            <b:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectAll"/>
-                        </b:EventTrigger>
-                    </b:Interaction.Triggers>
+                    <tk:Interaction.Triggers>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="{x:Null}" TargetName="SelectAll"/>
+                        </tk:EventTrigger>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:Interaction.Behaviors>
+                                <tk:ConditionBehavior>
+                                    <tk:ConditionalExpression>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="True"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="True"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="True"/>
+                                    </tk:ConditionalExpression>
+                                </tk:ConditionBehavior>
+                            </tk:Interaction.Behaviors>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="True" TargetName="SelectAll"/>
+                        </tk:EventTrigger>
+                        <tk:EventTrigger EventName="Click">
+                            <tk:Interaction.Behaviors>
+                                <tk:ConditionBehavior>
+                                    <tk:ConditionalExpression>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option1}" RightOperand="False"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option2}" RightOperand="False"/>
+                                        <tk:ComparisonCondition LeftOperand="{Binding IsChecked, ElementName=Option3}" RightOperand="False"/>
+                                    </tk:ConditionalExpression>
+                                </tk:ConditionBehavior>
+                            </tk:Interaction.Behaviors>
+                            <tk:ChangePropertyAction PropertyName="IsChecked" Value="False" TargetName="SelectAll"/>
+                        </tk:EventTrigger>
+                    </tk:Interaction.Triggers>
                 </CheckBox>
             </StackPanel>
         </HeaderedContentControl>

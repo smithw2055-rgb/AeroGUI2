@@ -278,6 +278,7 @@ public string Utf8_FromCodePoint(int cp) { return ""; }
 public int Baml_CompileTransient(string xmlOrBamlText) { return -1; }
 public int Baml_ReleaseStream(int streamId) { return 0; }
 public int Baml_LookupCachedUri(string uri) { return -1; }
+public int Baml_OpenUriStream(string uri, int cachePolicy) { return -1; }
 public int Baml_CompileCachedUri(string uri, string xmlOrBamlText) { return -1; }
 public int Baml_SliceSubtree(int srcStreamId, int rootNodeIdx) { return -1; }
 public int Baml_ClearUriCache() { return 0; }

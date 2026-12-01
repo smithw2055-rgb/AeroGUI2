@@ -1,0 +1,8 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit">
+    <SolidColorBrush x:Key="Aero.Toolkit.AccentBrush" Color="#FF38BDF8"/>
+    <Style TargetType="RiveControl">
+        <Setter Property="Focusable" Value="False"/>
+    </Style>
+</ResourceDictionary>

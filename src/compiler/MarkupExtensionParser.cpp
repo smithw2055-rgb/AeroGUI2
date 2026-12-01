@@ -22,7 +22,9 @@ namespace {
     if (name == "x:Type" || name == "Type") return MarkupExtensionKind::XType;
     if (name == "x:Null" || name == "Null") return MarkupExtensionKind::XNull;
     if (name == "x:Static" || name == "Static") return MarkupExtensionKind::XStatic;
-    if (name == "noesis:Loc" || name == "Loc") return MarkupExtensionKind::NoesisLoc;
+    if (name == "aero:Loc" || name == "noesis:Loc" || name == "Loc" || aero::str::EndsWith(name, ":Loc")) {
+        return MarkupExtensionKind::NoesisLoc;
+    }
     return MarkupExtensionKind::Generic;
 }
 

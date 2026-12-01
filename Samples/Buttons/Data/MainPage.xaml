@@ -3,9 +3,9 @@
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   x:Class="Buttons.MainWindow"
   xmlns:d="http://schemas.microsoft.com/expression/blend/2008" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d"
-  xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+  xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
   xmlns:local="clr-namespace:Buttons"
-  xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+  xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
   d:DesignWidth="1280" d:DesignHeight="720"
   Title="NoesisGUI - Buttons"
   Focusable="True" d:DataContext="ViewModel">
@@ -73,11 +73,11 @@
       </Storyboard>
     </ResourceDictionary>
   </Page.Resources>
-  <b:Interaction.Triggers>
-    <b:EventTrigger x:Name="OnLoaded">
-      <b:ControlStoryboardAction Storyboard="{StaticResource Intro}"/>
-    </b:EventTrigger>
-  </b:Interaction.Triggers>
+  <tk:Interaction.Triggers>
+    <tk:EventTrigger x:Name="OnLoaded">
+      <tk:ControlStoryboardAction Storyboard="{StaticResource Intro}"/>
+    </tk:EventTrigger>
+  </tk:Interaction.Triggers>
   <Grid x:Name="LayoutRoot" Background="{StaticResource NoesisLogoBg}">
     <Grid.RowDefinitions>
       <RowDefinition Height="80*"/>

@@ -25,12 +25,11 @@ enum AeroStdlibPackageFlags : std::uint32_t {
     AeroStdlibPkg_Core = 1u << 0,
     AeroStdlibPkg_Controls = 1u << 1,
     AeroStdlibPkg_RuntimeXaml = 1u << 2,
-    AeroStdlibPkg_Workbench = 1u << 3,
+    AeroStdlibPkg_Workbench = 1u << 3, // Deprecated: extracted to standalone Aero.UI.Workbench package
     AeroStdlibPkg_GameHud = 1u << 4,
     AeroStdlibPkg_All = AeroStdlibPkg_Core |
                         AeroStdlibPkg_Controls |
-                        AeroStdlibPkg_RuntimeXaml |
-                        AeroStdlibPkg_Workbench,
+                        AeroStdlibPkg_RuntimeXaml,
 };
 
 struct CatalogXamlEntry {
@@ -59,6 +58,8 @@ struct AeroV3CompileInput {
     std::vector<SourceFile> additionalXamlSources;
     std::vector<CatalogXamlEntry> catalogXamlSources;
     std::vector<SourceFile> scriptSources;
+    std::vector<std::string> referencedAssemblyDllPaths;
+    std::vector<std::string> packageSearchDirs;
     std::string stdlibRootDir;
     std::uint32_t stdlibPackages = AeroStdlibPkg_Auto;
     bool includeStdlib = true;
@@ -113,6 +114,7 @@ struct AeroV3CompileResult {
     std::size_t prunedMirFunctions = 0u;
     std::uint32_t resolvedStdlibPackages = 0u;
     std::size_t compiledCatalogEntryCount = 0u;
+    std::vector<std::string> referencedAssemblyNames;
     std::vector<std::string> diagnostics;
 };
 

@@ -3,9 +3,9 @@
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   x:Class="Login.MainWindow"
   xmlns:d="http://schemas.microsoft.com/expression/blend/2008" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d"
-  xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+  xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
   xmlns:local="clr-namespace:Login"
-  xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+  xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
   x:Name="Root"
   d:DesignWidth="1280" d:DesignHeight="720"
   d:DataContext="Login Failed"
@@ -110,40 +110,40 @@
     </ResourceDictionary>
   </Page.Resources>
 
-  <b:Interaction.Triggers>
-    <b:EventTrigger x:Name="PlayIntroOnLoaded" EventName="Loaded">
-      <b:ControlStoryboardAction Storyboard="{StaticResource Intro}"/>
-    </b:EventTrigger>
-    <b:StoryboardCompletedTrigger x:Name="PlayOnFail" Storyboard="{StaticResource WaitCredentials}">
-      <b:Interaction.Behaviors>
-        <b:ConditionBehavior>
-          <b:ConditionalExpression ForwardChaining="And">
-            <b:ComparisonCondition LeftOperand="{Binding Path=LoginSuccessful}" RightOperand="False"/>
-          </b:ConditionalExpression>
-        </b:ConditionBehavior>
-      </b:Interaction.Behaviors>
-      <b:PlaySoundAction Source="Fail.mp3"/>
-      <b:ControlStoryboardAction Storyboard="{StaticResource ShowErrorMessage}"/>
-    </b:StoryboardCompletedTrigger>
-    <b:StoryboardCompletedTrigger x:Name="PlayOnSuccess" Storyboard="{StaticResource WaitCredentials}">
-      <b:Interaction.Behaviors>
-        <b:ConditionBehavior>
-          <b:ConditionalExpression ForwardChaining="And">
-            <b:ComparisonCondition LeftOperand="{Binding Path=LoginSuccessful}" RightOperand="True"/>
-          </b:ConditionalExpression>
-        </b:ConditionBehavior>
-      </b:Interaction.Behaviors>
-      <b:PlaySoundAction Source="Login.mp3"/>
-      <b:ControlStoryboardAction Storyboard="{StaticResource ShowLoginMessage}"/>
-      <b:ControlStoryboardAction Storyboard="{StaticResource LoginSuccesful}"/>
-    </b:StoryboardCompletedTrigger>
-    <b:StoryboardCompletedTrigger x:Name="ResetOnLoginCompleted" Storyboard="{StaticResource LoginSuccesful}">
-      <b:ControlStoryboardAction Storyboard="{StaticResource Intro}"/>
-      <b:ChangePropertyAction TargetName="UserBox" PropertyName="Text" Value=""/>
-      <b:ChangePropertyAction TargetName="PassBox" PropertyName="Password" Value=""/>
-      <noesis:SetFocusAction TargetName="Root"/>
-    </b:StoryboardCompletedTrigger>
-  </b:Interaction.Triggers>
+  <tk:Interaction.Triggers>
+    <tk:EventTrigger x:Name="PlayIntroOnLoaded" EventName="Loaded">
+      <tk:ControlStoryboardAction Storyboard="{StaticResource Intro}"/>
+    </tk:EventTrigger>
+    <tk:StoryboardCompletedTrigger x:Name="PlayOnFail" Storyboard="{StaticResource WaitCredentials}">
+      <tk:Interaction.Behaviors>
+        <tk:ConditionBehavior>
+          <tk:ConditionalExpression ForwardChaining="And">
+            <tk:ComparisonCondition LeftOperand="{Binding Path=LoginSuccessful}" RightOperand="False"/>
+          </tk:ConditionalExpression>
+        </tk:ConditionBehavior>
+      </tk:Interaction.Behaviors>
+      <tk:PlaySoundAction Source="Fail.mp3"/>
+      <tk:ControlStoryboardAction Storyboard="{StaticResource ShowErrorMessage}"/>
+    </tk:StoryboardCompletedTrigger>
+    <tk:StoryboardCompletedTrigger x:Name="PlayOnSuccess" Storyboard="{StaticResource WaitCredentials}">
+      <tk:Interaction.Behaviors>
+        <tk:ConditionBehavior>
+          <tk:ConditionalExpression ForwardChaining="And">
+            <tk:ComparisonCondition LeftOperand="{Binding Path=LoginSuccessful}" RightOperand="True"/>
+          </tk:ConditionalExpression>
+        </tk:ConditionBehavior>
+      </tk:Interaction.Behaviors>
+      <tk:PlaySoundAction Source="Login.mp3"/>
+      <tk:ControlStoryboardAction Storyboard="{StaticResource ShowLoginMessage}"/>
+      <tk:ControlStoryboardAction Storyboard="{StaticResource LoginSuccesful}"/>
+    </tk:StoryboardCompletedTrigger>
+    <tk:StoryboardCompletedTrigger x:Name="ResetOnLoginCompleted" Storyboard="{StaticResource LoginSuccesful}">
+      <tk:ControlStoryboardAction Storyboard="{StaticResource Intro}"/>
+      <tk:ChangePropertyAction TargetName="UserBox" PropertyName="Text" Value=""/>
+      <tk:ChangePropertyAction TargetName="PassBox" PropertyName="Password" Value=""/>
+      <tk:SetFocusAction TargetName="Root"/>
+    </tk:StoryboardCompletedTrigger>
+  </tk:Interaction.Triggers>
 
   <Grid x:Name="LayoutRoot" Background="{StaticResource NoesisLogoBg}">
     <Grid.RowDefinitions>
@@ -156,7 +156,7 @@
       <ColumnDefinition Width="900*"/>
       <ColumnDefinition Width="50*"/>
     </Grid.ColumnDefinitions>
-    <Viewbox Grid.Column="1" Grid.Row="1" noesis:Element.PPAAMode="Disabled">
+    <Viewbox Grid.Column="1" Grid.Row="1" aero:Element.PPAAMode="Disabled">
       <Grid x:Name="Dialog" Width="300" Height="300" RenderTransformOrigin="0.5,0.5">
         <Grid.RenderTransform>
           <TransformGroup>
@@ -176,7 +176,7 @@
           <RowDefinition Height="*"/>
           <RowDefinition Height="10"/>
         </Grid.RowDefinitions>
-        <noesis:BoxShadow BlurRadius="10" Color="#7F000000" Margin="-1,2,-1,-2" Grid.Column="1" Grid.Row="1"/>
+        <aero:BoxShadow BlurRadius="10" Color="#7F000000" Margin="-1,2,-1,-2" Grid.Column="1" Grid.Row="1"/>
         <Border Grid.Column="1" Grid.Row="1">
           <Border.Background>
             <RadialGradientBrush GradientOrigin="0.5,0.1" Center="0.5,0.1" RadiusY="0.934" RadiusX="0.862">
@@ -187,7 +187,7 @@
             </RadialGradientBrush>
           </Border.Background>
         </Border>
-        <Grid Grid.Column="1" Grid.Row="1" noesis:Element.PPAAMode="Default">
+        <Grid Grid.Column="1" Grid.Row="1" aero:Element.PPAAMode="Default">
           <Grid.RowDefinitions>
             <RowDefinition Height="20"/>
             <RowDefinition Height="*"/>
@@ -202,12 +202,12 @@
               KeyboardNavigation.TabNavigation="Cycle"
               KeyboardNavigation.ControlTabNavigation="Cycle"
               KeyboardNavigation.DirectionalNavigation="Cycle">
-            <b:Interaction.Triggers>
-              <b:KeyTrigger x:Name="LoginOnEnter" Key="Return" ActiveOnFocus="True">
-                <b:InvokeCommandAction Command="{Binding LoginCommand}" CommandParameter="{Binding ElementName=PassBox}"/>
-                <b:ControlStoryboardAction Storyboard="{StaticResource WaitCredentials}"/>
-              </b:KeyTrigger>
-            </b:Interaction.Triggers>
+            <tk:Interaction.Triggers>
+              <tk:KeyTrigger x:Name="LoginOnEnter" Key="Return" ActiveOnFocus="True">
+                <tk:InvokeCommandAction Command="{Binding LoginCommand}" CommandParameter="{Binding ElementName=PassBox}"/>
+                <tk:ControlStoryboardAction Storyboard="{StaticResource WaitCredentials}"/>
+              </tk:KeyTrigger>
+            </tk:Interaction.Triggers>
             <Grid.RowDefinitions>
               <RowDefinition Height="20*"/>
               <RowDefinition Height="15*"/>
@@ -228,37 +228,37 @@
             </Viewbox>
             <TextBlock Grid.Row="2" Text="Welcome back" Foreground="White" FontSize="20" TextAlignment="Center" VerticalAlignment="Bottom"/>
             <TextBlock Grid.Row="3" Text="Enter your credentials to login" FontSize="10" TextAlignment="Center" VerticalAlignment="Top"/>
-            <TextBox x:Name="UserBox" Grid.Row="4" VerticalAlignment="Bottom" Margin="5,0,10,0" Text="{Binding Path=AccountName}" noesis:Text.Placeholder="Type your name">
-              <b:Interaction.Triggers>
-                <b:EventTrigger x:Name="UserFocusOnHover" EventName="MouseEnter">
-                  <noesis:SetFocusAction/>
-                </b:EventTrigger>
-                <b:EventTrigger x:Name="UserSelectAllOnFocus" EventName="GotKeyboardFocus">
-                  <noesis:SelectAllAction/>
-                </b:EventTrigger>
-              </b:Interaction.Triggers>
+            <TextBox x:Name="UserBox" Grid.Row="4" VerticalAlignment="Bottom" Margin="5,0,10,0" Text="{Binding Path=AccountName}" aero:Text.Placeholder="Type your name">
+              <tk:Interaction.Triggers>
+                <tk:EventTrigger x:Name="UserFocusOnHover" EventName="MouseEnter">
+                  <tk:SetFocusAction/>
+                </tk:EventTrigger>
+                <tk:EventTrigger x:Name="UserSelectAllOnFocus" EventName="GotKeyboardFocus">
+                  <tk:SelectAllAction/>
+                </tk:EventTrigger>
+              </tk:Interaction.Triggers>
             </TextBox>
-            <PasswordBox x:Name="PassBox" Grid.Row="6" VerticalAlignment="Bottom" InputScope="Number" Margin="5,0,10,0" noesis:Text.Placeholder="Type your password">
-              <b:Interaction.Triggers>
-                <b:EventTrigger x:Name="PassFocusOnHover" EventName="MouseEnter">
-                  <noesis:SetFocusAction/>
-                </b:EventTrigger>
-                <b:EventTrigger x:Name="PassSelectAllOnFocus" EventName="GotKeyboardFocus">
-                  <noesis:SelectAllAction/>
-                </b:EventTrigger>
-              </b:Interaction.Triggers>
+            <PasswordBox x:Name="PassBox" Grid.Row="6" VerticalAlignment="Bottom" InputScope="Number" Margin="5,0,10,0" aero:Text.Placeholder="Type your password">
+              <tk:Interaction.Triggers>
+                <tk:EventTrigger x:Name="PassFocusOnHover" EventName="MouseEnter">
+                  <tk:SetFocusAction/>
+                </tk:EventTrigger>
+                <tk:EventTrigger x:Name="PassSelectAllOnFocus" EventName="GotKeyboardFocus">
+                  <tk:SelectAllAction/>
+                </tk:EventTrigger>
+              </tk:Interaction.Triggers>
             </PasswordBox>
             <TextBlock x:Name="Message" Grid.Row="7" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,8,15,0"
               Foreground="#FFD49841" FontSize="10" Text="{Binding Message, Mode=TwoWay, FallbackValue=LOGIN MESSAGE}"/>
             <Button x:Name="LoginBtn" Content="LOGIN" Grid.Row="8" VerticalAlignment="Bottom" Command="{Binding LoginCommand}" CommandParameter="{Binding ElementName=PassBox}">
-              <b:Interaction.Triggers>
-                <b:EventTrigger x:Name="LoginFocusOnHover" EventName="MouseEnter">
-                  <noesis:SetFocusAction/>
-                </b:EventTrigger>
-                <b:EventTrigger x:Name="LoginOnClick" EventName="Click">
-                  <b:ControlStoryboardAction Storyboard="{StaticResource WaitCredentials}"/>
-                </b:EventTrigger>
-              </b:Interaction.Triggers>
+              <tk:Interaction.Triggers>
+                <tk:EventTrigger x:Name="LoginFocusOnHover" EventName="MouseEnter">
+                  <tk:SetFocusAction/>
+                </tk:EventTrigger>
+                <tk:EventTrigger x:Name="LoginOnClick" EventName="Click">
+                  <tk:ControlStoryboardAction Storyboard="{StaticResource WaitCredentials}"/>
+                </tk:EventTrigger>
+              </tk:Interaction.Triggers>
             </Button>
           </Grid>
         </Grid>

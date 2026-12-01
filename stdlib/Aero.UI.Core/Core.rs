@@ -646,8 +646,8 @@ public static class EnumConvert {
         if (n == "Foreground" || n == "Foreground.Color") { return 17; }
         if (n == "BorderBrush" || n == "BorderBrush.Color") { return 18; }
         if (n == "CornerRadius") { return 19; }
-        if (n == "PathTrimStart" || n == "TrimStart" || n == "Path.TrimStart" || n == "noesis:Path.TrimStart") { return 20; }
-        if (n == "PathTrimEnd" || n == "TrimEnd" || n == "Path.TrimEnd" || n == "noesis:Path.TrimEnd") { return 21; }
+        if (n == "PathTrimStart" || n == "TrimStart" || n == "Path.TrimStart" || n == "aero:Path.TrimStart" || n == "noesis:Path.TrimStart") { return 20; }
+        if (n == "PathTrimEnd" || n == "TrimEnd" || n == "Path.TrimEnd" || n == "aero:Path.TrimEnd" || n == "noesis:Path.TrimEnd") { return 21; }
         if (n == "EffectRadius" || n == "Effect.Radius" || n == "Effect.BlurRadius" || n == "BlurRadius" || n == "DropShadowEffect.BlurRadius") { return 22; }
         if (n == "EffectOpacity" || n == "Effect.Opacity" || n == "DropShadowEffect.Opacity") { return 27; }
         if (n == "BrushOpacity" || n == "Brush.Opacity") { return 28; }

@@ -2,10 +2,10 @@
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   x:Class="CustomAnimation.MainWindow"
-  xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+  xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
   xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
   xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-  xmlns:noesis="clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions"
+  xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
   xmlns:local="clr-namespace:CustomAnimation"
   mc:Ignorable="d"
   Title="Custom Animations Sample"
@@ -325,7 +325,7 @@
       <GradientStop Offset="1.0" Color="#FF0B2D47"/>
     </RadialGradientBrush>
   </Page.Background>
-  <noesis:LayoutScaler ReferenceResolution="1280,720">
+  <aero:LayoutScaler ReferenceResolution="1280,720">
     <Grid>
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
@@ -336,20 +336,20 @@
           <ColumnDefinition Width="*"/>
           <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
-        <TextBlock Text="Custom Animations Showcase" Grid.Column="0" VerticalAlignment="Center" Foreground="#F8FAFC" FontSize="42" FontWeight="SemiBold" noesis:Text.CharacterSpacing="-30"/>
+        <TextBlock Text="Custom Animations Showcase" Grid.Column="0" VerticalAlignment="Center" Foreground="#F8FAFC" FontSize="42" FontWeight="SemiBold" aero:Text.CharacterSpacing="-30"/>
         <Button Content="PLAY ALL ANIMATIONS" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource PrimaryButtonStyle}">
-          <b:Interaction.Triggers>
-            <b:EventTrigger x:Name="PlayCircleOnLoad" EventName="Loaded">
-              <b:ControlStoryboardAction Storyboard="{StaticResource CircleTimeline}"/>
-            </b:EventTrigger>
-            <b:EventTrigger x:Name="PlayAllOnClick" EventName="Click">
-              <b:ControlStoryboardAction Storyboard="{StaticResource BounceTimeline}"/>
-              <b:ControlStoryboardAction Storyboard="{StaticResource ElasticTimeline}"/>
-              <b:ControlStoryboardAction Storyboard="{StaticResource BackTimeline}"/>
-              <b:ControlStoryboardAction Storyboard="{StaticResource ExpoTimeline}"/>
-              <b:ControlStoryboardAction Storyboard="{StaticResource ShakeTimeline}"/>
-            </b:EventTrigger>
-          </b:Interaction.Triggers>
+          <tk:Interaction.Triggers>
+            <tk:EventTrigger x:Name="PlayCircleOnLoad" EventName="Loaded">
+              <tk:ControlStoryboardAction Storyboard="{StaticResource CircleTimeline}"/>
+            </tk:EventTrigger>
+            <tk:EventTrigger x:Name="PlayAllOnClick" EventName="Click">
+              <tk:ControlStoryboardAction Storyboard="{StaticResource BounceTimeline}"/>
+              <tk:ControlStoryboardAction Storyboard="{StaticResource ElasticTimeline}"/>
+              <tk:ControlStoryboardAction Storyboard="{StaticResource BackTimeline}"/>
+              <tk:ControlStoryboardAction Storyboard="{StaticResource ExpoTimeline}"/>
+              <tk:ControlStoryboardAction Storyboard="{StaticResource ShakeTimeline}"/>
+            </tk:EventTrigger>
+          </tk:Interaction.Triggers>
         </Button>
       </Grid>
       <UniformGrid Columns="3" Rows="2" Margin="24,0,24,24" Grid.Row="1">
@@ -502,7 +502,7 @@
                 <Border x:Name="LockBackground" Width="160" Height="60" Background="#FF061B2B" BorderBrush="#154A6B" BorderThickness="1" CornerRadius="8">
                   <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Path Data="M 6,8 V 5 A 4,4 0 0,1 14,5 V 8 H 15 V 16 H 5 V 8 Z M 8,8 H 12 V 5 A 2,2 0 0,0 8,5 Z" Stretch="Uniform" Width="16" Height="16" Margin="0,0,12,0" Fill="#F8FAFC"/>
-                    <TextBlock Text="SECURE" VerticalAlignment="Center" Foreground="#F8FAFC" FontSize="18" FontWeight="SemiBold" noesis:Text.CharacterSpacing="220"/>
+                    <TextBlock Text="SECURE" VerticalAlignment="Center" Foreground="#F8FAFC" FontSize="18" FontWeight="SemiBold" aero:Text.CharacterSpacing="220"/>
                   </StackPanel>
                 </Border>
               </Border>
@@ -511,5 +511,5 @@
         </Border>
       </UniformGrid>
     </Grid>
-  </noesis:LayoutScaler>
+  </aero:LayoutScaler>
 </Page>

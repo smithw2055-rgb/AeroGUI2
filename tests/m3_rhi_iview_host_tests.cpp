@@ -391,15 +391,17 @@ bool TestWebGl2RenderDeviceContracts() {
     }
     M3_CHECK(sawEs300);
 
-    // R8_UNORM must expand to RGBA8 (r, r, r, r)
+    // R8_UNORM must expand to straight-alpha RGBA8 (255, 255, 255, r), matching D3D11/D3D12/Vulkan/GL (1,1,1,R)
     gSpy.texUploads.clear();
     gSpy.texInternalFormats.clear();
     const std::uint8_t r8[2]{0x12u, 0xABu};
     const aero::TextureHandle tR8 = dev.CreateTexture(aero::TextureDesc{2u, 1u, 1u, aero::TextureFormat::R8_UNORM}, r8);
     M3_CHECK(tR8.IsValid());
     M3_CHECK(!gSpy.texUploads.empty() && gSpy.texUploads.back().size() == 8u);
-    M3_CHECK(gSpy.texUploads.back()[0] == 0x12u && gSpy.texUploads.back()[3] == 0x12u);
-    M3_CHECK(gSpy.texUploads.back()[4] == 0xABu && gSpy.texUploads.back()[7] == 0xABu);
+    M3_CHECK(gSpy.texUploads.back()[0] == 255u && gSpy.texUploads.back()[1] == 255u &&
+             gSpy.texUploads.back()[2] == 255u && gSpy.texUploads.back()[3] == 0x12u);
+    M3_CHECK(gSpy.texUploads.back()[4] == 255u && gSpy.texUploads.back()[5] == 255u &&
+             gSpy.texUploads.back()[6] == 255u && gSpy.texUploads.back()[7] == 0xABu);
 
     // BGRA8_UNORM must swizzle B<->R into RGBA8
     gSpy.texUploads.clear();

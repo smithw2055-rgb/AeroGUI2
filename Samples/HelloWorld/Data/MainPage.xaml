@@ -3,7 +3,7 @@
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   x:Class="HelloWorld.MainWindow"
   xmlns:d="http://schemas.microsoft.com/expression/blend/2008" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d"
-  xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+  xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
   xmlns:local="clr-namespace:HelloWorld"
   FontFamily="./#Aero Matics"
   FontSize="36"
@@ -142,11 +142,11 @@
       </DoubleAnimationUsingKeyFrames>
     </Storyboard>
   </Page.Resources>
-  <b:Interaction.Triggers>
-    <b:EventTrigger x:Name="OnLoaded" EventName="Loaded">
-      <b:ControlStoryboardAction Storyboard="{StaticResource Intro}"/>
-    </b:EventTrigger>
-  </b:Interaction.Triggers>
+  <tk:Interaction.Triggers>
+    <tk:EventTrigger x:Name="OnLoaded" EventName="Loaded">
+      <tk:ControlStoryboardAction Storyboard="{StaticResource Intro}"/>
+    </tk:EventTrigger>
+  </tk:Interaction.Triggers>
   <Grid>
     <Viewbox>
       <Grid Width="325.8" Margin="24" HorizontalAlignment="Center">
