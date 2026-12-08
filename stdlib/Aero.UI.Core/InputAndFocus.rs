@@ -303,8 +303,11 @@ public static class InputDispatcher {
                 _lastClickTimeSec = _uiClockSec;
             }
 
+            string downEvName = "MouseLeftButtonDown";
+            if (btn == PointerButton.Right) { downEvName = "MouseRightButtonDown"; }
+            else if (btn == PointerButton.Middle) { downEvName = "MouseMiddleButtonDown"; }
             var downArgs = new MouseButtonEventArgs(
-                btn == PointerButton.Right ? "MouseRightButtonDown" : "MouseLeftButtonDown",
+                downEvName,
                 target, x, y, modifiers, btn, true, clickCount);
 
             if (btn == PointerButton.Left) {
@@ -332,6 +335,8 @@ public static class InputDispatcher {
                         cur.RaiseLeftDown(downArgs);
                     } else if (btn == PointerButton.Right) {
                         cur.RaiseRightDown(downArgs);
+                    } else if (btn == PointerButton.Middle) {
+                        cur.RaiseMiddleDown(downArgs);
                     }
                 }
                 cur = cur.Parent;
@@ -341,8 +346,11 @@ public static class InputDispatcher {
 
         if (kind == 4) {
             PointerButton btn = EnumConvert.ToPointerButton(button);
+            string upEvName = "MouseLeftButtonUp";
+            if (btn == PointerButton.Right) { upEvName = "MouseRightButtonUp"; }
+            else if (btn == PointerButton.Middle) { upEvName = "MouseMiddleButtonUp"; }
             var upArgs = new MouseButtonEventArgs(
-                btn == PointerButton.Right ? "MouseRightButtonUp" : "MouseLeftButtonUp",
+                upEvName,
                 target, x, y, modifiers, btn, false, 1);
 
             UIElement cur = target;
@@ -352,6 +360,8 @@ public static class InputDispatcher {
                     if (cur.IsEnabled) { cur.RaiseLeftUp(upArgs); }
                 } else if (btn == PointerButton.Right && cur.IsEnabled) {
                     cur.RaiseRightUp(upArgs);
+                } else if (btn == PointerButton.Middle && cur.IsEnabled) {
+                    cur.RaiseMiddleUp(upArgs);
                 }
                 cur = cur.Parent;
             }

@@ -98,6 +98,8 @@ struct MotionEvaluatedNodePose {
     bool hasCustomScalar0Override = false;
     bool hasCustomScalar1Override = false;
     bool hidden = false;
+    std::uint32_t slotAttachmentIdx = kMotionInvalidIndex;
+    bool hasSlotAttachmentOverride = false;
 };
 
 struct MotionWorldCollider {

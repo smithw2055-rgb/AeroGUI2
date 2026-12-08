@@ -79,6 +79,8 @@ internal class UIElementEventStore {
     public event MouseButtonEventHandler MouseLeftButtonUp;
     public event MouseButtonEventHandler MouseRightButtonDown;
     public event MouseButtonEventHandler MouseRightButtonUp;
+    public event MouseButtonEventHandler MouseMiddleButtonDown;
+    public event MouseButtonEventHandler MouseMiddleButtonUp;
     public event MouseButtonEventHandler PreviewMouseLeftButtonDown;
     public event MouseWheelEventHandler MouseWheel;
     public event KeyEventHandler KeyDown;
@@ -104,6 +106,8 @@ internal class UIElementEventStore {
         if (kind == 1) { MouseLeftButtonDown(sender, e); return; }
         if (kind == 2) { MouseLeftButtonUp(sender, e); return; }
         if (kind == 3) { MouseRightButtonDown(sender, e); return; }
+        if (kind == 5) { MouseMiddleButtonDown(sender, e); return; }
+        if (kind == 6) { MouseMiddleButtonUp(sender, e); return; }
         MouseRightButtonUp(sender, e);
     }
     internal void RaiseKey(int kind, UIElement sender, KeyEventArgs e) {
@@ -568,6 +572,14 @@ public partial class UIElement : DependencyObject {
     public event MouseButtonEventHandler MouseRightButtonUp {
         add { UIElementEventStore es = EnsureEvents(); es.MouseRightButtonUp += value; }
         remove { if (_rare != null && _rare._events != null) { _rare._events.MouseRightButtonUp -= value; } }
+    }
+    public event MouseButtonEventHandler MouseMiddleButtonDown {
+        add { UIElementEventStore es = EnsureEvents(); es.MouseMiddleButtonDown += value; }
+        remove { if (_rare != null && _rare._events != null) { _rare._events.MouseMiddleButtonDown -= value; } }
+    }
+    public event MouseButtonEventHandler MouseMiddleButtonUp {
+        add { UIElementEventStore es = EnsureEvents(); es.MouseMiddleButtonUp += value; }
+        remove { if (_rare != null && _rare._events != null) { _rare._events.MouseMiddleButtonUp -= value; } }
     }
     public event MouseButtonEventHandler PreviewMouseLeftButtonDown {
         add { UIElementEventStore es = EnsureEvents(); es.PreviewMouseLeftButtonDown += value; }
@@ -3952,6 +3964,8 @@ public partial class UIElement : DependencyObject {
     public virtual void OnMouseLeftButtonUp(MouseButtonEventArgs e) {}
     public virtual void OnMouseRightButtonDown(MouseButtonEventArgs e) {}
     public virtual void OnMouseRightButtonUp(MouseButtonEventArgs e) {}
+    public virtual void OnMouseMiddleButtonDown(MouseButtonEventArgs e) {}
+    public virtual void OnMouseMiddleButtonUp(MouseButtonEventArgs e) {}
     public virtual void OnPreviewMouseLeftButtonDown(MouseButtonEventArgs e) {}
     public virtual void OnMouseWheel(MouseWheelEventArgs e) {}
     public virtual void OnKeyDown(KeyEventArgs e) {}
@@ -3971,6 +3985,8 @@ public partial class UIElement : DependencyObject {
     internal void RaiseLeftUp(MouseButtonEventArgs e) { OnMouseLeftButtonUp(e); if (_rare != null && _rare._events != null) { _rare._events.RaiseMouseButton(2, this, e); } }
     internal void RaiseRightDown(MouseButtonEventArgs e) { OnMouseRightButtonDown(e); if (_rare != null && _rare._events != null) { _rare._events.RaiseMouseButton(3, this, e); } }
     internal void RaiseRightUp(MouseButtonEventArgs e) { OnMouseRightButtonUp(e); if (_rare != null && _rare._events != null) { _rare._events.RaiseMouseButton(4, this, e); } }
+    internal void RaiseMiddleDown(MouseButtonEventArgs e) { OnMouseMiddleButtonDown(e); if (_rare != null && _rare._events != null) { _rare._events.RaiseMouseButton(5, this, e); } }
+    internal void RaiseMiddleUp(MouseButtonEventArgs e) { OnMouseMiddleButtonUp(e); if (_rare != null && _rare._events != null) { _rare._events.RaiseMouseButton(6, this, e); } }
     internal void RaiseWheel(MouseWheelEventArgs e) { OnMouseWheel(e); if (_rare != null && _rare._events != null) { _rare._events.RaiseMouseWheel(this, e); } }
     internal void RaisePreviewKeyDown(KeyEventArgs e) { OnPreviewKeyDown(e); if (_rare != null && _rare._events != null) { _rare._events.RaiseKey(0, this, e); } }
     internal void RaiseKeyDown(KeyEventArgs e) { OnKeyDown(e); if (_rare != null && _rare._events != null) { _rare._events.RaiseKey(1, this, e); } }

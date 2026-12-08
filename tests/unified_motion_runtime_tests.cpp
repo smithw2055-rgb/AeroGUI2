@@ -1084,6 +1084,91 @@ void TestMilestone4IkAimConstraintsAndSkinnedMesh() {
           "invertBend flips Forearm elbow cleanly to opposite side (0, 100)");
 }
 
+void TestSpriteSlotAttachmentAndClipGroups() {
+    using namespace aero::motion;
+    MotionDocumentBuilder b;
+
+    MotionArtboardDef ab{};
+    ab.name = b.InternString("SpriteHero");
+    ab.width = 256.0f;
+    ab.height = 256.0f;
+    ab.nodesRange = {0u, 1u};
+    ab.clipsRange = {0u, 1u};
+    ab.defaultClipIdx = 0u;
+    b.artboards.push_back(ab);
+
+    MotionNodeDef slotNode{};
+    slotNode.name = b.InternString("BodySprite");
+    slotNode.kind = MotionNodeKind::Slot;
+    b.nodes.push_back(slotNode);
+
+    MotionSlotDef sl{};
+    sl.name = b.InternString("BodySlot");
+    sl.anchorNodeIdx = 0u;
+    sl.defaultAttachmentIdx = 0u;
+    b.slots.push_back(sl);
+
+    MotionSpriteFrameDef f0{};
+    f0.textureUri = b.InternString("textures/CyberAtlas.png");
+    f0.sliceName = b.InternString("Atk_01");
+    f0.ownerNodeIdx = 0u;
+    b.spriteFrames.push_back(f0);
+
+    MotionSpriteFrameDef f1{};
+    f1.textureUri = b.InternString("textures/CyberAtlas.png");
+    f1.sliceName = b.InternString("Atk_02");
+    f1.ownerNodeIdx = 0u;
+    b.spriteFrames.push_back(f1);
+
+    MotionKeyFrameDef kf0{};
+    kf0.timeSec = 0.0f;
+    kf0.scalarValue = 0.0f;
+    kf0.interpKind = MotionInterpKind::Hold;
+    b.keyFrames.push_back(kf0);
+
+    MotionKeyFrameDef kf1{};
+    kf1.timeSec = 0.1f;
+    kf1.scalarValue = 1.0f;
+    kf1.interpKind = MotionInterpKind::Hold;
+    b.keyFrames.push_back(kf1);
+
+    MotionTrackDef trk{};
+    trk.targetNodeIdx = 0u;
+    trk.propTarget = MotionPropTarget::SlotAttachment;
+    trk.valueKind = MotionTrackValueKind::Float;
+    trk.keyFramesRange = {0u, 2u};
+    b.tracks.push_back(trk);
+
+    MotionClipDef clip{};
+    clip.name = b.InternString("Slash_01");
+    clip.fps = 10.0f;
+    clip.durationSec = 0.2f;
+    clip.loopMode = MotionLoopMode::Loop;
+    clip.tracksRange = {0u, 1u};
+    b.clips.push_back(clip);
+
+    MotionClipGroupDef cg{};
+    cg.clipIdx = 0u;
+    cg.groupName = b.InternString("Combat/Sword");
+    b.clipGroups.push_back(cg);
+
+    auto owner = std::make_shared<MotionDocumentOwner>();
+    std::string err;
+    Check(b.BuildOwner(*owner, &err), "SpriteSlot BuildOwner succeeded");
+    Check(owner->View().ResolveClipGroup(0u) == "Combat/Sword", "ResolveClipGroup returns Combat/Sword");
+
+    UnifiedMotionRuntime rt;
+    const auto h = rt.CreateInstance(owner, 0u, kMotionInvalidIndex);
+    Check(h.IsValid(), "SpriteSlot runtime instance created");
+    auto poses = rt.GetEvaluatedNodes(h);
+    Check(poses.size() == 1u && poses[0].slotAttachmentIdx == 0u, "Initial slotAttachmentIdx is 0 from MotionSlotDef");
+
+    (void)rt.StepDeterministic(0.12f, nullptr);
+    poses = rt.GetEvaluatedNodes(h);
+    Check(poses.size() == 1u && poses[0].slotAttachmentIdx == 1u && poses[0].hasSlotAttachmentOverride,
+          "Hold SlotAttachment advances to frame index 1 at t=0.12s");
+}
+
 int main() {
     TestStateMachineCrossFadeEventsAndIdle();
     TestRealSamplesAmobExecution();
@@ -1091,6 +1176,7 @@ int main() {
     TestMotionSceneRenderAndBoneSlotTracking();
     TestMilestone2EventsCollidersAndMotionStage();
     TestMilestone4IkAimConstraintsAndSkinnedMesh();
+    TestSpriteSlotAttachmentAndClipGroups();
     if (gFailures != 0) {
         std::cerr << "unified_motion_runtime_tests FAILED (" << gFailures << " failures)\n";
         return 1;

@@ -141,6 +141,8 @@ inline constexpr std::uint32_t kSecTagLSTN = MakeFourCC('L', 'S', 'T', 'N'); // 
 inline constexpr std::uint32_t kSecTagVM   = MakeFourCC('V', 'M', ' ', ' '); // MotionViewModelDef
 inline constexpr std::uint32_t kSecTagVMFD = MakeFourCC('V', 'M', 'F', 'D'); // MotionViewModelFieldDef
 inline constexpr std::uint32_t kSecTagBIND = MakeFourCC('B', 'I', 'N', 'D'); // MotionBindingDef
+inline constexpr std::uint32_t kSecTagSPRT = MakeFourCC('S', 'P', 'R', 'T'); // MotionSpriteFrameDef
+inline constexpr std::uint32_t kSecTagCLPG = MakeFourCC('C', 'L', 'P', 'G'); // MotionClipGroupDef
 
 struct alignas(8) AmobHeader {
     std::uint32_t magic = kAmobMagic;
@@ -688,6 +690,29 @@ struct MotionBindingDef {
 };
 static_assert(std::is_trivially_copyable_v<MotionBindingDef>);
 
+// Unified 2D Sprite-Sheet Frame Reference (resolves texture + .png.import slice)
+struct MotionSpriteFrameDef {
+    StrRef32 textureUri{};
+    StrRef32 sliceName{};
+    std::uint32_t ownerNodeIdx = kMotionInvalidIndex;
+    float pivotX = 0.5f;
+    float pivotY = 0.5f;
+    float scaleX = 1.0f;
+    float scaleY = 1.0f;
+    std::uint8_t flipFlags = 0u; // Bit 0 = flipX, Bit 1 = flipY
+    std::uint8_t pad0 = 0u;
+    std::uint16_t pad1 = 0u;
+};
+static_assert(std::is_trivially_copyable_v<MotionSpriteFrameDef>);
+
+// Action Group metadata per MotionClipDef (optional forward-compatible section)
+struct MotionClipGroupDef {
+    std::uint32_t clipIdx = 0u;
+    std::uint32_t flags = 0u;
+    StrRef32 groupName{};
+};
+static_assert(std::is_trivially_copyable_v<MotionClipGroupDef>);
+
 // ============================================================================
 // Deterministic Compile-Time ABI / Layout Hash (Prevents Zero-Copy Drift)
 // ============================================================================
@@ -778,6 +803,17 @@ struct MotionDocumentView {
     ConstSpan<MotionViewModelDef> viewModels;
     ConstSpan<MotionViewModelFieldDef> vmFields;
     ConstSpan<MotionBindingDef> bindings;
+    ConstSpan<MotionSpriteFrameDef> spriteFrames;
+    ConstSpan<MotionClipGroupDef> clipGroups;
+
+    [[nodiscard]] std::string_view ResolveClipGroup(std::uint32_t clipIdx) const noexcept {
+        for (const auto& cg : clipGroups) {
+            if (cg.clipIdx == clipIdx) {
+                return ResolveString(cg.groupName);
+            }
+        }
+        return {};
+    }
 
     [[nodiscard]] bool Valid() const noexcept {
         return irLayoutHash64 == ComputeMotionIrLayoutHash64() && !artboards.empty();

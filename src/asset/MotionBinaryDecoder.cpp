@@ -150,6 +150,8 @@ bool DecodeAmobZeroCopy(
         case kSecTagVM:   ok = BindTypedSection(base, entry, outView.viewModels, outError); break;
         case kSecTagVMFD: ok = BindTypedSection(base, entry, outView.vmFields, outError); break;
         case kSecTagBIND: ok = BindTypedSection(base, entry, outView.bindings, outError); break;
+        case kSecTagSPRT: ok = BindTypedSection(base, entry, outView.spriteFrames, outError); break;
+        case kSecTagCLPG: ok = BindTypedSection(base, entry, outView.clipGroups, outError); break;
         default:
             if ((entry.flags & AmobSectionFlag_Optional) != 0u) {
                 ++outView.skippedOptionalSections;

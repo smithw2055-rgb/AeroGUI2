@@ -61,6 +61,8 @@ public:
     std::vector<MotionViewModelDef> viewModels;
     std::vector<MotionViewModelFieldDef> vmFields;
     std::vector<MotionBindingDef> bindings;
+    std::vector<MotionSpriteFrameDef> spriteFrames;
+    std::vector<MotionClipGroupDef> clipGroups;
 
     // Optional forward-compatibility / custom extension chunks
     std::vector<MotionCustomExtensionChunk> customExtensions;

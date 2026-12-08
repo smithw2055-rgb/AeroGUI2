@@ -139,6 +139,19 @@ void TestAmobZeroCopyRoundTripAndExtensions() {
     col.halfH = 12.0f;
     b.colliders.push_back(col);
 
+    MotionSpriteFrameDef sf0{};
+    sf0.textureUri = b.InternString("textures/CyberAtlas.png");
+    sf0.sliceName = b.InternString("Knight_Atk_01");
+    sf0.ownerNodeIdx = 0u;
+    sf0.pivotX = 0.5f;
+    sf0.pivotY = 0.0f;
+    b.spriteFrames.push_back(sf0);
+
+    MotionClipGroupDef cg0{};
+    cg0.clipIdx = 0u;
+    cg0.groupName = b.InternString("Combat/Sword");
+    b.clipGroups.push_back(cg0);
+
     MotionCustomExtensionChunk futureChunk{};
     futureChunk.tag = MakeFourCC('F', 'U', 'T', 'R');
     futureChunk.elementCount = 4u;
@@ -162,6 +175,8 @@ void TestAmobZeroCopyRoundTripAndExtensions() {
     Check(v.ResolveString(v.eventKeys[0].stringArg) == "slash_heavy", "Event arg string matches");
     Check(v.meshes.size() == 1u && v.meshVertices.size() == 1u && v.meshIndices.size() == 3u, "Extension mesh round-trip");
     Check(v.colliders.size() == 1u && std::fabs(v.colliders[0].halfW - 40.0f) < 1e-5f, "Extension collider round-trip");
+    Check(v.spriteFrames.size() == 1u && v.ResolveString(v.spriteFrames[0].sliceName) == "Knight_Atk_01", "SpriteFrame extension round-trip");
+    Check(v.clipGroups.size() == 1u && v.ResolveClipGroup(0u) == "Combat/Sword", "ClipGroup extension round-trip");
 
     // Verify true zero-copy pointer sits directly inside owner.RawBytes()
     const auto baseAddr = reinterpret_cast<std::uintptr_t>(owner.RawBytes());

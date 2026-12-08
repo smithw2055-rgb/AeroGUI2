@@ -117,7 +117,86 @@ std::string DecodeUtf16BeToUtf8(const std::uint8_t* bytes, std::size_t byteLen) 
 // TrueTypeFontFace Implementation
 // ============================================================================
 
-bool TrueTypeFontFace::ParseLoadedBuffer(std::string* outError) {
+[[nodiscard]] std::string NormalizeTtcHintKey(std::string_view s) {
+    if (const auto comma = s.find(','); comma != std::string_view::npos) {
+        s = s.substr(0u, comma);
+    }
+    if (const auto hash = s.rfind('#'); hash != std::string_view::npos) {
+        s = s.substr(hash + 1u);
+    }
+    std::string out;
+    out.reserve(s.size());
+    for (char ch : s) {
+        const auto uc = static_cast<unsigned char>(ch);
+        if ((uc >= 'a' && uc <= 'z') || (uc >= '0' && uc <= '9')) {
+            out.push_back(ch);
+        } else if (uc >= 'A' && uc <= 'Z') {
+            out.push_back(static_cast<char>(uc + ('a' - 'A')));
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] bool TtcDirectoryMatchesHint(
+    const TtfReader& r,
+    std::size_t dirOffset,
+    const std::string& normHint,
+    int& outMatchTier) {
+    outMatchTier = 0;
+    if (normHint.empty()) return false;
+    std::uint16_t numTables = 0u;
+    if (!r.ReadU16BE(dirOffset + 4u, numTables) || numTables == 0u ||
+        !r.InBounds(dirOffset + 12u, static_cast<std::size_t>(numTables) * 16u)) {
+        return false;
+    }
+    std::uint32_t nameOff = 0u, nameLen = 0u;
+    for (std::uint16_t i = 0u; i < numTables; ++i) {
+        const std::size_t recOff = dirOffset + 12u + static_cast<std::size_t>(i) * 16u;
+        std::uint32_t tag = 0u, off = 0u, len = 0u;
+        if (!r.ReadU32BE(recOff, tag) || !r.ReadU32BE(recOff + 8u, off) || !r.ReadU32BE(recOff + 12u, len)) {
+            return false;
+        }
+        if (tag == MakeTag('n', 'a', 'm', 'e') && r.InBounds(off, len) && len >= 6u) {
+            nameOff = off;
+            nameLen = len;
+            break;
+        }
+    }
+    if (nameOff == 0u) return false;
+    std::uint16_t count = 0u, strOffset = 0u;
+    if (!r.ReadU16BE(nameOff + 2u, count) || !r.ReadU16BE(nameOff + 4u, strOffset)) {
+        return false;
+    }
+    const std::size_t strBase = static_cast<std::size_t>(nameOff) + strOffset;
+    for (std::uint16_t i = 0u; i < count; ++i) {
+        const std::size_t rec = static_cast<std::size_t>(nameOff) + 6u + static_cast<std::size_t>(i) * 12u;
+        if (!r.InBounds(rec, 12u)) break;
+        std::uint16_t plat = 0u, enc = 0u, nameId = 0u, slen = 0u, soff = 0u;
+        if (!r.ReadU16BE(rec, plat) || !r.ReadU16BE(rec + 2u, enc) ||
+            !r.ReadU16BE(rec + 6u, nameId) || !r.ReadU16BE(rec + 8u, slen) || !r.ReadU16BE(rec + 10u, soff)) {
+            continue;
+        }
+        if (nameId != 1u && nameId != 4u && nameId != 16u) continue;
+        if (slen == 0u || !r.InBounds(strBase + soff, slen)) continue;
+        std::string decoded;
+        if ((plat == 3u && (enc == 1u || enc == 10u || enc == 0u)) || plat == 0u) {
+            decoded = DecodeUtf16BeToUtf8(r.data + strBase + soff, slen);
+        } else if (plat == 1u && enc == 0u) {
+            decoded.assign(reinterpret_cast<const char*>(r.data + strBase + soff), slen);
+        }
+        const std::string cand = NormalizeTtcHintKey(decoded);
+        if (cand.empty()) continue;
+        if (cand == normHint) {
+            outMatchTier = (nameId == 1u || nameId == 16u) ? 3 : 2;
+            if (outMatchTier == 3) return true;
+        } else if (outMatchTier < 1 && cand.find(normHint) != std::string::npos) {
+            outMatchTier = 1;
+        }
+    }
+    return outMatchTier > 0;
+}
+
+bool TrueTypeFontFace::ParseLoadedBuffer(std::string* outError, std::string_view preferredFamilyHint) {
     valid_ = false;
     isCff_ = false;
     weightClass_ = 400u;
@@ -151,7 +230,7 @@ bool TrueTypeFontFace::ParseLoadedBuffer(std::string* outError) {
     h ^= static_cast<std::uint64_t>(size);
     h *= 1099511628211ULL;
     contentHash_ = (h == 0u) ? 1u : h;
-    if (!ParseTables(outError)) {
+    if (!ParseTables(outError, preferredFamilyHint)) {
         data_.clear();
         return false;
     }
@@ -162,23 +241,28 @@ bool TrueTypeFontFace::ParseLoadedBuffer(std::string* outError) {
 bool TrueTypeFontFace::LoadFromMemory(
     const std::uint8_t* data,
     std::size_t size,
-    std::string* outError) {
+    std::string* outError,
+    std::string_view preferredFamilyHint) {
     if (!data || size < 12u) {
         data_.clear();
-        return ParseLoadedBuffer(outError);
+        return ParseLoadedBuffer(outError, preferredFamilyHint);
     }
     data_.assign(data, data + size);
-    return ParseLoadedBuffer(outError);
+    return ParseLoadedBuffer(outError, preferredFamilyHint);
 }
 
 bool TrueTypeFontFace::LoadFromMemory(
     std::vector<std::uint8_t>&& ownedData,
-    std::string* outError) {
+    std::string* outError,
+    std::string_view preferredFamilyHint) {
     data_ = std::move(ownedData);
-    return ParseLoadedBuffer(outError);
+    return ParseLoadedBuffer(outError, preferredFamilyHint);
 }
 
-bool TrueTypeFontFace::LoadFromFile(std::string_view filePath, std::string* outError) {
+bool TrueTypeFontFace::LoadFromFile(
+    std::string_view filePath,
+    std::string* outError,
+    std::string_view preferredFamilyHint) {
     std::ifstream ifs(std::string(filePath), std::ios::binary | std::ios::ate);
     if (!ifs.is_open()) {
         if (outError) {
@@ -203,7 +287,7 @@ bool TrueTypeFontFace::LoadFromFile(std::string_view filePath, std::string* outE
         return false;
     }
 
-    if (!LoadFromMemory(std::move(bytes), outError)) {
+    if (!LoadFromMemory(std::move(bytes), outError, preferredFamilyHint)) {
         return false;
     }
 
@@ -221,11 +305,52 @@ bool TrueTypeFontFace::LoadFromFile(std::string_view filePath, std::string* outE
     return true;
 }
 
-bool TrueTypeFontFace::ParseTables(std::string* outError) {
+bool TrueTypeFontFace::ParseTables(std::string* outError, std::string_view preferredFamilyHint) {
     TtfReader r{data_.data(), data_.size()};
+    std::size_t dirOffset = 0u;
     std::uint32_t sfntVersion = 0u;
+    if (!r.ReadU32BE(0u, sfntVersion)) {
+        if (outError) *outError = "Corrupted sfnt header";
+        return false;
+    }
+
+    // TrueType Collection (.ttc / 'ttcf'): select subfont matching preferredFamilyHint (or subfont 0)
+    if (sfntVersion == MakeTag('t', 't', 'c', 'f')) {
+        std::uint32_t numFonts = 0u;
+        if (!r.ReadU32BE(8u, numFonts) || numFonts == 0u || numFonts > 512u ||
+            !r.InBounds(12u, static_cast<std::size_t>(numFonts) * 4u)) {
+            if (outError) *outError = "Invalid TrueType Collection (ttcf) header";
+            return false;
+        }
+        std::uint32_t chosenOff = 0u;
+        if (!r.ReadU32BE(12u, chosenOff)) {
+            if (outError) *outError = "Invalid TrueType Collection offset table";
+            return false;
+        }
+        const std::string normHint = NormalizeTtcHintKey(preferredFamilyHint);
+        if (!normHint.empty() && numFonts > 1u) {
+            int bestTier = 0;
+            for (std::uint32_t fi = 0u; fi < numFonts; ++fi) {
+                std::uint32_t candOff = 0u;
+                if (!r.ReadU32BE(12u + static_cast<std::size_t>(fi) * 4u, candOff) ||
+                    !r.InBounds(candOff, 12u)) {
+                    continue;
+                }
+                int tier = 0;
+                if (TtcDirectoryMatchesHint(r, candOff, normHint, tier) && tier > bestTier) {
+                    bestTier = tier;
+                    chosenOff = candOff;
+                    if (bestTier >= 3) break;
+                }
+            }
+        }
+        dirOffset = chosenOff;
+        contentHash_ ^= (static_cast<std::uint64_t>(dirOffset) * 0x9E3779B97F4A7C15ULL) + 0x54544346ULL;
+        if (contentHash_ == 0u) contentHash_ = 1u;
+    }
+
     std::uint16_t numTables = 0u;
-    if (!r.ReadU32BE(0u, sfntVersion) || !r.ReadU16BE(4u, numTables)) {
+    if (!r.ReadU32BE(dirOffset, sfntVersion) || !r.ReadU16BE(dirOffset + 4u, numTables)) {
         if (outError) *outError = "Corrupted sfnt header";
         return false;
     }
@@ -237,7 +362,7 @@ bool TrueTypeFontFace::ParseTables(std::string* outError) {
         if (outError) *outError = "Unsupported sfnt version (requires TrueType glyf or OpenType CFF outlines)";
         return false;
     }
-    if (numTables == 0u || !r.InBounds(12u, static_cast<std::size_t>(numTables) * 16u)) {
+    if (numTables == 0u || !r.InBounds(dirOffset + 12u, static_cast<std::size_t>(numTables) * 16u)) {
         if (outError) *outError = "Invalid TrueType table directory count";
         return false;
     }
@@ -250,7 +375,7 @@ bool TrueTypeFontFace::ParseTables(std::string* outError) {
     TableSpan head{}, hhea{}, maxp{}, cmap{}, hmtx{}, loca{}, glyf{}, cff{}, name{}, kern{}, os2{};
 
     for (std::uint16_t i = 0u; i < numTables; ++i) {
-        const std::size_t recOff = 12u + static_cast<std::size_t>(i) * 16u;
+        const std::size_t recOff = dirOffset + 12u + static_cast<std::size_t>(i) * 16u;
         std::uint32_t tag = 0u, off = 0u, len = 0u;
         if (!r.ReadU32BE(recOff, tag) ||
             !r.ReadU32BE(recOff + 8u, off) ||

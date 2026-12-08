@@ -54,9 +54,19 @@ class TrueTypeFontFace {
 public:
     TrueTypeFontFace() = default;
 
-    bool LoadFromMemory(const std::uint8_t* data, std::size_t size, std::string* outError = nullptr);
-    bool LoadFromMemory(std::vector<std::uint8_t>&& ownedData, std::string* outError = nullptr);
-    bool LoadFromFile(std::string_view filePath, std::string* outError = nullptr);
+    bool LoadFromMemory(
+        const std::uint8_t* data,
+        std::size_t size,
+        std::string* outError = nullptr,
+        std::string_view preferredFamilyHint = {});
+    bool LoadFromMemory(
+        std::vector<std::uint8_t>&& ownedData,
+        std::string* outError = nullptr,
+        std::string_view preferredFamilyHint = {});
+    bool LoadFromFile(
+        std::string_view filePath,
+        std::string* outError = nullptr,
+        std::string_view preferredFamilyHint = {});
 
     [[nodiscard]] bool IsValid() const noexcept { return valid_; }
     [[nodiscard]] std::uint64_t ContentHash() const noexcept { return contentHash_; }
@@ -134,8 +144,8 @@ private:
         std::uint32_t endOffset = 0u;
     };
 
-    bool ParseLoadedBuffer(std::string* outError);
-    bool ParseTables(std::string* outError);
+    bool ParseLoadedBuffer(std::string* outError, std::string_view preferredFamilyHint = {});
+    bool ParseTables(std::string* outError, std::string_view preferredFamilyHint = {});
     bool ParseCffTable(std::uint32_t offset, std::uint32_t length, std::string* outError);
     bool ParseNameTable(std::uint32_t offset, std::uint32_t length);
     bool ParseCmapTable(std::uint32_t offset, std::uint32_t length);

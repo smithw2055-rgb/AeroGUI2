@@ -101,6 +101,14 @@ std::uint64_t MotionDocumentBuilder::ComputeSchemaHash64() const noexcept {
     for (const auto& cl : colliders) {
         mix64(cl.name.nameHash64);
     }
+    for (const auto& sf : spriteFrames) {
+        mix64(sf.textureUri.nameHash64);
+        mix64(sf.sliceName.nameHash64);
+    }
+    for (const auto& cg : clipGroups) {
+        mix64(cg.groupName.nameHash64);
+        mix64(cg.clipIdx);
+    }
     return h;
 }
 
@@ -150,6 +158,8 @@ bool MotionDocumentBuilder::BuildAmobBytes(std::vector<std::uint8_t>& outBytes, 
     PushSectionIfNonEmpty(extSecs, kSecTagVM,   AmobSectionFlag_Optional, viewModels);
     PushSectionIfNonEmpty(extSecs, kSecTagVMFD, AmobSectionFlag_Optional, vmFields);
     PushSectionIfNonEmpty(extSecs, kSecTagBIND, AmobSectionFlag_Optional, bindings);
+    PushSectionIfNonEmpty(extSecs, kSecTagSPRT, AmobSectionFlag_Optional, spriteFrames);
+    PushSectionIfNonEmpty(extSecs, kSecTagCLPG, AmobSectionFlag_Optional, clipGroups);
 
     for (const auto& custom : customExtensions) {
         if (custom.bytes.empty()) {

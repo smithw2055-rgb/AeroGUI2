@@ -476,11 +476,12 @@ std::string FontAtlas::NormalizeFamilyKey(std::string_view rawFamily) {
         }
         if (rawFamily.size() > 4u) {
             const std::string_view ext = rawFamily.substr(rawFamily.size() - 4u);
+            const char e3 = static_cast<char>(std::tolower(static_cast<unsigned char>(ext[3])));
             if ((ext[0] == '.') &&
                 (std::tolower(static_cast<unsigned char>(ext[1])) == 't' ||
                  std::tolower(static_cast<unsigned char>(ext[1])) == 'o') &&
                 std::tolower(static_cast<unsigned char>(ext[2])) == 't' &&
-                std::tolower(static_cast<unsigned char>(ext[3])) == 'f') {
+                (e3 == 'f' || e3 == 'c')) {
                 rawFamily = rawFamily.substr(0, rawFamily.size() - 4u);
             }
         }
@@ -967,7 +968,17 @@ bool FontAtlas::LoadTrueTypeFontFromMemoryImpl(
     std::string_view familyAlias,
     bool setAsDefault,
     std::string* outError) {
-    const std::uint64_t blobKey = ComputeFontBlobKey(data, size);
+    std::uint64_t blobKey = ComputeFontBlobKey(data, size);
+    const std::string aliasNormForTtc = NormalizeFamilyKey(familyAlias);
+    if (blobKey != 0u && size >= 4u &&
+        data[0] == 't' && data[1] == 't' && data[2] == 'c' && data[3] == 'f' &&
+        !aliasNormForTtc.empty()) {
+        for (char ch : aliasNormForTtc) {
+            blobKey ^= static_cast<std::uint64_t>(static_cast<unsigned char>(ch));
+            blobKey *= 1099511628211ULL;
+        }
+        if (blobKey == 0u) blobKey = 1u;
+    }
     std::shared_ptr<TrueTypeFontFace> face;
     if (blobKey != 0u) {
         auto& fc = ProcessFontFaceCache::Instance();
@@ -980,8 +991,8 @@ bool FontAtlas::LoadTrueTypeFontFromMemoryImpl(
     if (!face) {
         auto parsed = std::make_shared<TrueTypeFontFace>();
         const bool ok = (optOwnedBytes != nullptr)
-            ? parsed->LoadFromMemory(std::move(*optOwnedBytes), outError)
-            : parsed->LoadFromMemory(data, size, outError);
+            ? parsed->LoadFromMemory(std::move(*optOwnedBytes), outError, familyAlias)
+            : parsed->LoadFromMemory(data, size, outError, familyAlias);
         if (!ok) {
             return false;
         }
@@ -990,11 +1001,12 @@ bool FontAtlas::LoadTrueTypeFontFromMemoryImpl(
             auto& fc = ProcessFontFaceCache::Instance();
             std::lock_guard<std::mutex> g(fc.mtx);
             const std::size_t faceBytes = face->RawByteSize();
-            if (fc.faces.size() >= 16u || fc.totalBytes + faceBytes > 8u * 1024u * 1024u) {
+            constexpr std::size_t kMaxFontFaceCacheBytes = 96u * 1024u * 1024u;
+            if (fc.faces.size() >= 32u || fc.totalBytes + faceBytes > kMaxFontFaceCacheBytes) {
                 fc.faces.clear();
                 fc.totalBytes = 0u;
             }
-            if (faceBytes <= 8u * 1024u * 1024u) {
+            if (faceBytes <= kMaxFontFaceCacheBytes) {
                 fc.totalBytes += faceBytes;
                 fc.faces.emplace(blobKey, face);
             }
@@ -1224,10 +1236,25 @@ void FontAtlas::ResolveFontChainLocked(
         }
         pos = (comma == std::string_view::npos) ? fontFamily.size() : (comma + 1u);
     }
-    if (outChain.empty() && !defaultFamilyKey_.empty()) {
-        if (const RegisteredFontEntry* defEntry = ResolveBestFaceForKeyLocked(defaultFamilyKey_, weight, italic)) {
-            outChain.push_back(defEntry);
+    auto appendFallbackKey = [&](std::string_view fbKey) {
+        if (fbKey.empty()) return;
+        if (const RegisteredFontEntry* fbEntry = ResolveBestFaceForKeyLocked(std::string(fbKey), weight, italic)) {
+            if (std::find(outChain.begin(), outChain.end(), fbEntry) == outChain.end()) {
+                outChain.push_back(fbEntry);
+            }
         }
+    };
+    if (!defaultFamilyKey_.empty()) {
+        appendFallbackKey(defaultFamilyKey_);
+    }
+    // Global CJK & Symbol fallback chain prevents tofu in monospace / Latin-only runs
+    static constexpr std::string_view kGlobalFallbacks[] = {
+        "microsoftyaheiui", "microsoftyahei", "harmonyossanssc", "harmonyossans",
+        "notosanscjksc", "notosanssc", "yugothicui", "yugothic", "msgothic",
+        "simhei", "segoeuisymbol", "tahoma"
+    };
+    for (std::string_view fb : kGlobalFallbacks) {
+        appendFallbackKey(fb);
     }
 }
 
@@ -1381,10 +1408,10 @@ FontAtlasGlyph FontAtlas::EnsureGlyphByIndexLocked(
             BlitCellR8Locked(ax, ay, meta.cellWidth, meta.cellHeight, cellPixels.data());
             meta.atlasX = ax;
             meta.atlasY = ay;
-            meta.u0 = (static_cast<float>(ax) + 0.5f) * invW;
-            meta.v0 = (static_cast<float>(ay) + 0.5f) * invH;
-            meta.u1 = (static_cast<float>(ax + meta.cellWidth) - 0.5f) * invW;
-            meta.v1 = (static_cast<float>(ay + meta.cellHeight) - 0.5f) * invH;
+            meta.u0 = static_cast<float>(ax) * invW;
+            meta.v0 = static_cast<float>(ay) * invH;
+            meta.u1 = static_cast<float>(ax + meta.cellWidth) * invW;
+            meta.v1 = static_cast<float>(ay + meta.cellHeight) * invH;
         }
     } else {
         meta.u0 = 2.5f * invW;
@@ -1441,11 +1468,14 @@ FontAtlasGlyph FontAtlas::EnsureGlyphLocked(
                 if (fontEntry->face->ExtractGlyphOutline(gid, outline)) {
                     meta = FontAtlasGlyph{};
                     meta.codePoint = codePoint;
+                    const bool isCjkGlyph = IsWideCjkCodePoint(codePoint);
+                    const float effBakeEm = isCjkGlyph ? 24.0f : kDefaultBakeEmPixels;
+                    const float effPxRange = isCjkGlyph ? 3.0f : kDefaultSdfPxRange;
                     BakeOutlineToSdfCell(
                         outline,
                         fontEntry->face->UnitsPerEm(),
-                        kDefaultBakeEmPixels,
-                        kDefaultSdfPxRange,
+                        effBakeEm,
+                        effPxRange,
                         meta,
                         cellPixels);
                     bakedOk = true;
@@ -1453,11 +1483,12 @@ FontAtlasGlyph FontAtlas::EnsureGlyphLocked(
                         auto& pgc = ProcessBakedGlyphCache::Instance();
                         std::lock_guard<std::mutex> g(pgc.mtx);
                         const std::size_t cellBytes = cellPixels.size();
-                        if (pgc.entries.size() >= 2048u || pgc.totalBytes + cellBytes > 2u * 1024u * 1024u) {
+                        constexpr std::size_t kMaxGlyphCacheBytes = 8u * 1024u * 1024u;
+                        if (pgc.entries.size() >= 8192u || pgc.totalBytes + cellBytes > kMaxGlyphCacheBytes) {
                             pgc.entries.clear();
                             pgc.totalBytes = 0u;
                         }
-                        if (cellBytes <= 2u * 1024u * 1024u) {
+                        if (cellBytes <= kMaxGlyphCacheBytes) {
                             pgc.totalBytes += cellBytes;
                             pgc.entries.emplace(procGlyphKey, ProcessBakedGlyphEntry{meta, cellPixels});
                         }
@@ -1470,16 +1501,30 @@ FontAtlasGlyph FontAtlas::EnsureGlyphLocked(
                 const float invH = 1.0f / static_cast<float>(atlasHeight_);
                 if (!meta.isWhitespace && meta.cellWidth > 0u && meta.cellHeight > 0u) {
                     std::uint16_t ax = 0u, ay = 0u;
-                    if (AllocateSkylineRectLocked(meta.cellWidth, meta.cellHeight, ax, ay)) {
+                    if (!AllocateSkylineRectLocked(meta.cellWidth, meta.cellHeight, ax, ay)) {
+                        // Generation eviction: repack dynamic Skyline region cleanly instead of returning permanent tofu
+                        skyline_.Clear();
+                        if (!sdfPixels_.empty()) {
+                            std::fill(sdfPixels_.begin(), sdfPixels_.end(), 0u);
+                        }
+                        glyphCache_.clear();
+                        hasDirtyRowSpan_ = true;
+                        dirtyRowMin_ = 0u;
+                        dirtyRowMax_ = glyphRegionHeight_;
+                        dirtyBaseRevision_ = 0u;
+                        InitBuiltInFallbackAscii();
+                        builtInAsciiReady_.store(true, std::memory_order_release);
+                        (void)AllocateSkylineRectLocked(meta.cellWidth, meta.cellHeight, ax, ay);
+                    }
+                    if (ax > 0u || ay > 0u) {
                         BlitCellR8Locked(ax, ay, meta.cellWidth, meta.cellHeight, cellPixels.data());
                         meta.atlasX = ax;
                         meta.atlasY = ay;
-                        meta.u0 = (static_cast<float>(ax) + 0.5f) * invW;
-                        meta.v0 = (static_cast<float>(ay) + 0.5f) * invH;
-                        meta.u1 = (static_cast<float>(ax + meta.cellWidth) - 0.5f) * invW;
-                        meta.v1 = (static_cast<float>(ay + meta.cellHeight) - 0.5f) * invH;
+                        meta.u0 = static_cast<float>(ax) * invW;
+                        meta.v0 = static_cast<float>(ay) * invH;
+                        meta.u1 = static_cast<float>(ax + meta.cellWidth) * invW;
+                        meta.v1 = static_cast<float>(ay + meta.cellHeight) * invH;
                     } else {
-                        // meta.advanceEm already computed by BakeOutlineToSdfCell
                         const float savedAdv = meta.advanceEm;
                         EnsureBuiltInFallbackAsciiLocked();
                         meta = (codePoint < 128u) ? builtInAscii_[codePoint] : builtInCjkBoxGlyph_;

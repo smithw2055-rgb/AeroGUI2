@@ -894,7 +894,8 @@ bool IsXamlEventAttribute(std::string_view prop) {
         "SelectionChanged", "TextChanged", "ValueChanged", "GotFocus", "LostFocus",
         "KeyDown", "KeyUp", "MouseDown", "MouseUp", "MouseEnter", "MouseLeave",
         "MouseLeftButtonDown", "MouseLeftButtonUp", "MouseRightButtonDown",
-        "MouseRightButtonUp", "MouseMove", "RequestNavigate", "Expanded",
+        "MouseRightButtonUp", "MouseMiddleButtonDown", "MouseMiddleButtonUp",
+        "MouseMove", "RequestNavigate", "Expanded",
         "Collapsed", "Opened", "Closed", "DragDelta", "PasswordChanged", "MotionEvent"
     };
     return kEvents.count(prop) > 0;

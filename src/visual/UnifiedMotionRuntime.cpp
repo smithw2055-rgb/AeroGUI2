@@ -1044,6 +1044,15 @@ void UnifiedMotionRuntime::EvaluateNestedArtboardPose(
         p.scaleY = nd.scaleY;
         p.opacity = nd.opacity;
         p.hidden = (nd.hidden != 0u);
+        if (nd.kind == MotionNodeKind::Slot && !doc.slots.empty()) {
+            const std::uint32_t globalNodeIdx = abNodeOff + i;
+            for (const MotionSlotDef& sl : doc.slots) {
+                if (sl.anchorNodeIdx == globalNodeIdx || sl.anchorNodeIdx == i) {
+                    p.slotAttachmentIdx = sl.defaultAttachmentIdx;
+                    break;
+                }
+            }
+        }
     }
 
     auto applyClipAtSampleTime = [&](std::uint32_t globalClipIdx, float sampleT) {
@@ -1112,6 +1121,12 @@ void UnifiedMotionRuntime::EvaluateNestedArtboardPose(
                 case MotionPropTarget::Hidden: pose.hidden = (sval >= 0.5f); break;
                 case MotionPropTarget::FillColor: pose.fillColorOverride = cval; pose.hasFillColorOverride = true; break;
                 case MotionPropTarget::StrokeColor: pose.strokeColorOverride = cval; pose.hasStrokeColorOverride = true; break;
+                case MotionPropTarget::SlotAttachment:
+                    pose.slotAttachmentIdx = (trk.valueKind == MotionTrackValueKind::Uint32)
+                        ? cval
+                        : ((sval < 0.0f) ? kMotionInvalidIndex : static_cast<std::uint32_t>(std::lround(sval)));
+                    pose.hasSlotAttachmentOverride = true;
+                    break;
                 default: break;
             }
         }
@@ -1481,6 +1496,15 @@ void UnifiedMotionRuntime::ResetEvaluatedNodesToRestPose(InstanceSlot& slot) {
         pose.scaleY = nd.scaleY;
         pose.opacity = nd.opacity;
         pose.hidden = (nd.hidden != 0u);
+        if (nd.kind == MotionNodeKind::Slot && !doc.slots.empty()) {
+            const std::uint32_t globalNodeIdx = ab.nodesRange.offset + static_cast<std::uint32_t>(i);
+            for (const MotionSlotDef& sl : doc.slots) {
+                if (sl.anchorNodeIdx == globalNodeIdx || sl.anchorNodeIdx == static_cast<std::uint32_t>(i)) {
+                    pose.slotAttachmentIdx = sl.defaultAttachmentIdx;
+                    break;
+                }
+            }
+        }
     }
     slot.evaluatedNodes = slot.animatedNodes;
     if (slot.nodePosOverrides.size() != nodes.size()) {
@@ -1598,6 +1622,12 @@ void UnifiedMotionRuntime::ApplySamplesToAnimatedNodes(
                     ? LerpColorRgba(pose.strokeColorOverride, s.rgbaValue, w)
                     : s.rgbaValue;
                 pose.hasStrokeColorOverride = true;
+                break;
+            case MotionPropTarget::SlotAttachment:
+                pose.slotAttachmentIdx = (s.kind == MotionTrackValueKind::Uint32)
+                    ? s.rgbaValue
+                    : ((s.scalarValue < 0.0f) ? kMotionInvalidIndex : static_cast<std::uint32_t>(std::lround(s.scalarValue)));
+                pose.hasSlotAttachmentOverride = true;
                 break;
             default:
                 break;
