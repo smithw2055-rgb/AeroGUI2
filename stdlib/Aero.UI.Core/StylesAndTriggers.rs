@@ -392,7 +392,7 @@ public class TriggerBase : DependencyObject {
         _baseDests.Push(dest);
         _baseProps.Push(prop);
         _baseBoxes.Push(dest.GetPropertyValue(prop));
-        _baseDynKeys.Push(dest.GetResourceReferenceKey(prop));
+        _baseDynKeys.Push(dest.GetResourceReferenceKey("\nAero.RawRef:" + prop));
         _baseRefs.Push(1);
     }
 

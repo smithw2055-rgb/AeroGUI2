@@ -2552,14 +2552,14 @@ void XamlEmitter::EmitPropertyAttributeOrBinding(
                 key = rk->literal;
             }
             if (!key.empty()) {
-                if (targetType == "Run") {
+                if (targetType == "Run" && propName == "Text") {
                     Indent(out, indent);
-                    out << targetVar << ".SetPropertyBox(" << EscapeRsString(propName)
-                        << ", DependencyObject.BoxObject(" << LookupResourceExpr(key, dictVar) << "));\n";
-                } else {
+                    out << targetVar << ".Text = DependencyObject.UnboxString(DependencyObject.BoxObject("
+                        << LookupResourceExpr(key, dictVar) << "), " << EscapeRsString(key) << ");\n";
+                } else if (targetType != "Run") {
                     Indent(out, indent);
                     out << targetVar << ".SetResourceReference(" << EscapeRsString(propName)
-                        << ", " << EscapeRsString(key) << ");\n";
+                        << ", " << EscapeRsString("\nAero.Loc:" + key) << ");\n";
                 }
             }
             return;

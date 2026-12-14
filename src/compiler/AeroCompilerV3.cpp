@@ -1047,8 +1047,10 @@ constexpr std::uint32_t kProgramCacheVersion = 12u;
         (input.treeShakeStdlib ? 2u : 0u) |
         (input.optimizeBytecode ? 4u : 0u) |
         (input.enableReactiveMacros ? 8u : 0u) |
-        (input.useStdlibDll ? 16u : 0u);
+        (input.useStdlibDll ? 16u : 0u) |
+        (input.emitScriptDebugInfo ? 32u : 0u);
     hasher.mixU32(flags);
+    if (input.emitScriptDebugInfo) hasher.mixU32(1u); // debug source-layout version
     hasher.mixU32(resolvedPackages);
     hasher.mixU64(stdlibHash);
 
@@ -2055,7 +2057,8 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
     for (const auto& sf : input.scriptSources) {
         SourceFile lowered;
         lowered.path = sf.path;
-        lowered.content = LowerCSharpCompatSyntax(sf.content, &availableModules);
+        lowered.content = LowerCSharpCompatSyntax(
+            sf.content, &availableModules, input.emitScriptDebugInfo);
         loweredScripts.push_back(std::move(lowered));
     }
 
@@ -2102,7 +2105,7 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
     rs_comp::CompilationOptions compOpts;
     compOpts.populateSnapshot = !useDllMode && (input.compilerSession != nullptr);
     compOpts.collectSymbolOccurrences = false;
-    compOpts.emitDebugInfo = input.emitAotCpp;
+    compOpts.emitDebugInfo = input.emitAotCpp || input.emitScriptDebugInfo;
     compOpts.allowDefaultBuiltinPacks = true;
     if (input.enableReactiveMacros) {
         compOpts.macroPlugins.push_back(rs_comp::createStandardReactiveMacroPlugin());
@@ -2197,7 +2200,7 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
         !input.allowStdlibCache) {
         compOpts.populateSnapshot = false;
         compOpts.collectSymbolOccurrences = false;
-        compOpts.emitDebugInfo = input.emitAotCpp;
+        compOpts.emitDebugInfo = input.emitAotCpp || input.emitScriptDebugInfo;
     }
     if (!useDllMode &&
         loadedRefAssemblies.empty() &&
@@ -2354,7 +2357,7 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
         rs_opt::Options optOpts;
         optOpts.level = rs_opt::Level::Aggressive;
         optOpts.maximumIterations = 4;
-        optOpts.preserveDebugInfo = input.emitAotCpp;
+        optOpts.preserveDebugInfo = input.emitAotCpp || input.emitScriptDebugInfo;
         optOpts.enableInlining = true;
         optOpts.enableLicm = true;
         optOpts.enableStructFieldForwarding = true;
@@ -2370,8 +2373,8 @@ AeroV3CompileResult AeroCompilerV3::Compile(const AeroV3CompileInput& input) con
         }
     }
 
-    // Strip debug metadata before lowering to shrink runtime bytecode when AOT C++ isn't requested.
-    if (!input.emitAotCpp) {
+    // Keep source locations and VM locals in debug preview programs only.
+    if (!input.emitAotCpp && !input.emitScriptDebugInfo) {
         for (auto& mirMod : mirModules) {
             mirMod.sourceFiles.clear();
             for (auto& fn : mirMod.functions) {

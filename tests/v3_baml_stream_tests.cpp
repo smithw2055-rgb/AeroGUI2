@@ -136,9 +136,14 @@ void TestRuntimeXamlExecutionAndSubtreeSliceLifecycle() {
     const std::string hostXaml = R"XML(
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
         x:Class="BamlBench.BenchWindow"
         Width="800" Height="600">
-    <Border x:Name="SlotHost"/>
+    <Grid>
+        <Border x:Name="SlotHost"/>
+        <TextBlock x:Name="CompiledLoc" Text="{aero:Loc MissingCompiledKey}" Visibility="Collapsed"/>
+        <TextBlock Visibility="Collapsed"><Run Text="{aero:Loc MissingCompiledInlineKey}"/></TextBlock>
+    </Grid>
 </Window>
 )XML";
 
@@ -177,6 +182,41 @@ public partial class BenchWindow : Window {
         return ParsedChildCount;
     }
 
+    public string RunLocalizationFallback(string xml) {
+        if (CompiledLoc.Text != "MissingCompiledKey" ||
+            CompiledLoc.GetResourceReferenceKey("Text") != "MissingCompiledKey") {
+            return "compiled initial=" + CompiledLoc.Text;
+        }
+        var compiledLocResources = new ResourceDictionary();
+        compiledLocResources.Set("MissingCompiledKey", "Compiled Translation");
+        this.Resources = compiledLocResources;
+        if (CompiledLoc.Text != "Compiled Translation") { return "compiled late=" + CompiledLoc.Text; }
+        this.Resources = new ResourceDictionary();
+        if (CompiledLoc.Text != "MissingCompiledKey") { return "compiled removed=" + CompiledLoc.Text; }
+
+        UIElement root = XamlReader.Parse(xml);
+        if (root == null) { return "runtime parse failed"; }
+        SlotHost.Child = root;
+        Button btn = root.FindName("Btn") as Button;
+        TextBlock dyn = root.FindName("PlainDynamic") as TextBlock;
+        TextBlock stat = root.FindName("PlainStatic") as TextBlock;
+        if (btn == null || dyn == null || stat == null) { return "runtime names unresolved"; }
+        string before = DependencyObject.UnboxString(btn.GetPropertyValue("Content"), "");
+        if (before != "MissingLocKey" || btn.GetResourceReferenceKey("Content") != "MissingLocKey" ||
+            dyn.Text != "" || stat.Text != "") { return "runtime initial=" + before; }
+        var runtimeLocResources = new ResourceDictionary();
+        runtimeLocResources.Set("MissingLocKey", "Localized Translation");
+        root.Resources = runtimeLocResources;
+        string resolved = DependencyObject.UnboxString(btn.GetPropertyValue("Content"), "");
+        if (resolved != "Localized Translation" || dyn.Text != resolved || stat.Text != "") {
+            return "runtime late=" + resolved + "; dyn=" + dyn.Text + "; static=" + stat.Text;
+        }
+        root.Resources = new ResourceDictionary();
+        string after = DependencyObject.UnboxString(btn.GetPropertyValue("Content"), "");
+        if (after != "MissingLocKey" || stat.Text != "") { return "runtime removed=" + after; }
+        return before + "|" + resolved + "|" + after + "|Compiled Translation";
+    }
+
     public string RunDirectAbmlBinaryLoad(string abmlBlob) {
         UIElement root = XamlReader.Parse(abmlBlob);
         if (root == null) { return "NULL"; }
@@ -203,8 +243,8 @@ public partial class BenchWindow : Window {
 
     aero::AeroAppHost host(cfg);
     std::string initErr;
-    Require(host.CompileAndLoad(in, &initErr),
-        "AeroAppHost CompileAndLoad failed: " + initErr);
+    const bool compiledAndLoaded = host.CompileAndLoad(in, &initErr);
+    Require(compiledAndLoaded, "AeroAppHost CompileAndLoad failed: " + initErr);
     if (!host.RootVisualNode().IsValid()) {
         return;
     }
@@ -274,6 +314,32 @@ public partial class BenchWindow : Window {
         "Direct ABML binary execution failed, got='" + binOut + "'");
     Require(aero::GetLiveBamlStreamCount() == 1u,
         "Direct ABML transient stream must also be freed immediately after Parse()");
+
+    const std::string locXml = R"XML(
+<StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+            xmlns:l="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions">
+    <Button x:Name="Btn" Content="{l:Loc ResourceKey = 'MissingLocKey'}"/>
+    <TextBlock x:Name="PlainDynamic" Text="{DynamicResource MissingLocKey}"/>
+    <TextBlock x:Name="PlainStatic" Text="{StaticResource MissingLocKey}"/>
+</StackPanel>
+)XML";
+    aero::UnifiedValue locRet{};
+    Require(host.InvokeScriptMethod(rootObj, "RunLocalizationFallback",
+                {aero::UnifiedValue{aero::rs_rt::StringValue{locXml}}}, &locRet, aero::DomainKind::UiPresentation),
+        "Invoke RunLocalizationFallback failed");
+    std::string locText;
+    if (const auto* sv = std::get_if<aero::rs_rt::StringValue>(&locRet)) {
+        locText = sv->str();
+    } else if (const auto* ref = std::get_if<aero::rs_rt::ObjectRef>(&locRet);
+               ref && ref->valid() && ref->kind == aero::rs_rt::ObjectKind::String) {
+        if (const auto text = host.Domains().stringViewAcrossDomains(*ref)) {
+            locText.assign(text->data(), text->size());
+        }
+    }
+    std::cout << "  [LOC] Resolved text: " << locText << '\n';
+    Require(locText == "MissingLocKey|Localized Translation|MissingLocKey|Compiled Translation",
+        "Runtime and generated Loc fallback/refresh misbehaved, got='" + locText + "'");
 }
 
 } // namespace

@@ -2712,6 +2712,11 @@ std::size_t ExecutionDomainContext::stepUiIdleGc(double maxMilliseconds) {
     return stepUiIdleGc(emptyStack, maxMilliseconds);
 }
 
+void ExecutionDomainContext::setUiDebugger(
+    std::shared_ptr<realscript::debug::RuntimeDebugHook> debugger) {
+    std::atomic_store_explicit(&uiDebugger_, std::move(debugger), std::memory_order_release);
+}
+
 void ExecutionDomainContext::setDesktopJitInvoker(DesktopJitInvokerFn invoker) {
     if (invoker) {
         auto holder = std::make_shared<const DesktopJitInvokerFn>(std::move(invoker));
@@ -2804,8 +2809,11 @@ ExecutionResult ExecutionDomainContext::invokeMethod(
         }
     }
 
+    if (!options.debugger && domain == DomainKind::UiPresentation) {
+        options.debugger = std::atomic_load_explicit(&uiDebugger_, std::memory_order_acquire);
+    }
     ExecutionResult jitExec{};
-    if (tryInvokeDesktopJit(domain, functionId, arguments, argumentCount, jitExec)) {
+    if (!options.debugger && tryInvokeDesktopJit(domain, functionId, arguments, argumentCount, jitExec)) {
         return jitExec;
     }
 

@@ -40,6 +40,9 @@ public static class FocusManager {
 public static class InputDispatcher {
     private static UIElement _hovered;
     private static UIElement _captured;
+    // Only a capture acquired on the routed down can authorize a release.
+    // Transfer, cancellation and a new press must not revive a prior gesture.
+    private static bool _ownsLeftPress = false;
     private static UIElement _focused;
     private static UIElement _lastClickTarget;
     private static float _lastClickX;
@@ -73,7 +76,12 @@ public static class InputDispatcher {
         }
     }
 
+    internal static bool OwnsLeftPress(UIElement el) {
+        return _ownsLeftPress && _captured == el;
+    }
+
     public static void CapturePointer(UIElement el) {
+        if (_captured != el) { _ownsLeftPress = false; }
         _captured = el;
         if (el != null && ParseUtil.IsValidHandle(el.__nativeHandle)) {
             Host_SetPointerCapture(el.__nativeHandle);
@@ -83,6 +91,7 @@ public static class InputDispatcher {
     public static void ReleasePointerCapture(UIElement el) {
         if (el == null || _captured == el) {
             UIElement old = _captured;
+            _ownsLeftPress = false;
             _captured = null;
             if (old != null && ParseUtil.IsValidHandle(old.__nativeHandle)) {
                 Host_ReleasePointerCapture(old.__nativeHandle);
@@ -207,6 +216,7 @@ public static class InputDispatcher {
     }
 
     private static void ClearPressedChain() {
+        _ownsLeftPress = false;
         if (_pressedChain == null || _pressedChain.Length == 0) { return; }
         for (int i = 0; i < _pressedChain.Length; i += 1) {
             UIElement el = _pressedChain[i];
@@ -333,6 +343,7 @@ public static class InputDispatcher {
                         cur.SetPressedState(true);
                         _pressedChain.Push(cur);
                         cur.RaiseLeftDown(downArgs);
+                        if (_captured == cur) { _ownsLeftPress = true; }
                     } else if (btn == PointerButton.Right) {
                         cur.RaiseRightDown(downArgs);
                     } else if (btn == PointerButton.Middle) {

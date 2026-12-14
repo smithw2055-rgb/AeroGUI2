@@ -75,6 +75,128 @@ using aero::test::ReadStringMember;
     return true;
 }
 
+void TestDeferredUiGcAfterTeardown() {
+    aero::AeroAppHostConfig config;
+    config.deferInteractiveUiPoolSweep = true;
+    aero::AeroAppHost host(config);
+    auto& heap = host.Domains().uiHeap();
+    const auto garbage = heap.allocateObject(101u, {}, {});
+    Require(garbage.has_value(), "Allocate unrooted UI object");
+    const auto before = heap.statistics().collectionsCompleted;
+    for (int i = 0; i < 64; ++i) {
+        const auto id = host.World().CreateNode(aero::VisualKind::Box);
+        Require(host.World().DestroyNode(id), "Destroy temporary UI node");
+    }
+    Require(!heap.collectionRequested(), "Small teardown should be below the heap threshold");
+    for (int i = 0; i < 32 && heap.statistics().collectionsCompleted == before; ++i) {
+        host.ServiceIdleUiGc();
+    }
+    Require(heap.statistics().collectionsCompleted > before, "Teardown should force UI collection");
+    Require(garbage && !heap.isAlive(*garbage), "Release unrooted UI object");
+    const auto after = heap.statistics().collectionsCompleted;
+    host.ServiceIdleUiGc();
+    Require(heap.statistics().collectionsCompleted == after, "Idle GC should consume teardown once");
+}
+
+void TestButtonReleaseOwnership() {
+    std::cout << "[Test] Button release ownership...\n";
+    aero::AeroV3CompileInput in;
+    in.stdlibRootDir = AERO_STDLIB_DIR;
+    in.includeStdlib = true;
+    in.allowDiskCache = false;
+    in.allowStdlibCache = false;
+    in.treeShakeStdlib = false;
+    in.xamlPath = "ButtonOwnership/MainWindow.xaml";
+    in.xamlContent = R"XML(
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ButtonOwnership.MainWindow" Width="480" Height="300">
+    <StackPanel>
+        <Border x:Name="Surface" Background="#FF112233" Height="50"/>
+        <Button x:Name="Target" Height="45" Content="Release" Click="Hit"/>
+        <ToggleButton x:Name="Toggle" Height="45" Content="Toggle" Click="Hit"/>
+        <RepeatButton x:Name="Repeat" Height="45" Content="Press" Click="Hit"/>
+    </StackPanel>
+</Window>)XML";
+    in.scriptSources.push_back({"ButtonOwnership/MainWindow.rs", R"RS(
+module ButtonOwnership;
+import Aero.UI;
+public partial class MainWindow : Window {
+    private int _hits = 0;
+    public MainWindow() { this.InitializeComponent(); }
+    public void Hit(object s, RoutedEventArgs e) { this._hits = this._hits + 1; }
+    public int Hits() { return this._hits; }
+    public void CancelCapture() { this.Target.ReleaseMouseCapture(); }
+    public void RedirectCapture() { this.Toggle.CaptureMouse(); }
+    public void RestoreCapture() { this.Target.CaptureMouse(); }
+}
+)RS"});
+    aero::AeroAppHostConfig cfg;
+    cfg.viewportWidth = 480;
+    cfg.viewportHeight = 300;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    aero::AeroAppHost host(cfg);
+    std::string err;
+    if (!host.CompileAndLoad(in, &err)) {
+        Require(false, "ButtonOwnership compile failed: " + err);
+        return;
+    }
+    auto frame = [&] { host.StepFrame(.016f, true); };
+    frame();
+    const auto root = host.RootScriptObject();
+    auto invoke = [&](const char* method) {
+        aero::UnifiedValue result{};
+        Require(host.InvokeScriptMethod(root, method, {}, &result), method);
+        return result;
+    };
+    auto hits = [&]() {
+        std::int64_t value = -1;
+        Require(invoke("Hits").tryGetInt64(value), "Missing ButtonOwnership.Hits");
+        return value;
+    };
+    auto edge = [&](const char* name, bool down) {
+        float x = 0, y = 0;
+        if (!RequireNodeCenter(host, name, x, y)) return;
+        host.InjectPointerMove(x, y);
+        host.InjectPointerButton(x, y, aero::PointerButton::Left, down);
+        frame();
+    };
+    auto noClick = [&](const char* from, const char* to, const char* reason,
+                       const char* interrupt = nullptr) {
+        const auto before = hits();
+        edge(from, true);
+        if (interrupt) invoke(interrupt);
+        edge(to, false);
+        Require(hits() == before, reason);
+    };
+    noClick("Surface", "Target", "Unrelated down fired Button");
+    noClick("Surface", "Toggle", "Unrelated down fired ToggleButton");
+    noClick("Target", "Surface", "Release outside fired Button");
+    noClick("Target", "Target", "Canceled capture fired Button", "CancelCapture");
+    noClick("Target", "Toggle", "Transferred capture fired ToggleButton", "RedirectCapture");
+    noClick("Surface", "Target", "Capture without a button down fired Button", "RestoreCapture");
+
+    auto count = hits();
+    edge("Target", true);
+    Require(hits() == count, "Release button clicked on press");
+    edge("Target", false);
+    Require(hits() == ++count, "Owned release must fire exactly once");
+    for (auto key : {aero::KeyCode::Space, aero::KeyCode::Enter}) {
+        host.InjectKey(key, true);
+        host.InjectKey(key, false);
+        frame();
+        Require(hits() == ++count, "Keyboard activation requires no pointer capture");
+    }
+    edge("Toggle", true);
+    edge("Toggle", false);
+    Require(hits() == ++count, "Toggle did not click on release");
+    edge("Repeat", true);
+    Require(hits() == ++count, "Repeat did not click on press");
+    edge("Repeat", false);
+    Require(hits() == count, "Repeat clicked twice");
+}
+
 void TestSample01CodeFirstCounter(aero::rs_comp::CompilerSession& session) {
     std::cout << "[Test] 01_CodeFirstCounter...\n";
     aero::AeroAppHostConfig cfg;
@@ -2354,6 +2476,8 @@ void TestSampleMotionGameDemoEndToEnd() {
 
 int main() {
     aero::rs_comp::CompilerSession sharedSession;
+    TestDeferredUiGcAfterTeardown();
+    TestButtonReleaseOwnership();
     TestSample01CodeFirstCounter(sharedSession);
     TestSample02CompiledXamlMvvm(sharedSession);
     TestSample03ControlGallery(sharedSession);

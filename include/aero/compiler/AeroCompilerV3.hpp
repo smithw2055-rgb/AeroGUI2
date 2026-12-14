@@ -19,6 +19,10 @@ using SourceFile = rs_comp::SourceFile;
 [[nodiscard]] std::string LowerCSharpCompatSyntax(
     std::string_view source,
     const std::unordered_set<std::string>* availableModules = nullptr);
+[[nodiscard]] std::string LowerCSharpCompatSyntax(
+    std::string_view source,
+    const std::unordered_set<std::string>* availableModules,
+    bool preserveSourceLines);
 
 enum AeroStdlibPackageFlags : std::uint32_t {
     AeroStdlibPkg_Auto = 0u,
@@ -71,6 +75,7 @@ struct AeroV3CompileInput {
     bool allowDiskCache = true;
     bool allowStdlibCache = true;
     bool emitAotCpp = false;
+    bool emitScriptDebugInfo = false;
     bool aotTrustedReleaseOnly = true;
     std::string aotCppNamespace = "aero::aot_generated";
     std::string aotViewBuilderName;

@@ -652,6 +652,23 @@ namespace DemoApp
     const std::unordered_set<std::string> avail = {"Aero.UI", "Aero.Native"};
     const std::string lowered = aero::LowerCSharpCompatSyntax(cs, &avail);
 
+    const auto requireMappedLine = [&](std::string_view input, std::string_view snippet) {
+        const std::string debugLowered = aero::LowerCSharpCompatSyntax(input, &avail, true);
+        const auto before = input.find(snippet);
+        const auto after = debugLowered.find(snippet);
+        Require(before != std::string_view::npos && after != std::string::npos,
+                "Debug lowerer must retain the source statement");
+        Require(std::count(input.begin(), input.begin() + before, '\n') ==
+                    std::count(debugLowered.begin(), debugLowered.begin() + after, '\n'),
+                "Debug lowerer must preserve authored statement lines");
+    };
+    requireMappedLine(cs, "FilterText = val;");
+    requireMappedLine(
+        "// asset header\nmodule DemoApp;\n\nimport Aero.UI;\nimport Aero.Native;\n\n"
+        "public partial class Hud : Window {\n    public void Pulse() { this.count += 1; }\n}",
+        "this.count += 1;");
+    requireMappedLine("namespace DemoApp { public partial class Hud : Window {} }",
+                      "public partial class Hud");
     Require(ContainsText(lowered, "module DemoApp;"), "Lowerer must emit module DemoApp;");
     Require(ContainsText(lowered, "import Aero.UI;"), "Lowerer must keep import Aero.UI;");
     Require(!ContainsText(lowered, "using System"), "Lowerer must strip .NET System using directives");

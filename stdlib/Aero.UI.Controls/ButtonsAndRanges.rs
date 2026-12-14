@@ -133,8 +133,11 @@ public class ButtonBase : ContentControl {
 
     public override void OnMouseLeftButtonUp(MouseButtonEventArgs e) {
         base.OnMouseLeftButtonUp(e);
+        // The dispatcher has already cleared IsPressed for this routed UP.
+        // Hover alone must not click a button at the end of a foreign drag.
+        bool owned = InputDispatcher.OwnsLeftPress(this);
         ReleaseMouseCapture();
-        if (!IsEnabled) { return; }
+        if (!owned || !IsEnabled) { return; }
         if (_clickMode == ClickMode.Release && IsMouseOver) {
             e.Handled = true;
             OnClick();

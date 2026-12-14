@@ -47,6 +47,8 @@
 
 namespace aero {
 
+namespace detail { extern thread_local bool softwareHeadlessCaptureDamage; }
+
 namespace {
 
 [[nodiscard]] bool IsAeroTraceEnabled() noexcept {
@@ -224,6 +226,9 @@ AeroAppHost::AeroAppHost(const AeroAppHostConfig& config)
     , desktopHost_(&world_, &drawBuffer_, &animEngine_, &inputRouter_, &renderTree_, resourceStore_)
     , windowHost_()
     , bindings_(std::make_shared<BindingRegistry>()) {
+    if (config_.deferInteractiveUiPoolSweep) {
+        domains_.uiHeap().setSkipLeafAllocationMarkWork(true);
+    }
     ViewConfig vc{};
     resourceStore_->SetStreamProvider(&packStreamProvider_);
     vc.resourceStore = resourceStore_;
@@ -1431,6 +1436,8 @@ bool AeroAppHost::InvokeSymbol(
     if (fnId == 0u) {
         return false;
     }
+    const rs_rt::ScopedDeferOpportunisticPoolSweep poolPolicy(
+        config_.deferInteractiveUiPoolSweep && domain == DomainKind::UiPresentation);
     if (programImage_) {
         Interpreter* targetInterp =
             (domain == DomainKind::SimDeterministic)
@@ -2674,6 +2681,11 @@ bool AeroAppHost::RenderHeadlessRgba(
             view_->Resize(width, height, 1.0f);
             view_->ForceSync();
         }
+        struct ScopedSoftwareDamage {
+            bool previous = detail::softwareHeadlessCaptureDamage;
+            explicit ScopedSoftwareDamage(bool enabled) { detail::softwareHeadlessCaptureDamage = enabled; }
+            ~ScopedSoftwareDamage() { detail::softwareHeadlessCaptureDamage = previous; }
+        } damageScope(config_.headless && std::getenv("AERO_FORCE_FULL_HEADLESS_HUD") == nullptr);
         (void)windowHost_.TickAndPresentFrame(0.0f, true, UiPhase_RenderRecord);
     }
 
@@ -2969,6 +2981,15 @@ std::uint64_t AeroAppHost::RunWindowedLoop(std::uint64_t maxFrames) {
                 hasLastFrameTick = false;
             }
         }
+        // A blocking event pump may otherwise sleep indefinitely with deferred work.
+        if (idleAllowed && config_.deferInteractiveUiPoolSweep && maxFrames == 0u) {
+            auto& heap = domains_.uiHeap();
+            const rs_rt::ScopedValuePoolDomain poolDomain(heap.valuePoolDomain());
+            if (idleUiTrimPending_ || rs_rt::hasHostDeferredPoolSweep() ||
+                heap.collectionRequested() || heap.phase() != rs_rt::GcPhase::Idle) {
+                if (scheduledWaitMs < 0 || scheduledWaitMs > 50) scheduledWaitMs = 50;
+            }
+        }
         const std::int32_t waitMs = idleAllowed
             ? (maxFrames > 0u ? 0 : scheduledWaitMs)
             : 0;
@@ -3087,8 +3108,8 @@ std::uint64_t AeroAppHost::RunWindowedLoop(std::uint64_t maxFrames) {
             StepFrameInternal(stepDt, viewportChanged || windowHost_.NeedsInitialPresent(), true);
         } else if (DispatchPendingCanvasDraws()) {
             StepFrameInternal(0.0f, true, true);
-        } else if (!idleAllowed) {
-            RunUiHeapGcMaintenance(4, false);
+        } else {
+            ServiceIdleUiGc();
         }
         const bool pacedByHardwareVsync =
             hasLiveWin &&
@@ -3131,7 +3152,88 @@ bool AeroAppHost::FlushPendingSimCommands(bool notifyDirtyObjects) {
     return true;
 }
 
+namespace {
+bool IsUiGcTraceEnabled() noexcept {
+    static const bool enabled = [] {
+        const char* flag = std::getenv("AERO_TRACE_UI_GC");
+        return flag && flag[0] == '1';
+    }();
+    return enabled;
+}
+}
+
+void AeroAppHost::ServiceIdleUiGc() {
+    if (!config_.deferInteractiveUiPoolSweep || inputRouter_.HasPendingEvents()) return;
+    RunUiHeapGcMaintenance(2, /*sweepDeadObjectBoxes=*/true);
+    const auto now = std::chrono::steady_clock::now();
+    if (now < nextIdleUiPoolSweep_) return;
+    auto& heap = domains_.uiHeap();
+    const rs_rt::ScopedValuePoolDomain poolDomain(heap.valuePoolDomain());
+    if (rs_rt::hasHostDeferredPoolSweep()) {
+        (void)rs_rt::serviceHostDeferredPoolSweep();
+        nextIdleUiPoolSweep_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        if (IsUiGcTraceEnabled()) {
+            const auto stats = rs_rt::getRuntimeValuePoolStatistics();
+            const auto elapsed = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - now).count();
+            std::fprintf(stderr, "[AERO_UI_GC] idle-pool ms=%.3f strings=%zu structs=%zu/%zu\n",
+                elapsed, stats.stringPinnedSlots, stats.inlineStructPinnedSlots, stats.heapStructPinnedSlots);
+        }
+    } else if (idleUiTrimPending_ && heap.phase() == rs_rt::GcPhase::Idle) {
+        idleUiTrimPending_ = false;
+        (void)heap.trimExcessCapacity();
+        nextIdleUiPoolSweep_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    }
+}
+
 void AeroAppHost::RunUiHeapGcMaintenance(std::int32_t idleBudgetMs, bool sweepDeadObjectBoxes) {
+    if (config_.deferInteractiveUiPoolSweep) {
+        const rs_rt::ScopedDeferOpportunisticPoolSweep poolPolicy(true);
+        auto& heap = domains_.uiHeap();
+        const auto destroyed = world_.DestroyedNodeCount();
+        const bool largeTeardown = sweepDeadObjectBoxes && destroyed >= lastGcDestroyedNodes_ &&
+            destroyed - lastGcDestroyedNodes_ >= 64u;
+        // The reusable empty host stack never stores language roots. The heap
+        // still traces persistent roots and active interpreter stacks.
+        static thread_local rs_rt::RootSet emptyHostRoots;
+        const bool nurseryPressure = heap.nurserySize() >= 4096u;
+        if (heap.phase() == rs_rt::GcPhase::Idle && nurseryPressure) {
+            const auto youngStart = std::chrono::steady_clock::now();
+            // The overwhelming majority of palette/brush allocations die
+            // young. Do not turn every full nursery into a major collection:
+            // starting one precludes young GC until the major cycle finishes.
+            (void)heap.collectYoung(emptyHostRoots, 64u);
+            const auto elapsed = std::chrono::steady_clock::now() - youngStart;
+            if (IsUiGcTraceEnabled() && elapsed > std::chrono::milliseconds(4)) {
+                std::fprintf(stderr, "[AERO_UI_GC] nursery ms=%.3f live=%zu objects=%zu\n",
+                    std::chrono::duration<double, std::milli>(elapsed).count(),
+                    heap.statistics().liveBytes, heap.statistics().liveObjects);
+            }
+        }
+        // Adjust the *incremental* budget well before the default 256 MiB
+        // hard cap: a flat 2/4 ms loop could spend an entire major cycle
+        // accumulating new objects faster than it reclaimed old ones.
+        const auto liveMiB = heap.statistics().liveBytes / (1024u * 1024u);
+        const bool highWater = liveMiB >= 64u;
+        const int budgetMs = liveMiB >= 192u ? 20 : liveMiB >= 128u ? 12 : highWater ? 6 : 2;
+        if (largeTeardown) idleUiTrimPending_ = true;
+        const bool forceCollection = highWater || largeTeardown;
+        if (!heap.collectionRequested() && heap.phase() == rs_rt::GcPhase::Idle && !forceCollection) return;
+        const auto gcStats = heap.collectIncrementalWithBudget(
+            emptyHostRoots, std::chrono::milliseconds(budgetMs), 8u, forceCollection);
+        if (gcStats.cycleCompleted) {
+            lastGcDestroyedNodes_ = destroyed;
+            if (sweepDeadObjectBoxes) (void)world_.SweepDeadObjectBoxes();
+            idleUiTrimPending_ = idleUiTrimPending_ || largeTeardown || highWater;
+        }
+        if (IsUiGcTraceEnabled() && (gcStats.cycleCompleted || gcStats.elapsed > std::chrono::milliseconds(4))) {
+            std::fprintf(stderr, "[AERO_UI_GC] frame ms=%.3f live=%zu objects=%zu nursery=%d high=%d complete=%d\n",
+                std::chrono::duration<double, std::milli>(gcStats.elapsed).count(),
+                heap.statistics().liveBytes, heap.statistics().liveObjects,
+                nurseryPressure, highWater, gcStats.cycleCompleted);
+        }
+        return;
+    }
     if (domains_.uiHeap().phase() == rs_rt::GcPhase::Idle &&
         domains_.uiHeap().nurserySize() >= 4096u) {
         rs_rt::ShadowStack emptyStack;

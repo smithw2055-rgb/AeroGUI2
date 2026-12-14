@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -31,7 +33,185 @@
 
 namespace aero {
 
+namespace detail { thread_local bool softwareHeadlessCaptureDamage = false; }
+
 namespace {
+
+struct HeadlessHudQuad {
+    const AeroVertex* vertices = nullptr;
+    const RenderBatchRecord* batch = nullptr;
+};
+
+bool CollectHeadlessHudQuads(const RenderFramePacket& pkt, std::vector<HeadlessHudQuad>& out) {
+    out.clear();
+    if (pkt.NeedsOffscreen() || pkt.hasAnyPerspective3D || pkt.hasAnyStencilOps ||
+        pkt.vertices.size() > 16384u || pkt.dpiScale < 0.25f || pkt.dpiScale > 8.0f) {
+        return false;
+    }
+    if (!pkt.mainPassItems.empty()) {
+        if (pkt.mainPassItems.size() != pkt.mainBatches.size()) return false;
+        for (std::size_t i = 0; i < pkt.mainPassItems.size(); ++i) {
+            if (pkt.mainPassItems[i].kind != MainPassOpKind::DrawBatch || pkt.mainPassItems[i].index != i) return false;
+        }
+    }
+    for (const auto& b : pkt.mainBatches) {
+        if (b.pipeline != RenderPipelineKind::UberUi || b.isTriangleList || b.isIndexedDynamicMesh ||
+            b.hasPerspective3D || b.stencilMode != StencilBatchMode::None ||
+            (b.vertexCount % 4u) != 0u || b.firstVertex > pkt.vertices.size() ||
+            b.vertexCount > pkt.vertices.size() - b.firstVertex) {
+            return false;
+        }
+        for (std::size_t i = b.firstVertex; i < static_cast<std::size_t>(b.firstVertex) + b.vertexCount; i += 4u) {
+            out.push_back({pkt.vertices.data() + i, &b});
+        }
+    }
+    return true;
+}
+
+bool HeadlessHudQuadMatches(const HeadlessHudQuad& a, const HeadlessHudQuad& b) {
+    return a.batch->imageSlotId == b.batch->imageSlotId && a.batch->auxImageSlotId == b.batch->auxImageSlotId &&
+        a.batch->blendMode == b.batch->blendMode && a.batch->scissorActive == b.batch->scissorActive &&
+        (!a.batch->scissorActive || a.batch->scissorRectPx == b.batch->scissorRectPx) &&
+        std::memcmp(a.vertices, b.vertices, sizeof(AeroVertex) * 4u) == 0;
+}
+
+RectU32 IntersectHeadlessHudScissor(const RectU32& a, const RectU32& b) noexcept {
+    const std::uint64_t l = std::max(a.x, b.x), t = std::max(a.y, b.y);
+    const std::uint64_t r = std::min(static_cast<std::uint64_t>(a.x) + a.width,
+                                     static_cast<std::uint64_t>(b.x) + b.width);
+    const std::uint64_t p = std::min(static_cast<std::uint64_t>(a.y) + a.height,
+                                     static_cast<std::uint64_t>(b.y) + b.height);
+    if (r <= l || p <= t) return {};
+    return {static_cast<std::uint32_t>(l), static_cast<std::uint32_t>(t),
+            static_cast<std::uint32_t>(r - l), static_cast<std::uint32_t>(p - t)};
+}
+
+struct HeadlessHudAtlasChange {
+    AtlasUploadTarget target;
+    std::uint32_t slot;
+    RectU32 region;
+    std::uint32_t width;
+    std::uint32_t height;
+    bool whole;
+};
+
+bool HeadlessHudSamplesChange(const HeadlessHudQuad& q, const HeadlessHudAtlasChange& change) {
+    if (change.target == AtlasUploadTarget::ImageSlot) {
+        return q.batch->imageSlotId == change.slot || q.batch->auxImageSlotId == change.slot;
+    }
+    const auto prim = DecodeVertexPrimType(q.vertices[0].primType);
+    // Only these two direct UberUi primitives sample the unified texture in the CPU renderer.
+    // Gradients use a CPU registry rather than these texels, and have their own revision gate.
+    if (prim != AeroPrimType::SdfTextGlyph && prim != AeroPrimType::MsdfVectorPath) return false;
+    if (change.whole || change.width == 0u || change.height == 0u) return true;
+    const auto uvSpan = [&](float f0, float f1, float f3, std::uint32_t texSize) {
+        const float f2 = f1 + f3 - f0;
+        const float lo = std::min({f0,f1,f2,f3}), hi = std::max({f0,f1,f2,f3});
+        const float limit = static_cast<float>(texSize);
+        return std::array<float, 2>{
+            std::floor(std::clamp(lo, 0.0f, 1.0f) * limit) - 2.0f,
+            std::ceil(std::clamp(hi, 0.0f, 1.0f) * limit) + 2.0f};
+    };
+    const auto u = uvSpan(q.vertices[0].u, q.vertices[1].u, q.vertices[3].u, change.width);
+    const auto v = uvSpan(q.vertices[0].v, q.vertices[1].v, q.vertices[3].v, change.height);
+    if (!std::isfinite(u[0]) || !std::isfinite(u[1]) || !std::isfinite(v[0]) || !std::isfinite(v[1])) return true;
+    return u[0] < static_cast<float>(change.region.x + change.region.width) &&
+        u[1] > static_cast<float>(change.region.x) &&
+        v[0] < static_cast<float>(change.region.y + change.region.height) &&
+        v[1] > static_cast<float>(change.region.y);
+}
+
+bool ComputeHeadlessHudDamage(
+    const std::vector<HeadlessHudQuad>& before,
+    const std::vector<HeadlessHudQuad>& after,
+    const RenderFramePacket& pkt,
+    const std::vector<HeadlessHudAtlasChange>& atlasChanges,
+    std::vector<RectU32>& out) {
+    out.clear();
+    constexpr std::uint32_t tileSize = 32u;
+    if (pkt.viewportWidth > 8192u || pkt.viewportHeight > 8192u) return false;
+    const std::uint32_t cols = (pkt.viewportWidth + tileSize - 1u) / tileSize;
+    const std::uint32_t rows = (pkt.viewportHeight + tileSize - 1u) / tileSize;
+    std::vector<std::uint8_t> dirtyTiles(static_cast<std::size_t>(cols) * rows, 0u);
+    // The original software rasterizer visits only the quad's axis-aligned
+    // extent. Include both the previous and next extents for removal and motion.
+    auto add = [&](const HeadlessHudQuad& q) {
+        float lx = std::numeric_limits<float>::max(), ty = lx, rx = -lx, by = -lx;
+        for (std::size_t i = 0; i < 4u; ++i) {
+            const float x = q.vertices[i].x * pkt.dpiScale, y = q.vertices[i].y * pkt.dpiScale;
+            if (!std::isfinite(x) || !std::isfinite(y)) return false;
+            lx = std::min(lx, x); ty = std::min(ty, y); rx = std::max(rx, x); by = std::max(by, y);
+        }
+        const auto clip = [](float v, std::uint32_t limit) {
+            return static_cast<std::uint32_t>(std::clamp(v, 0.0f, static_cast<float>(limit)));
+        };
+        const std::uint32_t x0 = clip(std::floor(lx) - 2.0f, pkt.viewportWidth);
+        const std::uint32_t y0 = clip(std::floor(ty) - 2.0f, pkt.viewportHeight);
+        const std::uint32_t x1 = clip(std::ceil(rx) + 2.0f, pkt.viewportWidth);
+        const std::uint32_t y1 = clip(std::ceil(by) + 2.0f, pkt.viewportHeight);
+        RectU32 bounds{x0, y0, x1 - x0, y1 - y0};
+        if (q.batch->scissorActive) bounds = IntersectHeadlessHudScissor(bounds, q.batch->scissorRectPx);
+        if (bounds.width != 0u && bounds.height != 0u) {
+            const auto right = (bounds.x + bounds.width - 1u) / tileSize;
+            const auto bottom = (bounds.y + bounds.height - 1u) / tileSize;
+            for (auto y = bounds.y / tileSize; y <= bottom; ++y) {
+                for (auto x = bounds.x / tileSize; x <= right; ++x) dirtyTiles[y * cols + x] = 1u;
+            }
+        }
+        return true;
+    };
+    if (before.size() == after.size()) {
+        for (std::size_t i = 0u; i < before.size(); ++i) {
+            if (!HeadlessHudQuadMatches(before[i], after[i]) && (!add(before[i]) || !add(after[i]))) return false;
+        }
+    } else {
+        std::size_t begin = 0u, oldEnd = before.size(), newEnd = after.size();
+        while (begin < oldEnd && begin < newEnd && HeadlessHudQuadMatches(before[begin], after[begin])) ++begin;
+        while (oldEnd > begin && newEnd > begin && HeadlessHudQuadMatches(before[oldEnd - 1u], after[newEnd - 1u])) {
+            --oldEnd; --newEnd;
+        }
+        for (std::size_t i = begin; i < oldEnd; ++i) if (!add(before[i])) return false;
+        for (std::size_t i = begin; i < newEnd; ++i) if (!add(after[i])) return false;
+    }
+    const auto addAtlasDependents = [&](const std::vector<HeadlessHudQuad>& quads) {
+        for (const auto& q : quads) {
+            for (const auto& change : atlasChanges) {
+                if (HeadlessHudSamplesChange(q, change)) {
+                    if (!add(q)) return false;
+                    break;
+                }
+            }
+        }
+        return true;
+    };
+    if (!atlasChanges.empty() && (!addAtlasDependents(before) || !addAtlasDependents(after))) return false;
+
+    std::size_t damageArea = 0u;
+    const std::size_t viewportArea = static_cast<std::size_t>(pkt.viewportWidth) * pkt.viewportHeight;
+    for (std::uint32_t y = 0; y < rows; ++y) {
+        for (std::uint32_t x = 0; x < cols;) {
+            if (!dirtyTiles[y * cols + x]) { ++x; continue; }
+            const auto first = x++;
+            while (x < cols && dirtyTiles[y * cols + x]) ++x;
+            const RectU32 next{
+                first * tileSize, y * tileSize,
+                std::min(x * tileSize, pkt.viewportWidth) - first * tileSize,
+                std::min(tileSize, pkt.viewportHeight - y * tileSize)};
+            damageArea += static_cast<std::size_t>(next.width) * next.height;
+            if (damageArea > viewportArea / 3u) return false;
+            const auto above = std::find_if(out.begin(), out.end(), [&](const RectU32& prior) {
+                return prior.x == next.x && prior.width == next.width && prior.y + prior.height == next.y;
+            });
+            if (above != out.end()) {
+                above->height += next.height;
+            } else {
+                if (out.size() >= 16u) return false;
+                out.push_back(next);
+            }
+        }
+    }
+    return true;
+}
 
 [[nodiscard]] std::uint64_t VisualNodeKey(VisualNodeId id) noexcept {
     return (static_cast<std::uint64_t>(id.generation) << 32u) | static_cast<std::uint64_t>(id.index);
@@ -1237,8 +1417,73 @@ public:
         if (!device_) {
             return;
         }
-        SyncGpuAtlasAndTexturesLocked();
+        std::vector<HeadlessHudAtlasChange> atlasChanges;
+        SyncGpuAtlasAndTexturesLocked(detail::softwareHeadlessCaptureDamage ? &atlasChanges : nullptr);
+        const auto traceDamage = [](const char* mode, const RectU32& rect) {
+            if (detail::softwareHeadlessCaptureDamage && std::getenv("AERO_TRACE_HUD_DAMAGE")) {
+                std::fprintf(stderr, "[AeroHudDamage] %s %u,%u %ux%u\n",
+                    mode, rect.x, rect.y, rect.width, rect.height);
+            }
+        };
+        const bool plainCapture = detail::softwareHeadlessCaptureDamage && cmdCtx.backend == BackendKind::Software &&
+            targetRt.IsValid() && clearMainTarget_ && clearColor_.r == 0.0f && clearColor_.g == 0.0f &&
+            clearColor_.b == 0.0f && clearColor_.a == 0.0f;
+        const bool supportedPacket = plainCapture && CollectHeadlessHudQuads(*pkt, headlessHudCurrentQuads_);
+        const bool eligible = supportedPacket && !HasHeadlessHudExternalTextures(*pkt);
+        const auto gradientRev = resourceStore_ ? resourceStore_->GradientBrushes().Revision() :
+            GradientBrushRegistry::Instance().Revision();
+        if (detail::softwareHeadlessCaptureDamage && std::getenv("AERO_TRACE_HUD_DAMAGE")) {
+            std::fprintf(stderr,
+                "[AeroHudDamage] flags plain=%d pkt=%d eligible=%d textures=%d old=%d off=%zu stencil=%d perspective=%d v=%zu batches=%zu ops=%zu tree=%u dpi=%.2f\n",
+                plainCapture, supportedPacket, eligible, !atlasChanges.empty(), !!headlessHudPreviousPacket_,
+                pkt->offscreenPasses.size(), pkt->hasAnyStencilOps, pkt->hasAnyPerspective3D, pkt->vertices.size(),
+                pkt->mainBatches.size(), pkt->mainPassItems.size(), pkt->sourceTreeId, static_cast<double>(pkt->dpiScale));
+        }
+        std::vector<RectU32> damage;
+        const auto& previous = headlessHudPreviousPacket_;
+        const bool sameTarget = eligible && previous && headlessHudTarget_ == targetRt &&
+            headlessHudDevice_ == device_ && headlessHudGradientRevision_ == gradientRev &&
+            headlessHudResourceStore_ == resourceStore_.get() &&
+            previous->viewportWidth == pkt->viewportWidth && previous->viewportHeight == pkt->viewportHeight &&
+            previous->dpiScale == pkt->dpiScale && previous->outputEncoding == pkt->outputEncoding &&
+            previous->paperWhiteNits == pkt->paperWhiteNits;
+        const bool computed = sameTarget &&
+            ComputeHeadlessHudDamage(headlessHudPreviousQuads_, headlessHudCurrentQuads_, *pkt, atlasChanges, damage);
+        if (eligible) {
+            headlessHudPreviousPacket_ = pkt;
+            headlessHudPreviousQuads_.swap(headlessHudCurrentQuads_);
+            headlessHudTarget_ = targetRt;
+            headlessHudDevice_ = device_;
+            headlessHudGradientRevision_ = gradientRev;
+            headlessHudResourceStore_ = resourceStore_.get();
+        } else {
+            headlessHudPreviousPacket_.reset();
+            headlessHudPreviousQuads_.clear();
+        }
+        if (computed && damage.empty()) {
+            traceDamage("unchanged", {});
+            return;
+        }
+
+        const TextureHandle target = computed ? device_->GetRenderTargetTexture(targetRt) : TextureHandle{};
+        const bool useDamage = target.IsValid();
         UploadPacketGeometryLocked(*pkt);
+        if (useDamage) {
+            // Keep the actual production renderer and clipping rules. Repaint each
+            // disjoint region in original draw order against a transparent clear.
+            traceDamage("partial", damage.front());
+            for (const auto& region : damage) {
+                headlessHudClear_.assign(static_cast<std::size_t>(region.width) * region.height * 4u, 0u);
+                device_->UpdateTextureRegion(target, region, headlessHudClear_.data(), region.width * 4u);
+                device_->BeginOffscreenPass(cmdCtx, targetRt, ClearDesc{clearColor_, false, false});
+                for (const auto& batch : pkt->mainBatches) {
+                    IssuePacketBatchLocked(cmdCtx, *pkt, batch, pkt->viewportWidth, pkt->viewportHeight, &region);
+                }
+                device_->EndOffscreenPass(cmdCtx, targetRt);
+            }
+            return;
+        }
+        traceDamage("full", {});
 
         const std::uint32_t vpW = std::max<std::uint32_t>(1u, pkt->viewportWidth);
         const std::uint32_t vpH = std::max<std::uint32_t>(1u, pkt->viewportHeight);
@@ -2234,13 +2479,32 @@ private:
         return false;
     }
 
-    void SyncGpuAtlasAndTexturesLocked() {
+    bool HasHeadlessHudExternalTextures(const RenderFramePacket& pkt) {
+        if (!resourceStore_) return false;
+        NativeTextureHandle handle{};
+        for (const auto& b : pkt.mainBatches) {
+            if ((b.imageSlotId != 0u && resourceStore_->Images().TryGetExternalTextureHandle(b.imageSlotId, handle)) ||
+                (b.auxImageSlotId != 0u && resourceStore_->Images().TryGetExternalTextureHandle(b.auxImageSlotId, handle))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void SyncGpuAtlasAndTexturesLocked(std::vector<HeadlessHudAtlasChange>* changes = nullptr) {
         std::vector<AtlasDeltaUpload> uploads;
         std::vector<std::uint32_t> released;
         {
             std::lock_guard<std::mutex> lock(packetBuildMutex_);
             uploads.swap(pendingAtlasUploads_);
             released.swap(pendingReleasedSlots_);
+        }
+        if (changes) {
+            changes->reserve(uploads.size() + released.size());
+            for (const auto& up : uploads) {
+                changes->push_back({up.target, up.slotId, up.region, up.fullWidth, up.fullHeight, up.isFullReplace});
+            }
+            for (const auto slot : released) changes->push_back({AtlasUploadTarget::ImageSlot, slot, {}, 0u, 0u, true});
         }
         for (const std::uint32_t relSlot : released) {
             auto it = imageSlotTextures_.find(relSlot);
@@ -2620,7 +2884,8 @@ private:
         const RenderFramePacket& pkt,
         const RenderBatchRecord& batch,
         std::uint32_t vpW,
-        std::uint32_t vpH) {
+        std::uint32_t vpH,
+        const RectU32* damage = nullptr) {
         if (batch.vertexCount == 0u) return;
         RenderBatchCommand cmd{};
         cmd.pipeline = batch.pipeline;
@@ -2657,6 +2922,11 @@ private:
         cmd.blendMode = batch.blendMode;
         cmd.scissorActive = batch.scissorActive;
         cmd.scissorRect = batch.scissorRectPx;
+        if (damage) {
+            cmd.scissorRect = cmd.scissorActive ? IntersectHeadlessHudScissor(cmd.scissorRect, *damage) : *damage;
+            if (cmd.scissorRect.width == 0u || cmd.scissorRect.height == 0u) return;
+            cmd.scissorActive = true;
+        }
         cmd.viewportWidth = static_cast<float>(vpW);
         cmd.viewportHeight = static_cast<float>(vpH);
         cmd.dpiScale = pkt.dpiScale;
@@ -2808,6 +3078,14 @@ private:
     std::mutex packetBuildMutex_;
     AtlasSyncTracker atlasTracker_{};
     std::array<std::shared_ptr<RenderFramePacket>, 4> packetPool_{};
+    std::shared_ptr<const RenderFramePacket> headlessHudPreviousPacket_;
+    std::vector<HeadlessHudQuad> headlessHudPreviousQuads_;
+    std::vector<HeadlessHudQuad> headlessHudCurrentQuads_;
+    std::vector<std::uint8_t> headlessHudClear_;
+    RenderTargetHandle headlessHudTarget_{};
+    IRenderDevice* headlessHudDevice_ = nullptr;
+    std::uint32_t headlessHudGradientRevision_ = 0u;
+    const UIResourceStore* headlessHudResourceStore_ = nullptr;
     std::vector<AtlasDeltaUpload> pendingAtlasUploads_;
     std::vector<std::uint32_t> pendingReleasedSlots_;
     std::shared_ptr<const RenderFramePacket> publishedPacket_;

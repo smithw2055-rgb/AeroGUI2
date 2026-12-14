@@ -989,14 +989,19 @@ public static class XamlReader {
         if (kind == "x:Null" || kind == "Null") { return null; }
         if (kind == "x:Static" || kind == "Static") { return ResolveStaticConstantBox(body); }
         if (kind == "x:Type" || kind == "Type") { return DependencyObject.BoxString(UnwrapTypeSpec(rawExt)); }
-        if (kind == "StaticResource" || kind == "DynamicResource" ||
-            kind == "Loc" || kind == "aero:Loc" || kind == "noesis:Loc") {
+        bool isLoc = kind == "Loc" || XamlStr.EndsWith(kind, ":Loc");
+        if (kind == "StaticResource" || kind == "DynamicResource" || isLoc) {
             string rawKey = body == null ? "" : body.Trim();
-            if (XamlStr.StartsWith(rawKey, "ResourceKey=")) {
+            int eq = isLoc ? XamlStr.FindTopLevelEquals(rawKey) : -1;
+            if (eq >= 0 && rawKey.Substring(0, eq).Trim() == "ResourceKey") {
+                rawKey = rawKey.Substring(eq + 1).Trim();
+            } else if (XamlStr.StartsWith(rawKey, "ResourceKey=")) {
                 rawKey = XamlStr.Unquote(rawKey.Substring(12).Trim());
             }
-            string key = NormalizeResourceKey(rawKey);
-            return ctx != null ? ctx.FindResourceBox(key, targetEl) : null;
+            string key = NormalizeResourceKey(isLoc ? XamlStr.Unquote(rawKey) : rawKey);
+            DependencyObject found = ctx != null ? ctx.FindResourceBox(key, targetEl) : null;
+            if (found == null && isLoc && key.Length > 0) { return DependencyObject.BoxString(key); }
+            return found;
         }
         return DependencyObject.BoxString(rawExt);
     }
@@ -1414,12 +1419,17 @@ public static class XamlReader {
         if (XamlStr.LooksLikeMarkupExtension(rawVal)) {
             string kind = XamlStr.ExtractExtType(rawVal);
             string body = XamlStr.ExtractExtBody(rawVal);
-            if (kind == "DynamicResource" || kind == "Loc" || kind == "aero:Loc" || kind == "noesis:Loc") {
+            bool isLoc = kind == "Loc" || XamlStr.EndsWith(kind, ":Loc");
+            if (kind == "DynamicResource" || isLoc) {
                 string rawKey = body == null ? "" : body.Trim();
-                if (XamlStr.StartsWith(rawKey, "ResourceKey=")) {
+                int eq = isLoc ? XamlStr.FindTopLevelEquals(rawKey) : -1;
+                if (eq >= 0 && rawKey.Substring(0, eq).Trim() == "ResourceKey") {
+                    rawKey = rawKey.Substring(eq + 1).Trim();
+                } else if (XamlStr.StartsWith(rawKey, "ResourceKey=")) {
                     rawKey = XamlStr.Unquote(rawKey.Substring(12).Trim());
                 }
-                el.SetResourceReference(propName, NormalizeResourceKey(rawKey));
+                string key = NormalizeResourceKey(isLoc ? XamlStr.Unquote(rawKey) : rawKey);
+                el.SetResourceReference(propName, isLoc ? ("\nAero.Loc:" + key) : key);
                 return;
             }
             if (HasDynRes(el)) { el.ClearResourceReference(propName); }

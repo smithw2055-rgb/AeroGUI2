@@ -157,6 +157,7 @@ int aero_wasm_step_frame(float dtSeconds, int forceRender) {
         !gHost->DesktopHost().CanSleepIdle();
 
     if (!needsWork) {
+        gHost->ServiceIdleUiGc();
         return 0;
     }
 

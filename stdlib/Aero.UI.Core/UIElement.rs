@@ -998,8 +998,20 @@ public partial class UIElement : DependencyObject {
 
     public string GetResourceReferenceKey(string propName) {
         if (propName == null || _rare == null || _rare.DynResProps == null) { return ""; }
+        // Trigger restore needs the opaque stored key; ordinary callers see
+        // the resource key without the internal reference-kind marker.
+        string rawPrefix = "\nAero.RawRef:";
+        bool raw = propName.Length >= rawPrefix.Length && propName.Substring(0, rawPrefix.Length) == rawPrefix;
+        if (raw) { propName = propName.Substring(rawPrefix.Length); }
         for (int i = 0; i < _rare.DynResProps.Length; i += 1) {
-            if (_rare.DynResProps[i] == propName) { return _rare.DynResKeys[i]; }
+            if (_rare.DynResProps[i] == propName) {
+                string key = _rare.DynResKeys[i];
+                string locPrefix = "\nAero.Loc:";
+                if (!raw && key.Length >= locPrefix.Length && key.Substring(0, locPrefix.Length) == locPrefix) {
+                    return key.Substring(locPrefix.Length);
+                }
+                return key;
+            }
         }
         return "";
     }
@@ -1017,7 +1029,18 @@ public partial class UIElement : DependencyObject {
 
     private void ApplyDynamicResourceAt(int idx) {
         if (_rare == null || _rare.DynResKeys == null || _rare.DynResProps == null || idx < 0 || idx >= _rare.DynResProps.Length) { return; }
-        DependencyObject res = FindResourceBox(_rare.DynResKeys[idx]);
+        string key = _rare.DynResKeys[idx];
+        // Reuse existing reference storage to keep packaged XAML type descriptors
+        // compatible. The leading newline is not a normalized XAML resource key.
+        string locPrefix = "\nAero.Loc:";
+        bool loc = key.Length >= locPrefix.Length && key.Substring(0, locPrefix.Length) == locPrefix;
+        if (loc) { key = key.Substring(locPrefix.Length); }
+        DependencyObject res = FindResourceBox(key);
+        if (res == null && key.Length > 0 && loc) {
+            // Keep a missing translation visible, and retry the live resource on
+            // later dictionary refreshes rather than replacing the reference.
+            res = DependencyObject.BoxString(key);
+        }
         if (res != null) {
             SetPropertyValue(_rare.DynResProps[idx], res);
         }

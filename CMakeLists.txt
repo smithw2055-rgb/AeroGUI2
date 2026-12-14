@@ -568,6 +568,8 @@ if(EMSCRIPTEN)
         SUFFIX ".js"
     )
     target_link_options(aero-wasm-runner PRIVATE
+        # LLVM LTO can introduce ldexpl after libc archive resolution.
+        "-Wl,-u,scalbnl"
         "-sMODULARIZE=1"
         "-sEXPORT_NAME=createAeroWasmModule"
         "-sEXPORTED_RUNTIME_METHODS=cwrap,ccall,UTF8ToString,HEAPU8"

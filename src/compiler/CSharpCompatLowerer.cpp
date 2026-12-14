@@ -672,6 +672,13 @@ struct CompatToken final {
 std::string LowerCSharpCompatSyntax(
     std::string_view source,
     const std::unordered_set<std::string>* availableModules) {
+    return LowerCSharpCompatSyntax(source, availableModules, false);
+}
+
+std::string LowerCSharpCompatSyntax(
+    std::string_view source,
+    const std::unordered_set<std::string>* availableModules,
+    bool preserveSourceLines) {
     const std::string normalized = StripBomAndCr(source);
     const std::string preprocessed = PreprocessDirectives(normalized);
     std::vector<CompatToken> tokens = TokenizeCSharp(preprocessed);
@@ -1006,6 +1013,13 @@ std::string LowerCSharpCompatSyntax(
 
     if (header.empty()) {
         return body;
+    }
+    if (preserveSourceLines) {
+        // Imports may be hoisted or synthesized. Keep the declaration body at
+        // its original line by placing the generated header in the first slot
+        // and retaining every newline removed from the original header trivia.
+        std::replace(header.begin(), header.end(), '\n', ' ');
+        header.append(trimStart, '\n');
     }
     return header + body.substr(trimStart);
 }

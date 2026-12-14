@@ -46,6 +46,8 @@ struct AeroAppHostConfig {
     bool headless = true;
     bool preferSoftwareRasterizer = false;
     bool enableHighDpi = false;
+    // Editor opt-in. Game/simulation hosts keep their existing GC policy.
+    bool deferInteractiveUiPoolSweep = false;
     float dpiScale = 0.0f;
     bool optimizeBytecode = false;
     bool enableStencilJit = false;
@@ -220,6 +222,8 @@ public:
 
     // Frame pipeline & headless capture
     void StepFrame(float dtSeconds = 0.016f, bool forceRenderSync = false);
+    // Call after a quiet event-pump interval with no pending input or rendering.
+    void ServiceIdleUiGc();
     void Tick(float dtSeconds);
 
     [[nodiscard]] bool RenderHeadlessRgba(
@@ -433,6 +437,8 @@ private:
     SimTickCallback simTickCallback_{};
     std::unordered_map<std::uint64_t, std::pair<float, float>> lastCanvasDrawSizes_;
     std::uint64_t lastGcDestroyedNodes_ = 0u;
+    std::chrono::steady_clock::time_point nextIdleUiPoolSweep_{};
+    bool idleUiTrimPending_ = false;
     std::size_t lastLazyCompiledCount_ = 0u;
     std::uint32_t idleLazyFrames_ = 0u;
     std::vector<PlayedSoundRecord> playedSounds_;

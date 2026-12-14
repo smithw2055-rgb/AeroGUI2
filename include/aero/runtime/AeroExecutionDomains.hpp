@@ -260,6 +260,8 @@ public:
         realscript::runtime::Value& outResult,
         realscript::runtime::RuntimeError& outError)>;
 
+    // Opt-in interpreter debugger for the preview's presentation domain.
+    void setUiDebugger(std::shared_ptr<realscript::debug::RuntimeDebugHook> debugger);
     void setDesktopJitInvoker(DesktopJitInvokerFn invoker);
     void clearDesktopJitInvoker() noexcept;
     [[nodiscard]] bool hasDesktopJitInvoker() const noexcept;
@@ -493,6 +495,7 @@ private:
     UiTaskId nextUiTaskId_ = 1;
     std::vector<std::unique_ptr<UiAsyncTaskFrame>> uiTasks_;
     std::unordered_set<std::uint64_t> cancelledControlKeys_;
+    std::shared_ptr<realscript::debug::RuntimeDebugHook> uiDebugger_{};
     std::shared_ptr<const DesktopJitInvokerFn> desktopJitInvoker_{};
     std::atomic<bool> hasDesktopJitInvoker_{false};
     mutable std::atomic<bool> hasSimCommands_{false};
