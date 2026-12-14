@@ -991,7 +991,7 @@ void XamlEmitter::EmitApplicationRoot(
     out << "{\n";
     out << initBody.str();
     Indent(out, 1);
-    out << "}\n}\n";
+    out << "}\n" << viewHelpers_.str() << "}\n";
 }
 
 void XamlEmitter::EmitPartialViewRoot(
@@ -1028,7 +1028,7 @@ void XamlEmitter::EmitPartialViewRoot(
     out << "{\n";
     out << initBody.str();
     Indent(out, 1);
-    out << "}\n}\n";
+    out << "}\n" << viewHelpers_.str() << "}\n";
 }
 
 void XamlEmitter::EmitStandaloneViewFactory(
@@ -1092,7 +1092,7 @@ void XamlEmitter::EmitStandaloneViewFactory(
     out << "{\n";
     out << initBody.str();
     Indent(out, 1);
-    out << "}\n}\n";
+    out << "}\n" << viewHelpers_.str() << "}\n";
 }
 
 [[nodiscard]] std::string XamlEmitter::EmitStyle(

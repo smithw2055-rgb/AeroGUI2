@@ -586,10 +586,34 @@ void XamlEmitter::EmitGradientStops(
     }
     if (node.localName == "TransformGroup") {
         const std::string tg = FreshVar("tg");
-        Indent(out, indent);
-        out << "var " << tg << " = new TransformGroup();\n";
         const XamlNode* childProp = node.FindPropertyElement("TransformGroup", "Children");
         const auto& items = (childProp != nullptr) ? childProp->children : node.children;
+        // Reuse construction code, never the mutable transforms. The ordered
+        // type sequence is sufficient only for children without properties.
+        if (inPartialClass_ && items.size() > 1 && std::all_of(items.begin(), items.end(), [](const auto& item) {
+                return item && item->attributes.empty() && item->children.empty() &&
+                    (item->localName == "ScaleTransform" || item->localName == "SkewTransform" ||
+                     item->localName == "RotateTransform" || item->localName == "TranslateTransform");
+            })) {
+            std::string key;
+            for (const auto& item : items) { key += item->localName + ";"; }
+            auto [it, inserted] = transformFactories_.try_emplace(key);
+            if (inserted) {
+                it->second = FreshVar("__CreateTransforms");
+                viewHelpers_ << "    private static TransformGroup " << it->second << "()\n    {\n"
+                             << "        var group = new TransformGroup();\n";
+                for (const auto& item : items) {
+                    const auto sub = EmitTransformObject(*item, viewHelpers_, 2, {}, {}, {}, {});
+                    viewHelpers_ << "        group.Add(" << sub << ");\n";
+                }
+                viewHelpers_ << "        return group;\n    }\n";
+            }
+            Indent(out, indent);
+            out << "var " << tg << " = " << shortClassName_ << "." << it->second << "();\n";
+            return tg;
+        }
+        Indent(out, indent);
+        out << "var " << tg << " = new TransformGroup();\n";
         for (const auto& item : items) {
             const std::string sub = EmitTransformObject(
                 *item, out, indent, hostUiVar, xDataType, dictVar, transformPropPrefix);
@@ -1429,6 +1453,22 @@ void XamlEmitter::EmitStoryboardTimelines(
                         }
                         ExtractEasingNodeParams(en, kfP0, kfP1, kfMask);
                     }
+                    prevTime = kt;
+                    prevVal = val;
+                    if (inPartialClass_ && kfCount > 2 && !hasKfBind && kfMask == 0 &&
+                        kfP0 == 0.0f && kfP1 == 0.0f) {
+                        if (!emittedKeyFrameHelper_) {
+                            emittedKeyFrameHelper_ = true;
+                            viewHelpers_ << "    private static void __AddEasingKeyFrame(DoubleAnimationUsingKeyFrames anim, "
+                                            "float value, float timeSec, int kind, int mode)\n    {\n"
+                                            "        anim.AddKeyFrame(new EasingDoubleKeyFrame(value, timeSec, "
+                                            "Storyboard.IntToEasingKind(kind), Storyboard.IntToEasingMode(mode)));\n    }\n";
+                        }
+                        Indent(out, indent);
+                        out << shortClassName_ << ".__AddEasingKeyFrame(" << dakfVar << ", " << FormatFloatLiteral(val)
+                            << ", " << FormatFloatLiteral(kt) << ", " << kfEase << ", " << kfMode << ");\n";
+                        continue;
+                    }
                     const std::string kfVar = FreshVar("dkf");
                     Indent(out, indent);
                     out << "var " << kfVar << " = new EasingDoubleKeyFrame("
@@ -1451,8 +1491,6 @@ void XamlEmitter::EmitStoryboardTimelines(
                     }
                     Indent(out, indent);
                     out << dakfVar << ".AddKeyFrame(" << kfVar << ");\n";
-                    prevTime = kt;
-                    prevVal = val;
                 }
                 Indent(out, indent);
                 out << sbVar << ".Add(" << dakfVar << ");\n";

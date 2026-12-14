@@ -334,11 +334,11 @@ public class TimelineAnimation : DependencyObject {
         if (dest == null) { return false; }
         if (animProp == "Canvas.Left" || animProp == "Canvas.Top") { return true; }
         if (dest.HasUiFlag(16384)) { return true; }
-        if (!(dest._ownBindingsBox is ElementBindingList)) {
+        if (dest._ownBindings == null) {
             return false;
         }
         string selfName = dest.Name;
-        BindingEntry[] items = (dest._ownBindingsBox as ElementBindingList).Items;
+        BindingEntry[] items = dest._ownBindings;
         for (int i = 0; i < items.Length; i += 1) {
             BindingEntry e = items[i];
             if (e == null) { continue; }

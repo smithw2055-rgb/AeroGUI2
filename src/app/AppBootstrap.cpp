@@ -1,5 +1,8 @@
 #include "aero/app/AppBootstrap.hpp"
 
+#include "aero/app/StartupProfile.hpp"
+
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -181,6 +184,32 @@ double QueryPrivateUsageMb() noexcept {
 #else
     return QueryWorkingSetMb();
 #endif
+}
+
+void BeginStartupProfile(std::chrono::steady_clock::time_point start) {
+    static thread_local std::chrono::steady_clock::time_point previous;
+    previous = start;
+    startup::onStage = [](const char* name) {
+        const auto now = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(now - previous).count();
+#if defined(_WIN32)
+        PROCESS_MEMORY_COUNTERS_EX counters{};
+        GetProcessMemoryInfo(GetCurrentProcess(),
+            reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+        constexpr double mib = 1024.0 * 1024.0;
+        std::printf("[STARTUP] stage=%s ms=%.2f rss_mb=%.2f private_mb=%.2f peak_rss_mb=%.2f\n",
+            name, ms, counters.WorkingSetSize / mib, counters.PrivateUsage / mib,
+            counters.PeakWorkingSetSize / mib);
+#else
+        std::printf("[STARTUP] stage=%s ms=%.2f rss_mb=%.2f\n", name, ms, QueryWorkingSetMb());
+#endif
+        previous = std::chrono::steady_clock::now();
+    };
+}
+
+void EndStartupProfile() {
+    startup::Mark("output");
+    startup::onStage = nullptr;
 }
 
 bool ReadUtf8TextFile(const std::filesystem::path& path, std::string& outText) {

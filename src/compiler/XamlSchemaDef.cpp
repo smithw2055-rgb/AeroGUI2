@@ -90,14 +90,14 @@ void XamlSemanticSchema::IngestPrecompiledModule(
     const realscript::compiler::PrecompiledModuleFrontend& mod) {
     namespace rs_sem = realscript::semantic;
     finalized_ = false;
-    for (const auto& ts : mod.types) {
+    auto registerEnum = [&](const rs_sem::TypeSymbol& ts) {
         if (ts.kind == rs_sem::TypeKind::Enum && !ts.name.empty()) {
             enumTypeNames_.insert(ts.name);
         }
-    }
-    for (const auto& ts : mod.types) {
+    };
+    auto ingestMembers = [&](const rs_sem::TypeSymbol& ts) {
         if (ts.name.empty() || ts.delegateType || ts.interfaceType) {
-            continue;
+            return;
         }
         auto& info = types_[ts.name];
         if (!ts.moduleName.empty()) info.moduleName = ts.moduleName;
@@ -105,7 +105,7 @@ void XamlSemanticSchema::IngestPrecompiledModule(
         info.name = ts.name;
         if (ts.kind == rs_sem::TypeKind::Enum) {
             info.isEnum = true;
-            continue;
+            return;
         }
         if (!ts.baseTypeName.empty()) {
             info.baseTypeName = StripTypeNamespace(ts.baseTypeName);
@@ -153,6 +153,21 @@ void XamlSemanticSchema::IngestPrecompiledModule(
                 info.attachedSetters[pName] = std::move(asi);
             }
         }
+    };
+    // A lazy frontend owns the symbols. Keep references across the enum and
+    // member passes instead of deep-copying inherited methods and properties.
+    if (mod.types.empty() && mod.typeLayer) {
+        std::vector<rs_sem::SharedTypeRef> symbols;
+        symbols.reserve(mod.typeLayer->entryCount());
+        mod.typeLayer->forEachType([&](const rs_sem::SharedTypeRef& ref) {
+            if (!ref) return;
+            registerEnum(*ref);
+            symbols.push_back(ref);
+        });
+        for (const auto& ref : symbols) ingestMembers(*ref);
+    } else {
+        for (const auto& type : mod.types) registerEnum(type);
+        for (const auto& type : mod.types) ingestMembers(type);
     }
 
     for (const auto& attr : mod.nativeAttributes) {

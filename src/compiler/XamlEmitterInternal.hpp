@@ -193,6 +193,9 @@ private:
     std::string shortClassName_;
     std::string rootClassName_;
     std::set<std::string> extraImports_;
+    std::ostringstream viewHelpers_;
+    std::unordered_map<std::string, std::string> transformFactories_;
+    bool emittedKeyFrameHelper_ = false;
     std::vector<std::pair<std::string, std::string>> namedFields_; // (fieldName, typeName)
     std::unordered_set<std::string> seenFieldNames_;
     std::unordered_map<std::string, std::string> prefixToNamespace_;

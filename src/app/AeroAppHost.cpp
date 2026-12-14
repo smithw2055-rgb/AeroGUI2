@@ -1,3 +1,4 @@
+#include "aero/core/StartupTrace.hpp"
 #include "aero/app/AeroAppHost.hpp"
 #include "aero/visual/UnifiedMotionRuntime.hpp"
 #include "aero/app/AppBootstrap.hpp"
@@ -1115,9 +1116,11 @@ bool AeroAppHost::LoadProgramImageInternal(
 
     programImage_ = std::move(image);
     preferredEntryClass_ = std::string(preferredEntryClass);
+    startup::Mark("program_setup");
     domains_.registerProgramObservableMetadata(*programImage_);
 
     domains_.clearDesktopJitInvoker();
+    startup::Mark("metadata");
     interpreter_ = std::make_unique<Interpreter>(programImage_, domains_.uiHeapPtr());
     domains_.attachInterpreter(*interpreter_, DomainKind::UiPresentation);
 
@@ -1143,6 +1146,7 @@ bool AeroAppHost::LoadProgramImageInternal(
     }
 
     ResolveDispatchSymbols();
+    startup::Mark("interpreter_bindings");
     logTrace("LoadProgramImage: bindings & symbols ready");
 
     std::string entryHint(entryClassOrFn);
@@ -1152,9 +1156,11 @@ bool AeroAppHost::LoadProgramImageInternal(
     if (!InstantiateAndMountEntry(entryHint)) {
         return false;
     }
+    startup::Mark("mount_finish");
     logTrace("LoadProgramImage: mounted entry, stepping initial frame");
 
     StepFrame(0.0f, true);
+    startup::Mark("initial_step");
     ZeroCopyGpuStream::ReleaseTransientPools();
     if (programImage_) {
         programImage_->releaseTransientLazyCaches();
@@ -1168,6 +1174,7 @@ bool AeroAppHost::LoadProgramImageInternal(
     (void)_heapmin();
     (void)HeapCompact(GetProcessHeap(), 0u);
 #endif
+    startup::Mark("gc_trim");
     if (trace) {
         const VisualNode* rn = world_.GetNode(world_.Root());
         const Rect r = rn ? rn->layout.layoutRect : Rect{};
@@ -1905,6 +1912,7 @@ bool AeroAppHost::MountScriptRootObject(ObjectRef candidate) {
             std::fflush(stderr);
         }
     };
+    startup::Mark("entry_ctor");
     logTrace("MountScriptRootObject: start");
 
     rootObject_ = uiRoot;
@@ -1949,6 +1957,7 @@ bool AeroAppHost::MountScriptRootObject(ObjectRef candidate) {
         deferredLoadSym = loadSym;
     }
 
+    startup::Mark("templates");
     logTrace("MountScriptRootObject: reading __nativeHandle");
     // Bind native root handle to VisualWorld::SetRoot
     UnifiedValue handleVal{};
@@ -1985,16 +1994,21 @@ bool AeroAppHost::MountScriptRootObject(ObjectRef candidate) {
             initW = static_cast<float>(windowHost_.Width()) / dpi;
             initH = static_cast<float>(windowHost_.Height()) / dpi;
         }
+        startup::Mark("root_setup");
         for (int pass = 0; pass < 3; ++pass) {
             world_.UpdateLayout(initW, initH);
+            startup::Mark("layout");
             FlushBindings();
+            startup::Mark("bindings");
             if (world_.FlushTrackB() == 0u && !world_.HasLayoutOrTransformDirty()) {
                 break;
             }
         }
         if (world_.HasLayoutOrTransformDirty()) {
             world_.UpdateLayout(initW, initH);
+            startup::Mark("layout");
             FlushBindings();
+            startup::Mark("bindings");
         }
 
         bool invokedShow = false;
@@ -2008,8 +2022,11 @@ bool AeroAppHost::MountScriptRootObject(ObjectRef candidate) {
             const UnifiedValue loadArgs[1]{UnifiedValue{rootObject_}};
             (void)InvokeSymbol(deferredLoadSym, rs_rt::ValueSpan{loadArgs, 1u}, nullptr, DomainKind::UiPresentation);
         }
+        startup::Mark("show_loaded");
         world_.UpdateLayout(initW, initH);
+        startup::Mark("post_load_layout");
         FlushBindings();
+        startup::Mark("post_load_bindings");
     } else if (deferredShowSym != 0u) {
         logTrace("MountScriptRootObject: invoking Show without visual root");
         const UnifiedValue showArgs[1]{UnifiedValue{rootObject_}};
@@ -2674,6 +2691,7 @@ bool AeroAppHost::RenderHeadlessRgba(
         (windowHost_.IsInitialized() &&
          (windowHost_.Width() != width || windowHost_.Height() != height));
     StepFrame(0.0f, mustForce);
+    startup::Mark("capture_sync");
     if (windowHost_.IsInitialized() &&
         windowHost_.Width() == width &&
         windowHost_.Height() == height) {

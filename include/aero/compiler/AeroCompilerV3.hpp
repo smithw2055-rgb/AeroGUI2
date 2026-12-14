@@ -110,6 +110,7 @@ struct AeroV3CompileResult {
     AeroV3AotCppOutput aotCpp;
     bool usedStdlibCache = false;
     bool usedStdlibDll = false;
+    bool usedProgramCache = false;
     double stdlibDllLoadMs = 0.0;
     double compileFrontendAndMirMs = 0.0;
     double linkMs = 0.0;

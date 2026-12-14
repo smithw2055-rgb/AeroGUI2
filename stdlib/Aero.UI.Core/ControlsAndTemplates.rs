@@ -374,7 +374,7 @@ public class Control : FrameworkElement {
     private void SyncTemplatePresentersOnly(UIElement rootNode) {
         if (rootNode == null) { return; }
         UIElement self = this;
-        var q = new UIElement[0];
+        UIElement[] q = UIElement.RentTraversalQueue();
         q.Push(rootNode);
         int idx = 0;
         while (idx < q.Length) {
@@ -388,13 +388,15 @@ public class Control : FrameworkElement {
             if (node.IsItemsPresenterBoundary() && node.TemplatedParent == self) {
                 continue;
             }
-            for (int i = 0; i < node.ChildCount(); i += 1) {
-                UIElement ch = node.ChildAt(i);
+            if (node._children == null) { continue; }
+            for (int i = 0; i < node._children.Length; i += 1) {
+                UIElement ch = node._children[i];
                 if (ch != null && IsOwnedByTemplateChain(ch, self)) {
                     q.Push(ch);
                 }
             }
         }
+        UIElement.ReturnTraversalQueue(q);
     }
 
     private void PropagateTypography(UIElement rootNode) {
@@ -565,7 +567,7 @@ public class Control : FrameworkElement {
     private static void MarkTemplateOwner(UIElement rootEl, Control owner) {
         if (rootEl == null || owner == null) { return; }
         UIElement ownerEl = owner;
-        var q = new UIElement[0];
+        UIElement[] q = UIElement.RentTraversalQueue();
         q.Push(rootEl);
         int idx = 0;
         while (idx < q.Length) {
@@ -574,8 +576,8 @@ public class Control : FrameworkElement {
             if (el == null) { continue; }
             if (el.TemplatedParent == null) { el.SetTemplatedParentDirect(ownerEl); }
             if (el is ContentPresenter || el.TemplatedParent != ownerEl) { continue; }
-            for (int i = 0; i < el.ChildCount(); i += 1) {
-                q.Push(el.ChildAt(i));
+            if (el._children != null) {
+                for (int i = 0; i < el._children.Length; i += 1) { q.Push(el._children[i]); }
             }
             if (el is ContentControl && el.TemplatedParent == ownerEl) {
                 DependencyObject cb = (el as ContentControl).ContentBox;
@@ -588,6 +590,7 @@ public class Control : FrameworkElement {
                 }
             }
         }
+        UIElement.ReturnTraversalQueue(q);
     }
 
     protected override void OnLoaded() {

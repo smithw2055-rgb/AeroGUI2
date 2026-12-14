@@ -299,7 +299,7 @@ public partial class UIElement : DependencyObject {
             _ancestorChainEpoch = _ancestorChainEpoch >= 1000000000 ? 1 : (_ancestorChainEpoch + 1);
             return;
         }
-        var q = new UIElement[0];
+        UIElement[] q = RentTraversalQueue();
         q.Push(this);
         int qi = 0;
         while (qi < q.Length) {
@@ -319,6 +319,7 @@ public partial class UIElement : DependencyObject {
                 }
             }
         }
+        ReturnTraversalQueue(q);
     }
 
     public bool IsInsideClosedPopup() {
@@ -397,8 +398,8 @@ public partial class UIElement : DependencyObject {
     private DependencyObject _inheritedDataContext;
     private UIElement _templatedParent;
     private UIElement _parent;
-    private UIElement[] _children;
-    internal DependencyObject _ownBindingsBox;
+    internal UIElement[] _children;
+    internal BindingEntry[] _ownBindings;
 
     private Style _style;
 
@@ -675,19 +676,19 @@ public partial class UIElement : DependencyObject {
     }
     protected void NotifyBoundPropertyChanged(string propName, DependencyObject boxedValue) {
         BumpPropEpoch();
-        if (_ownBindingsBox != null) {
+        if (_ownBindings != null) {
             BindingEngine.NotifyTargetPropertyChanged(this, propName, boxedValue);
         }
     }
     protected void NotifyBoundFloatChanged(string propName, float val) {
         BumpPropEpoch();
-        if (_ownBindingsBox != null) {
+        if (_ownBindings != null) {
             BindingEngine.NotifyTargetPropertyChanged(this, propName, DependencyObject.BoxFloat(val));
         }
     }
     protected void NotifyBoundIntChanged(string propName, int val) {
         BumpPropEpoch();
-        if (_ownBindingsBox != null) {
+        if (_ownBindings != null) {
             BindingEngine.NotifyTargetPropertyChanged(this, propName, DependencyObject.BoxInt(val));
         }
     }
@@ -818,46 +819,41 @@ public partial class UIElement : DependencyObject {
         PropagateDataContextToSubtree(oldBox);
     }
 
-    private static void PropagateDataContextQueue(UIElement startNode, DependencyObject dcBox, bool includeStart) {
-        if (startNode == null) { return; }
-        if (!includeStart && (startNode._children == null || startNode._children.Length == 0)) { return; }
-        var els = new UIElement[0];
+    private bool ApplyInheritedDataContext(DependencyObject parentDc) {
+        DependencyObject oldBox = _inheritedDataContext;
+        if (oldBox == parentDc) { return false; }
+        _inheritedDataContext = parentDc;
+        if (_explicitDataContext != null) { return false; }
+        BumpPropEpoch();
+        RaiseDataContextChangedBoxes(oldBox, parentDc);
+        return true;
+    }
+
+    private void PropagateDataContextQueue(DependencyObject dcBox) {
+        if (_children == null || _children.Length == 0) { return; }
+        UIElement[] els = RentTraversalQueue();
         var dcs = new DependencyObject[0];
-        if (includeStart) {
-            els.Push(startNode);
+        for (int i = 0; i < _children.Length; i += 1) {
+            els.Push(_children[i]);
             dcs.Push(dcBox);
-        } else if (startNode._children != null) {
-            for (int i = 0; i < startNode._children.Length; i += 1) {
-                els.Push(startNode._children[i]);
-                dcs.Push(dcBox);
-            }
         }
-        int idx = 0;
-        while (idx < els.Length) {
+        for (int idx = 0; idx < els.Length; idx += 1) {
             UIElement cur = els[idx];
-            DependencyObject parentDc = dcs[idx];
-            idx += 1;
-            if (cur == null) { continue; }
-            if (cur._explicitDataContext != null) {
-                cur._inheritedDataContext = parentDc;
-                continue;
-            }
-            DependencyObject oldBox = cur._inheritedDataContext;
-            if (oldBox == parentDc) { continue; }
-            cur._inheritedDataContext = parentDc;
-            cur.BumpPropEpoch();
-            cur.RaiseDataContextChangedBoxes(oldBox, parentDc);
-            if (cur._children == null) { continue; }
+            if (cur == null || !cur.ApplyInheritedDataContext(dcs[idx]) || cur._children == null) { continue; }
             DependencyObject eff = cur.EffectiveDataContextBox();
             for (int i = 0; i < cur._children.Length; i += 1) {
                 els.Push(cur._children[i]);
                 dcs.Push(eff);
             }
         }
+        ReturnTraversalQueue(els);
     }
 
     internal void ReceiveInheritedDataContext(DependencyObject parentDc) {
-        PropagateDataContextQueue(this, parentDc, true);
+        if (ApplyInheritedDataContext(parentDc) && _children != null) {
+            // A change handler can replace the context or attach children.
+            PropagateDataContextQueue(EffectiveDataContextBox());
+        }
     }
 
     public DependencyObject EffectiveDataContextBox() {
@@ -874,7 +870,7 @@ public partial class UIElement : DependencyObject {
         _dataContextEpoch = _dataContextEpoch >= 1000000000 ? 1 : (_dataContextEpoch + 1);
         DependencyObject eff = EffectiveDataContextBox();
         RaiseDataContextChangedBoxes(oldBox, eff);
-        PropagateDataContextQueue(this, eff, false);
+        PropagateDataContextQueue(eff);
     }
 
     private void RaiseDataContextChangedBoxes(DependencyObject oldBox, DependencyObject newBox) {
@@ -968,6 +964,10 @@ public partial class UIElement : DependencyObject {
         return false;
     }
 
+    // Monotonic within the UI domain. Once a reference exists, keep the normal
+    // refresh path even after removal, reparenting or template recycling.
+    private static bool _hasDynamicResourceReferences = false;
+
     public void SetResourceReference(string propName, string resourceKey) {
         if (propName == null || resourceKey == null) { return; }
         if (!HasUiFlag(64) && !HasUiFlag(256)) {
@@ -975,6 +975,7 @@ public partial class UIElement : DependencyObject {
         }
         UIElementRareData r = EnsureRare();
         if (r.DynResProps == null) {
+            _hasDynamicResourceReferences = true;
             r.DynResProps = new string[0];
             r.DynResKeys = new string[0];
         }
@@ -1047,6 +1048,7 @@ public partial class UIElement : DependencyObject {
     }
 
     public void RefreshDynamicResourcesRecursive() {
+        if (!_hasDynamicResourceReferences) { return; }
         int mutEp = ResourceDictionary._globalMutationEpoch;
         if (_children == null || _children.Length == 0) {
             if (!_isDisposedTree && _rare != null && _rare.DynResProps != null) {
@@ -1088,7 +1090,8 @@ public partial class UIElement : DependencyObject {
 
     public void ApplyStyleInternal() {
         if (HasUiFlag(64) || _isDisposedTree) { return; }
-        SetUiFlag(64, true);
+        // The reentrancy guard has already established that this bit is clear.
+        _uiFlags += 64;
         Style active = _style;
         if (active == null) {
             string tn = GetTypeName();
@@ -1116,7 +1119,24 @@ public partial class UIElement : DependencyObject {
                 OnStyleApplied(active);
             }
         }
-        SetUiFlag(64, false);
+        _uiFlags -= 64;
+    }
+
+    // A callback may start another traversal. Only idle queues can be shared.
+    private static UIElement[] _spareTraversalQueue;
+
+    internal static UIElement[] RentTraversalQueue() {
+        UIElement[] q = _spareTraversalQueue;
+        if (q == null) { return new UIElement[0]; }
+        _spareTraversalQueue = null;
+        return q;
+    }
+
+    internal static void ReturnTraversalQueue(UIElement[] q) {
+        if (_spareTraversalQueue == null && q.Length <= 1024) {
+            q.Clear();
+            _spareTraversalQueue = q;
+        }
     }
 
     public void ApplyStyleSubtree() {
@@ -1124,28 +1144,28 @@ public partial class UIElement : DependencyObject {
             if (!_isDisposedTree && (_style == null || _style != _appliedStyle)) { ApplyStyleInternal(); }
             return;
         }
-        var q = new UIElement[0];
+        UIElement[] q = RentTraversalQueue();
         q.Push(this);
         int idx = 0;
         while (idx < q.Length) {
             UIElement cur = q[idx];
             idx += 1;
             if (cur == null || cur._isDisposedTree) { continue; }
-            UIElement prevTpl = (cur is Control) ? (cur as Control).TemplateRoot() : null;
+            Control ctrl = cur as Control;
+            UIElement prevTpl = ctrl != null ? ctrl.TemplateRoot() : null;
             if (cur._style == null || cur._style != cur._appliedStyle) {
                 cur.ApplyStyleInternal();
             }
-            if (!cur._isDisposedTree && cur is Control) {
-                Control ctrl = cur as Control;
+            if (!cur._isDisposedTree && ctrl != null) {
                 if (!ctrl.IsTemplateApplied() && !ctrl.ShouldDeferTemplateExpansion() &&
                     (ctrl.Template != null || ctrl.TemplatedParent != null)) {
                     ctrl.ApplyTemplate();
                 }
             }
             if (cur._isDisposedTree) { continue; }
-            UIElement nextTpl = (cur is Control) ? (cur as Control).TemplateRoot() : null;
-            if (cur != this && cur.IsClosedPopupBoundary()) { continue; }
+            UIElement nextTpl = ctrl != null ? ctrl.TemplateRoot() : null;
             if (cur._children != null) {
+                if (cur != this && cur.IsClosedPopupBoundary()) { continue; }
                 int preCount = cur._children.Length;
                 for (int i = 0; i < preCount; i += 1) {
                     UIElement ch = cur._children[i];
@@ -1154,6 +1174,7 @@ public partial class UIElement : DependencyObject {
                 }
             }
         }
+        ReturnTraversalQueue(q);
     }
 
     public void ApplyTemplateSubtree() {
@@ -1163,7 +1184,7 @@ public partial class UIElement : DependencyObject {
             }
             return;
         }
-        var q = new UIElement[0];
+        UIElement[] q = RentTraversalQueue();
         q.Push(this);
         int idx = 0;
         while (idx < q.Length) {
@@ -1179,13 +1200,14 @@ public partial class UIElement : DependencyObject {
                 if (!ctrl.IsTemplateApplied() && !ctrl.ShouldDeferTemplateExpansion()) { ctrl.ApplyTemplate(); }
             }
             if (cur._isDisposedTree) { continue; }
-            if (cur != this && cur.IsClosedPopupBoundary()) { continue; }
             if (cur._children != null) {
+                if (cur != this && cur.IsClosedPopupBoundary()) { continue; }
                 for (int i = 0; i < cur._children.Length; i += 1) {
                     q.Push(cur._children[i]);
                 }
             }
         }
+        ReturnTraversalQueue(q);
     }
 
     // ---- Layout & Geometry Properties ----
@@ -1255,7 +1277,7 @@ public partial class UIElement : DependencyObject {
     }
     private void NotifyNativeThickness(string prop, float l, float t, float r, float b) {
         BumpPropEpoch();
-        if (_ownBindingsBox != null) {
+        if (_ownBindings != null) {
             DependencyObject box = (l == 0.0f && t == 0.0f && r == 0.0f && b == 0.0f)
                 ? Thickness.SharedZero()
                 : new Thickness(l, t, r, b);
@@ -1281,7 +1303,7 @@ public partial class UIElement : DependencyObject {
         if (_hasNative) { Visual_SetCornerRadius(__nativeHandle, tl, tr, br, bl); }
         OnBoxAppearanceChanged();
         BumpPropEpoch();
-        if (_ownBindingsBox != null) {
+        if (_ownBindings != null) {
             DependencyObject box = (tl == 0.0f && tr == 0.0f && br == 0.0f && bl == 0.0f)
                 ? CornerRadius.SharedZero()
                 : new CornerRadius(tl, tr, br, bl);
@@ -1292,7 +1314,7 @@ public partial class UIElement : DependencyObject {
         SetUiFlag(512, true);
         if (_hasNative) { Visual_SetTransformOrigin(__nativeHandle, x, y); }
         BumpPropEpoch();
-        if (_ownBindingsBox != null) {
+        if (_ownBindings != null) {
             DependencyObject box = (Math.Absf(x - 0.5f) <= 0.00001f && Math.Absf(y - 0.5f) <= 0.00001f)
                 ? Point.SharedCenter()
                 : new Point(x, y);
@@ -1480,6 +1502,8 @@ public partial class UIElement : DependencyObject {
     }
     private void ResolveXYFocusTargets() {
         if (_rare == null) { return; }
+        if (_rare.XyFocusLeftName == "" && _rare.XyFocusRightName == "" &&
+            _rare.XyFocusUpName == "" && _rare.XyFocusDownName == "") { return; }
         UIElement scope = RootElement();
         if (scope == null) { scope = this; }
         if (_rare.XyFocusLeftName != null && _rare.XyFocusLeftName.Length > 0 && _rare.XyFocusLeft == null) {
@@ -1725,52 +1749,33 @@ public partial class UIElement : DependencyObject {
 
     internal virtual void OnInheritedTypographyChanged() {}
 
-    private static void PropagateTypographyQueue(
-        UIElement startNode, float startFs, string startFf, string startFw, Brush startFg, bool includeStart) {
-        if (startNode == null) { return; }
-        if (!includeStart && (startNode._children == null || startNode._children.Length == 0)) { return; }
-        var els = new UIElement[0];
+    private bool ApplyInheritedTypography(float fs, string ff, string fw, Brush fg) {
+        if (_inheritedFontSize == fs && _inheritedFontFamily == ff &&
+            _inheritedFontWeight == fw && _inheritedTextForeground == fg) { return false; }
+        _inheritedFontSize = fs;
+        _inheritedFontFamily = ff;
+        _inheritedFontWeight = fw;
+        _inheritedTextForeground = fg;
+        BumpPropEpoch();
+        OnInheritedTypographyChanged();
+        return true;
+    }
+
+    private void PropagateTypographyQueue() {
+        if (_children == null || _children.Length == 0) { return; }
+        UIElement[] els = RentTraversalQueue();
         var fss = new float[0];
         var ffs = new string[0];
         var fws = new string[0];
         var fgs = new Brush[0];
-        if (includeStart) {
-            els.Push(startNode);
-            fss.Push(startFs);
-            ffs.Push(startFf == null ? "" : startFf);
-            fws.Push(startFw == null ? "" : startFw);
-            fgs.Push(startFg);
-        } else if (startNode._children != null) {
-            for (int i = 0; i < startNode._children.Length; i += 1) {
-                els.Push(startNode._children[i]);
-                fss.Push(startFs);
-                ffs.Push(startFf == null ? "" : startFf);
-                fws.Push(startFw == null ? "" : startFw);
-                fgs.Push(startFg);
+        // Snapshot the effective values once per parent, after its change callback.
+        for (int idx = -1; idx < els.Length; idx += 1) {
+            UIElement cur = this;
+            if (idx >= 0) {
+                cur = els[idx];
+                if (cur == null || !cur.ApplyInheritedTypography(fss[idx], ffs[idx], fws[idx], fgs[idx]) ||
+                    cur._children == null || cur._children.Length == 0) { continue; }
             }
-        }
-        int idx = 0;
-        while (idx < els.Length) {
-            UIElement cur = els[idx];
-            float cFs = fss[idx];
-            string cFf = ffs[idx];
-            string cFw = fws[idx];
-            Brush cFg = fgs[idx];
-            idx += 1;
-            if (cur == null) { continue; }
-            if (cur._inheritedFontSize == cFs &&
-                cur._inheritedFontFamily == cFf &&
-                cur._inheritedFontWeight == cFw &&
-                cur._inheritedTextForeground == cFg) {
-                continue;
-            }
-            cur._inheritedFontSize = cFs;
-            cur._inheritedFontFamily = cFf;
-            cur._inheritedFontWeight = cFw;
-            cur._inheritedTextForeground = cFg;
-            cur.BumpPropEpoch();
-            cur.OnInheritedTypographyChanged();
-            if (cur._children == null || cur._children.Length == 0) { continue; }
             float outFs = cur.EffectiveTextFontSizeOrZero();
             string outFf = cur.EffectiveTextFontFamilyOrEmpty();
             string outFw = cur.EffectiveTextFontWeightOrEmpty();
@@ -1783,22 +1788,18 @@ public partial class UIElement : DependencyObject {
                 fgs.Push(outFg);
             }
         }
+        ReturnTraversalQueue(els);
     }
 
     internal void ReceiveInheritedTypography(float fs, string ff, string fw, Brush fg) {
-        PropagateTypographyQueue(this, fs, ff, fw, fg, true);
+        if (ApplyInheritedTypography(fs, ff == null ? "" : ff, fw == null ? "" : fw, fg) && _children != null) {
+            PropagateTypographyQueue();
+        }
     }
 
     protected void PropagateTypographyToSubtree() {
         OnInheritedTypographyChanged();
-        if (_children == null || _children.Length == 0) { return; }
-        PropagateTypographyQueue(
-            this,
-            EffectiveTextFontSizeOrZero(),
-            EffectiveTextFontFamilyOrEmpty(),
-            EffectiveTextFontWeightOrEmpty(),
-            EffectiveTextForeground(),
-            false);
+        PropagateTypographyQueue();
     }
 
     public void AddInputBinding(KeyBinding kb) {
@@ -1855,7 +1856,7 @@ public partial class UIElement : DependencyObject {
             _bgOpacity = value != null ? Math.Clampf(value.Opacity, 0.0f, 1.0f) : 1.0f;
             OnBoxAppearanceChanged();
             NotifyBoundPropertyChanged("Background", _background);
-            if (_ownBindingsBox != null) {
+            if (_ownBindings != null) {
                 BindingEngine.NotifyTargetPropertyChanged(this, "Background.Color", DependencyObject.BoxColor(_background != null ? _background.ResolveRgba() : 0u));
             }
         }
@@ -2528,7 +2529,7 @@ public partial class UIElement : DependencyObject {
             } else {
                 cur.CollectExtraDisposeTargets(q);
             }
-            cur._ownBindingsBox = null;
+            cur._ownBindings = null;
             if (cur._hasNative && ParseUtil.IsValidHandle(cur.__nativeHandle)) {
                 cur._hasNative = false;
                 Visual_Destroy(cur.__nativeHandle);
@@ -3067,8 +3068,8 @@ public partial class UIElement : DependencyObject {
             _globalPropEpoch = _globalPropEpoch >= 1000000000 ? 1 : (_globalPropEpoch + 1);
             NotifyPropSubscribers();
         }
-        if (_ownBindingsBox is ElementBindingList) {
-            BindingEntry[] own = (_ownBindingsBox as ElementBindingList).Items;
+        if (_ownBindings != null) {
+            BindingEntry[] own = _ownBindings;
             for (int i = 0; i < own.Length; i += 1) {
                 BindingEntry e = own[i];
                 if (e != null && e.Mode == 1 && e.Target == this && e.TargetProp == prop && !e._isApplying) {

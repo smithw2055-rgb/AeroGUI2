@@ -13,6 +13,7 @@
 
 #include "aero/app/AeroAppHost.hpp"
 #include "aero/app/AppBootstrap.hpp"
+#include "aero/app/StartupProfile.hpp"
 #include "aero/core/StringUtils.hpp"
 #include "aero/host/RenderContextFactory.hpp"
 #include "aero/runtime/AeroExecutionDomains.hpp"
@@ -425,6 +426,8 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (profileStartup) aero::app::BeginStartupProfile(tProcStart);
+
     if (samplesDllPath.empty() && (listSamplesOnly || (!sampleNameInDll.empty() && sampleDir.empty()))) {
         samplesDllPath = ResolveDefaultSamplesDllPath(argc > 0 ? argv[0] : nullptr);
     }
@@ -652,11 +655,13 @@ int main(int argc, char** argv) {
     aero::AeroAppHost& host = *hostPtr;
 
     auto printStartupProfile = [&](double firstFrameMs) {
+        aero::app::EndStartupProfile();
         if (!profileStartup) {
             return;
         }
         const auto& dm = host.LastDllLoadMetrics();
         const char* modeLabel = "source";
+        bool programCacheHit = false;
         double dllMs = 0.0;
         double compMs = 0.0;
         double lnkMs = 0.0;
@@ -669,6 +674,7 @@ int main(int argc, char** argv) {
 #ifdef AERO_HAS_COMPILER_V3
             const auto* cr = host.LastCompileResult();
             modeLabel = (cr && cr->usedStdlibDll) ? "dll" : "source";
+            programCacheHit = cr && cr->usedProgramCache;
             dllMs = cr ? cr->stdlibDllLoadMs : 0.0;
             compMs = cr ? cr->compileFrontendAndMirMs : 0.0;
             lnkMs = cr ? cr->linkMs : 0.0;
@@ -685,7 +691,7 @@ int main(int argc, char** argv) {
         const double rssMb = QueryWorkingSetMb();
         const std::string_view activeBackend = host.ActiveBackendName();
         std::printf(
-            "[PROFILE] mode=%s backend=%.*s dll_load_ms=%.2f compile_ms=%.2f link_ms=%.2f first_frame_ms=%.2f total_ms=%.2f lazy_compiled=%zu/%zu (%.1f%%) rss_mb=%.2f\n",
+            "[PROFILE] mode=%s backend=%.*s dll_load_ms=%.2f compile_ms=%.2f link_ms=%.2f first_frame_ms=%.2f total_ms=%.2f lazy_compiled=%zu/%zu (%.1f%%) rss_mb=%.2f program_cache_hit=%d\n",
             modeLabel,
             static_cast<int>(activeBackend.size()),
             activeBackend.data(),
@@ -697,7 +703,7 @@ int main(int argc, char** argv) {
             compiledLazy,
             totalLazy,
             ratioPct,
-            rssMb);
+            rssMb, programCacheHit ? 1 : 0);
         std::fflush(stdout);
     };
 
@@ -719,10 +725,12 @@ int main(int argc, char** argv) {
             std::chrono::steady_clock::now() - tLoop0).count();
 
         std::vector<std::uint8_t> rgba;
+        aero::startup::Mark("frame_steps");
         if (!host.RenderHeadlessRgba(width, height, rgba)) {
             std::cerr << "RenderHeadlessRgba failed.\n";
             return 1;
         }
+        aero::startup::Mark("raster");
         if (!HasNonUniformRenderedPixels(rgba)) {
             std::cerr << "Headless render assertion failed: output image is blank or uniform.\n";
             return 1;

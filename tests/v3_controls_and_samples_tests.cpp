@@ -1755,6 +1755,32 @@ public partial class MainWindow : Window {
     public string GetTitleText() { return TitleText != null ? TitleText.Text : ""; }
     public string GetMirrorText() { return MirrorText != null ? MirrorText.Text : ""; }
 
+    public string CheckSubtreeRefresh() {
+        BindingEngine.BeginBatch();
+        BindingEngine.BeginBatch();
+        TextBlock pending = new TextBlock();
+        BindingEngine.BindPath(pending, "Text", Vm, "Title");
+        BindingEngine.EndBatch();
+        BindingEngine.FlushSubtree(pending);
+        if (pending.Text != Vm.Title) { return "first"; }
+        Vm.Title = "DuringBatch";
+        BindingEngine.EndBatch();
+        if (pending.Text != "DuringBatch") { return "batch"; }
+        Vm.Title = "Direct";
+        SrcText.Text = "DirectElem";
+        BindingEngine.FlushSubtree(this);
+        if (TitleText.Text != "Direct" || MirrorText.Text != "DirectElem") { return "stale"; }
+        Phase0Vm nextVm = new Phase0Vm();
+        nextVm.Title = "Replacement";
+        DataContext = nextVm;
+        BindingEngine.FlushSubtree(this);
+        if (TitleText.Text != "Replacement") { return "context"; }
+        BindingEngine.ClearBindings(pending, "Text");
+        Vm.Title = "Cleared";
+        BindingEngine.FlushSubtree(pending);
+        return pending.Text;
+    }
+
     public void MutateTitle(string nextTitle) {
         Vm.Title = nextTitle;
     }
@@ -1897,6 +1923,8 @@ public static Window CreateMainWindow() {
     callVoidStr("MutateSourceElement", "UpdatedElem");
     host.StepFrame(0.016f, true);
     Require(callStr("GetMirrorText") == "UpdatedElem", "Phase0Reg ElementName mutation failed to propagate");
+    Require(callStr("CheckSubtreeRefresh") == "DuringBatch",
+        "Subtree flush must observe updates inside a batch, source replacement and binding removal");
 }
 
 void TestPhase1PushBindingPropIdMathAndPlasma(aero::rs_comp::CompilerSession&) {

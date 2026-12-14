@@ -728,6 +728,11 @@ void TestXamlToRsEmitterFeatures() {
                          From="0" To="1" Duration="0:0:0.4"/>
         <ColorAnimation Storyboard.TargetName="HeroRect" Storyboard.TargetProperty="Fill.Color"
                         From="#FF000000" To="#FF1098DF" Duration="0:0:0.4"/>
+        <DoubleAnimationUsingKeyFrames Storyboard.TargetName="HeroRect" Storyboard.TargetProperty="Opacity">
+          <EasingDoubleKeyFrame KeyTime="0" Value="0.5"/>
+          <EasingDoubleKeyFrame KeyTime="0:0:1"/>
+          <EasingDoubleKeyFrame KeyTime="0:0:2" Value="{Binding Opacity}"/>
+        </DoubleAnimationUsingKeyFrames>
       </Storyboard>
     </ResourceDictionary>
   </Window.Resources>
@@ -740,6 +745,20 @@ void TestXamlToRsEmitterFeatures() {
       <ColumnDefinition Width="200"/>
       <ColumnDefinition Width="*"/>
     </Grid.ColumnDefinitions>
+    <Border>
+      <Border.RenderTransform>
+        <TransformGroup>
+          <ScaleTransform/><SkewTransform/><RotateTransform/><TranslateTransform/>
+        </TransformGroup>
+      </Border.RenderTransform>
+    </Border>
+    <Border>
+      <Border.RenderTransform>
+        <TransformGroup>
+          <ScaleTransform ScaleX="0.25"/><SkewTransform/><RotateTransform/><TranslateTransform/>
+        </TransformGroup>
+      </Border.RenderTransform>
+    </Border>
     <DockPanel Grid.Row="0" Grid.ColumnSpan="2">
       <Button x:Name="ActionBtn" DockPanel.Dock="Left" Content="Run" Style="{StaticResource CardBtnStyle}" Click="ActionBtn_Click"/>
     </DockPanel>
@@ -776,6 +795,13 @@ void TestXamlToRsEmitterFeatures() {
 
     const auto res = aero::EmitXamlToRealScript(mainXaml, opts);
     Require(res.succeeded, "XamlToRsEmitter failed on Showcase MainWindow");
+    Require(ContainsText(res.generatedRsCode, "MainWindow.__CreateTransforms_") &&
+            ContainsText(res.generatedRsCode, "new ScaleTransform(0.25f,"),
+        "Only unmodified transform groups can use the default factory");
+    Require(ContainsText(res.generatedRsCode, ".__AddEasingKeyFrame(") &&
+            ContainsText(res.generatedRsCode, ", 0.5f, 1.0f, 0, 0)") &&
+            ContainsText(res.generatedRsCode, ".ValueBinding = "),
+        "Literal keyframes must inherit omitted values and preserve dynamic frame bindings");
     Require(res.moduleName == "Showcase", "Expected module Showcase");
     Require(res.rootClassName == "Showcase.MainWindow", "Expected rootClassName Showcase.MainWindow");
     Require(ContainsText(res.generatedRsCode, "public partial class MainWindow : Window"),

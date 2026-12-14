@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <unordered_set>
 
 #if defined(_WIN32)
@@ -836,7 +837,8 @@ void AssemblyRuntimeRegistry::AppendLoadedExtensionModules(
         }
     }
     if (!toPrepend.empty()) {
-        ioModules.insert(ioModules.begin(), toPrepend.begin(), toPrepend.end());
+        ioModules.insert(ioModules.begin(),
+            std::make_move_iterator(toPrepend.begin()), std::make_move_iterator(toPrepend.end()));
     }
 }
 

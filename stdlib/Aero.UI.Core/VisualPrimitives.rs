@@ -144,7 +144,7 @@ public class Inline : DependencyObject {
     public float FontSize { get; set; } = 0.0f;
     public int Decorations { get; set; } = 0;
     internal TextBlock OwnerTextBlock;
-    internal DependencyObject _ownBindingsBox;
+    internal BindingEntry[] _ownBindings;
 
     public virtual bool SetPropertyValue(string propName, DependencyObject value) {
         if (propName == "Text") {
@@ -674,7 +674,7 @@ public class TextBlock : FrameworkElement {
             for (int i = 0; i < _inlines.Length; i += 1) {
                 if (_inlines[i] != null) {
                     _inlines[i].OwnerTextBlock = null;
-                    _inlines[i]._ownBindingsBox = null;
+                    _inlines[i]._ownBindings = null;
                     _inlines[i].Foreground = null;
                 }
             }

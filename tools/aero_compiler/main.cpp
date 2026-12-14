@@ -836,7 +836,6 @@ void ScanScriptForPackageClasses(
                             refAsm->header->frontendPackBytes,
                             static_cast<std::size_t>(refAsm->header->frontendPackSize),
                             rp, nullptr, false, false)) {
-                        rp.materializeAllTypes();
                         for (std::size_t mi = 0u; mi < rp.modules.size(); ++mi) {
                             (void)rp.loadGenericTemplates(mi, rp.modules[mi].genericTemplateSources);
                         }
@@ -868,9 +867,7 @@ void ScanScriptForPackageClasses(
         // Build XamlSemanticSchema from core stdlib + referenced packages + raw package scripts
         auto semanticSchema = std::make_shared<aero::XamlSemanticSchema>();
         if (stdlibDll && stdlibDll->frontendPack) {
-            auto coreCopy = *stdlibDll->frontendPack;
-            coreCopy.materializeAllTypes();
-            semanticSchema->IngestPrecompiledPack(coreCopy);
+            semanticSchema->IngestPrecompiledPack(*stdlibDll->frontendPack);
         } else {
             for (const auto& sf : stdlibSources) {
                 semanticSchema->IngestRawScriptSource(sf.content);

@@ -193,8 +193,9 @@ internal class BindingEntry : DependencyObject {
     internal bool IsEpochFastClean() {
         if (Target == null && TargetInline == null && TargetEffect == null) { return true; }
         if (Mode == 2 && OneTimeDone) { return true; }
-        if (!OneTimeDone) { return false; }
-        if (Target != null && Target.HasActiveTriggerProp(TargetProp)) {
+        if (!OneTimeDone || (!_fastKind1VmClean && !_fastElemClean)) { return false; }
+        if (Target != null && Target._rare != null && Target._rare.ActiveTriggerProps != null &&
+            Target.HasActiveTriggerProp(TargetProp)) {
             return false;
         }
         if (_fastKind1VmClean && (Kind == 1 || Kind == 5)) {
@@ -897,8 +898,10 @@ internal class BindingEntry : DependencyObject {
     public void Evaluate() {
         if (Target == null && TargetInline == null && TargetEffect == null) { return; }
         if (Mode == 2 && OneTimeDone) { return; }
-        if (BindingEngine._inFlushPass && !BindingEngine._inSubtreeFlush && !BindingEngine._inPushWave && OneTimeDone &&
-            (Target == null || !Target.HasActiveTriggerProp(TargetProp))) {
+        bool activeTrigger = Target != null && Target._rare != null &&
+            Target._rare.ActiveTriggerProps != null && Target.HasActiveTriggerProp(TargetProp);
+        if (!_isTriggerBinding && activeTrigger) { return; }
+        if (BindingEngine._inFlushPass && !BindingEngine._inSubtreeFlush && !BindingEngine._inPushWave && OneTimeDone && !activeTrigger) {
             if (_fastKind1VmClean && (Kind == 1 || Kind == 5) &&
                 BindingEngine._curNativeVmEpoch == _fastNativeVmEp &&
                 BindingEngine._curManagedVmEpoch == _fastManagedVmEp &&
@@ -928,28 +931,8 @@ internal class BindingEntry : DependencyObject {
             host.IsInsideCollapsedSubtree()) {
             return;
         }
-        if (!_isTriggerBinding && Target != null && Target.HasActiveTriggerProp(TargetProp)) {
-            return;
-        }
-
-        if (Kind == 0 && LambdaGetter != null) {
-            DependencyObject val = LambdaGetter();
-            string h = DependencyObject.UnboxString(val, "");
-            if (h != LastHash || !OneTimeDone) {
-                LastHash = h;
-                OneTimeDone = true;
-                ApplyTargetBox(val);
-            }
-            return;
-        }
 
         if (Kind == 2) {
-            int snapUiPropEp = UIElement._globalPropEpoch;
-            int snapLayoutEp = BindingEngine._curLayoutSizeEpoch;
-            int snapTreeEp = UIElement._treeParentEpoch;
-            int snapDcEp = UIElement._dataContextEpoch;
-            int snapVisEp = UIElement._visibilityEpoch;
-            int snapDispEp = UIElement._disposeEpoch;
             if (SourceElement != null && SourceElement._isDisposedTree) {
                 ClearSourceSubscriptions();
                 SourceElement = null;
@@ -968,22 +951,46 @@ internal class BindingEntry : DependencyObject {
                     }
                 }
             }
-            if (SourceElement != null) {
-                int elemDm = IsSingleHopPath ? TryGetCachedFastElementEpoch(SourceElement) : -1;
-                bool canFastElem = elemDm >= 0;
-                if (OneTimeDone && _elemPropResolvedOnSelf && elemDm >= 0 && elemDm == LastDirtyMask) {
-                    if (IsSingleHopPath) {
-                        MarkElemFastClean(snapUiPropEp, snapLayoutEp, snapTreeEp, snapDcEp, snapVisEp, snapDispEp);
-                        if (_subscribedUiSrc != SourceElement || _subscribedVmToken != 0 || _subscribedMidVmToken != 0) {
-                            BindUiSourceSub(SourceElement);
-                            BindVmSourceSub(0, 0);
-                        }
-                    } else {
-                        _fastElemClean = false;
-                        ClearSourceSubscriptions();
-                    }
-                    return;
+        }
+        // Nested flushes may run inside a setter. Check the live element epoch
+        // once for both ElementName and TemplateBinding, before entering the full evaluator.
+        int elemDm = -1;
+        if ((Kind == 2 || Kind == 3) && SourceElement != null && IsSingleHopPath) {
+            elemDm = TryGetCachedFastElementEpoch(SourceElement);
+            if (OneTimeDone && _elemPropResolvedOnSelf && elemDm >= 0 && elemDm == LastDirtyMask) {
+                MarkElemFastClean(UIElement._globalPropEpoch, BindingEngine._curLayoutSizeEpoch,
+                    UIElement._treeParentEpoch, UIElement._dataContextEpoch, UIElement._visibilityEpoch, UIElement._disposeEpoch);
+                if (_subscribedUiSrc != SourceElement || _subscribedVmToken != 0 || _subscribedMidVmToken != 0) {
+                    BindUiSourceSub(SourceElement);
+                    BindVmSourceSub(0, 0);
                 }
+                return;
+            }
+        }
+        EvaluateCore(host, elemDm);
+    }
+
+    private void EvaluateCore(UIElement host, int elemDm) {
+        if (Kind == 0 && LambdaGetter != null) {
+            DependencyObject val = LambdaGetter();
+            string h = DependencyObject.UnboxString(val, "");
+            if (h != LastHash || !OneTimeDone) {
+                LastHash = h;
+                OneTimeDone = true;
+                ApplyTargetBox(val);
+            }
+            return;
+        }
+
+        if (Kind == 2) {
+            int snapUiPropEp = UIElement._globalPropEpoch;
+            int snapLayoutEp = BindingEngine._curLayoutSizeEpoch;
+            int snapTreeEp = UIElement._treeParentEpoch;
+            int snapDcEp = UIElement._dataContextEpoch;
+            int snapVisEp = UIElement._visibilityEpoch;
+            int snapDispEp = UIElement._disposeEpoch;
+            if (SourceElement != null) {
+                bool canFastElem = elemDm >= 0;
                 DependencyObject selfVal = canFastElem
                     ? (SourcePropId > 0 ? SourceElement.GetPropertyById(SourcePropId, SourcePath) : SourceElement.GetPropertyValue(SourcePath))
                     : null;
@@ -1037,20 +1044,7 @@ internal class BindingEntry : DependencyObject {
             int snapDcEp = UIElement._dataContextEpoch;
             int snapVisEp = UIElement._visibilityEpoch;
             int snapDispEp = UIElement._disposeEpoch;
-            int tpEpoch = IsSingleHopPath ? TryGetCachedFastElementEpoch(SourceElement) : -1;
-            bool canFastTp = tpEpoch >= 0;
-            if (OneTimeDone && _elemPropResolvedOnSelf && canFastTp && tpEpoch == LastDirtyMask) {
-                MarkElemFastClean(snapUiPropEp, snapLayoutEp, snapTreeEp, snapDcEp, snapVisEp, snapDispEp);
-                if (IsSingleHopPath) {
-                    if (_subscribedUiSrc != SourceElement || _subscribedVmToken != 0 || _subscribedMidVmToken != 0) {
-                        BindUiSourceSub(SourceElement);
-                        BindVmSourceSub(0, 0);
-                    }
-                } else {
-                    ClearSourceSubscriptions();
-                }
-                return;
-            }
+            bool canFastTp = elemDm >= 0;
             DependencyObject tv = SourcePropId > 0
                 ? SourceElement.GetPropertyById(SourcePropId, SourcePath)
                 : SourceElement.GetPropertyValue(SourcePath);
@@ -1064,7 +1058,7 @@ internal class BindingEntry : DependencyObject {
                              ((tv as BoxedColor).Value == (_lastTemplateValBox as BoxedColor).Value);
             bool boxDiff = (tv is Brush || tv is UIElement || _lastTemplateValBox is Brush || _lastTemplateValBox is UIElement)
                 && (tv != _lastTemplateValBox);
-            LastDirtyMask = _elemPropResolvedOnSelf ? tpEpoch : -1;
+            LastDirtyMask = _elemPropResolvedOnSelf ? elemDm : -1;
             if (!colorSame) {
                 string sig = tv != null ? DependencyObject.UnboxString(tv, "") : "<null>";
                 if (boxDiff || sig != LastHash || !OneTimeDone) {
@@ -1196,7 +1190,7 @@ internal class BindingEntry : DependencyObject {
                 return;
             }
             int dm = ParseUtil.IsNativeReady() ? Reflect_GetDirtyMask(srcObj) : -1;
-            bool sameSrc = DependencyObject.SameValueBox(srcBox, _lastSrcBox);
+            bool sameSrc = srcBox == _lastSrcBox || DependencyObject.SameValueBox(srcBox, _lastSrcBox);
             bool canKind5VmFast = !(srcObj is UIElement) && dm >= 0;
             if (OneTimeDone && sameSrc && canKind5VmFast && dm == LastDirtyMask) {
                 MarkVmFastClean(snapNativeVmEp, snapManagedVmEp, snapDcEp, snapTreeEp, snapVisEp, snapDispEp);
@@ -1258,7 +1252,7 @@ internal class BindingEntry : DependencyObject {
             } else if (ParseUtil.IsNativeReady()) {
                 dm = Reflect_GetDirtyMask(srcObj);
             }
-            bool sameSrc = DependencyObject.SameValueBox(srcBox, _lastSrcBox);
+            bool sameSrc = srcBox == _lastSrcBox || DependencyObject.SameValueBox(srcBox, _lastSrcBox);
             if (OneTimeDone && sameSrc && dm >= 0 && dm == LastDirtyMask) {
                 if (IsSingleHopPath) {
                     if (!srcIsUi && !srcIsNonUiDep) {
@@ -1533,11 +1527,6 @@ internal class VmSubBucket {
     public VmSubBucket() { Items = new BindingEntry[0]; }
 }
 
-internal class ElementBindingList : DependencyObject {
-    public BindingEntry[] Items;
-    public ElementBindingList() { Items = new BindingEntry[0]; }
-}
-
 public delegate void FrameTickHook(float dt);
 
 public static class BindingEngine {
@@ -1674,7 +1663,7 @@ public static class BindingEngine {
     }
 
     private static void ClearDirtyQueue() {
-        _dirtyQueue = new BindingEntry[0];
+        _dirtyQueue = null;
         _pendingPushWave = false;
         _dirtyWaveGen = _dirtyWaveGen >= 1000000000 ? 1 : (_dirtyWaveGen + 1);
     }
@@ -1741,7 +1730,6 @@ public static class BindingEngine {
 
     public static void BeginBatch() {
         _batchDepth += 1;
-        if (_batchPending == null) { _batchPending = new BindingEntry[0]; }
     }
 
     public static void EndBatch() {
@@ -1754,7 +1742,7 @@ public static class BindingEngine {
         bool prevInFlush = _inFlushPass;
         _inFlushPass = true;
         BindingEntry[] pending = _batchPending;
-        _batchPending = new BindingEntry[0];
+        _batchPending = null;
         for (int i = 0; i < pending.Length; i += 1) {
             BindingEntry e = pending[i];
             if (e != null &&
@@ -1764,6 +1752,10 @@ public static class BindingEngine {
             }
         }
         _inFlushPass = prevInFlush;
+        if (_batchPending == null && pending.Length <= 1024) {
+            pending.Clear();
+            _batchPending = pending;
+        }
     }
 
     public static void SetPreFlushHook(Action hook) {
@@ -1850,32 +1842,14 @@ public static class BindingEngine {
         }
         _entries.Push(entry);
         if (entry != null && entry.Target != null) {
-            ElementBindingList list = null;
-            if (entry.Target._ownBindingsBox is ElementBindingList) {
-                list = entry.Target._ownBindingsBox as ElementBindingList;
-            } else {
-                list = new ElementBindingList();
-                entry.Target._ownBindingsBox = list;
-            }
-            list.Items.Push(entry);
+            if (entry.Target._ownBindings == null) { entry.Target._ownBindings = new BindingEntry[0]; }
+            entry.Target._ownBindings.Push(entry);
         } else if (entry != null && entry.TargetInline != null) {
-            ElementBindingList list = null;
-            if (entry.TargetInline._ownBindingsBox is ElementBindingList) {
-                list = entry.TargetInline._ownBindingsBox as ElementBindingList;
-            } else {
-                list = new ElementBindingList();
-                entry.TargetInline._ownBindingsBox = list;
-            }
-            list.Items.Push(entry);
+            if (entry.TargetInline._ownBindings == null) { entry.TargetInline._ownBindings = new BindingEntry[0]; }
+            entry.TargetInline._ownBindings.Push(entry);
         } else if (entry != null && entry.TargetEffect != null && entry.ContextHost != null) {
-            ElementBindingList list = null;
-            if (entry.ContextHost._ownBindingsBox is ElementBindingList) {
-                list = entry.ContextHost._ownBindingsBox as ElementBindingList;
-            } else {
-                list = new ElementBindingList();
-                entry.ContextHost._ownBindingsBox = list;
-            }
-            list.Items.Push(entry);
+            if (entry.ContextHost._ownBindings == null) { entry.ContextHost._ownBindings = new BindingEntry[0]; }
+            entry.ContextHost._ownBindings.Push(entry);
         }
         if (_batchDepth > 0) {
             if (_batchPending == null) { _batchPending = new BindingEntry[0]; }
@@ -2012,12 +1986,12 @@ public static class BindingEngine {
 
     public static void ClearBindings(UIElement target, string propertyName) {
         if (target == null || propertyName == null || propertyName.Length == 0) { return; }
-        if (target._ownBindingsBox is ElementBindingList) {
-            ElementBindingList list = target._ownBindingsBox as ElementBindingList;
-            for (int i = list.Items.Length - 1; i >= 0; i -= 1) {
-                BindingEntry e = list.Items[i];
+        if (target._ownBindings != null) {
+            BindingEntry[] list = target._ownBindings;
+            for (int i = list.Length - 1; i >= 0; i -= 1) {
+                BindingEntry e = list[i];
                 if (e == null || (e.Target == target && e.TargetProp == propertyName)) {
-                    list.Items.RemoveAt(i);
+                    list.RemoveAt(i);
                 }
             }
         }
@@ -2316,8 +2290,8 @@ public static class BindingEngine {
         if (target == null) { return; }
         target.BumpPropEpoch();
         MarkFlushDirty();
-        if (!(target._ownBindingsBox is ElementBindingList)) { return; }
-        BindingEntry[] own = (target._ownBindingsBox as ElementBindingList).Items;
+        if (target._ownBindings == null) { return; }
+        BindingEntry[] own = target._ownBindings;
         for (int i = 0; i < own.Length; i += 1) {
             BindingEntry e = own[i];
             if (e.Target == target && e.TargetProp == targetProp && e.Mode == 1 && !e._isApplying) {
@@ -2345,8 +2319,8 @@ public static class BindingEngine {
 
     public static bool HasTriggerBinding(UIElement target, string prop) {
         if (target == null || prop == null || prop.Length == 0) { return false; }
-        if (target._ownBindingsBox is ElementBindingList) {
-            BindingEntry[] own = (target._ownBindingsBox as ElementBindingList).Items;
+        if (target._ownBindings != null) {
+            BindingEntry[] own = target._ownBindings;
             for (int i = 0; i < own.Length; i += 1) {
                 if (own[i] != null && own[i]._isTriggerBinding && own[i].TargetProp == prop) {
                     return true;
@@ -2359,8 +2333,8 @@ public static class BindingEngine {
     public static bool ReevaluateNonTriggerBinding(UIElement target, string prop) {
         if (target == null || prop == null || prop.Length == 0) { return false; }
         bool found = false;
-        if (target._ownBindingsBox is ElementBindingList) {
-            BindingEntry[] own = (target._ownBindingsBox as ElementBindingList).Items;
+        if (target._ownBindings != null) {
+            BindingEntry[] own = target._ownBindings;
             for (int i = 0; i < own.Length; i += 1) {
                 BindingEntry e = own[i];
                 if (e != null && !e._isTriggerBinding && e.Target == target && e.TargetProp == prop) {
@@ -2376,8 +2350,8 @@ public static class BindingEngine {
 
     public static void UnbindTriggerProperty(UIElement target, string prop) {
         if (target == null || prop == null || prop.Length == 0) { return; }
-        if (target._ownBindingsBox is ElementBindingList) {
-            BindingEntry[] own = (target._ownBindingsBox as ElementBindingList).Items;
+        if (target._ownBindings != null) {
+            BindingEntry[] own = target._ownBindings;
             for (int i = own.Length - 1; i >= 0; i -= 1) {
                 if (own[i] != null && own[i]._isTriggerBinding && own[i].TargetProp == prop) {
                     own.RemoveAt(i);
@@ -2398,7 +2372,7 @@ public static class BindingEngine {
 
     public static void UnbindTarget(UIElement target) {
         if (target == null) { return; }
-        target._ownBindingsBox = null;
+        target._ownBindings = null;
         if (_entries == null) { return; }
         for (int i = _entries.Length - 1; i >= 0; i -= 1) {
             if (_entries[i].Target == target) {
@@ -2415,8 +2389,8 @@ public static class BindingEngine {
         if (inlines == null) { return; }
         for (int i = 0; i < inlines.Length; i += 1) {
             Inline inl = inlines[i];
-            if (inl != null && inl._ownBindingsBox is ElementBindingList) {
-                BindingEntry[] own = (inl._ownBindingsBox as ElementBindingList).Items;
+            if (inl != null && inl._ownBindings != null) {
+                BindingEntry[] own = inl._ownBindings;
                 for (int k = 0; k < own.Length; k += 1) {
                     own[k].Evaluate();
                 }
@@ -2429,15 +2403,15 @@ public static class BindingEngine {
         RefreshLayoutEpoch();
         bool prevSub = _inSubtreeFlush;
         _inSubtreeFlush = true;
-        var q = new UIElement[0];
+        UIElement[] q = UIElement.RentTraversalQueue();
         q.Push(subtreeRoot);
         int qi = 0;
         while (qi < q.Length) {
             UIElement node = q[qi];
             qi += 1;
             if (node == null || node._isDisposedTree) { continue; }
-            if (node._ownBindingsBox is ElementBindingList) {
-                BindingEntry[] own = (node._ownBindingsBox as ElementBindingList).Items;
+            if (node._ownBindings != null) {
+                BindingEntry[] own = node._ownBindings;
                 for (int k = 0; k < own.Length; k += 1) {
                     own[k].Evaluate();
                 }
@@ -2445,14 +2419,16 @@ public static class BindingEngine {
             if (node is TextBlock) {
                 FlushInlinesFor(node as TextBlock);
             }
-            int cc = node.ChildCount();
-            for (int c = 0; c < cc; c += 1) {
-                UIElement ch = node.ChildAt(c);
+            UIElement[] children = node._children;
+            if (children == null) { continue; }
+            for (int c = 0; c < children.Length; c += 1) {
+                UIElement ch = children[c];
                 if (ch != null && !ch._isDisposedTree) {
                     q.Push(ch);
                 }
             }
         }
+        UIElement.ReturnTraversalQueue(q);
         _inSubtreeFlush = prevSub;
     }
 
@@ -2517,7 +2493,7 @@ public static class BindingEngine {
                     _dirtyWaveGen = _dirtyWaveGen >= 1000000000 ? 1 : (_dirtyWaveGen + 1);
                     int evalStamp = _dirtyWaveGen;
                     BindingEntry[] batch = _dirtyQueue;
-                    _dirtyQueue = new BindingEntry[0];
+                    _dirtyQueue = null;
                     _pendingPushWave = false;
                     if (batch != null) {
                         for (int bi = 0; bi < batch.Length; bi += 1) {
@@ -2593,18 +2569,13 @@ public static class BindingEngine {
                     if (_pollOnlyEntries == null) {
                         _pollOnlyEntries = new BindingEntry[0];
                     } else {
-                        while (_pollOnlyEntries.Length > 0) {
-                            _pollOnlyEntries.RemoveAt(_pollOnlyEntries.Length - 1);
-                        }
+                        _pollOnlyEntries.Clear();
                     }
                     for (int i = 0; i < _entries.Length; i += 1) {
                         BindingEntry pe = _entries[i];
                         if (pe != null) {
-                            pe._inPollOnly = false;
-                            if (!pe.IsEpochFastClean()) {
-                                _pollOnlyEntries.Push(pe);
-                                pe._inPollOnly = true;
-                            }
+                            pe._inPollOnly = !pe.IsEpochFastClean();
+                            if (pe._inPollOnly) { _pollOnlyEntries.Push(pe); }
                         }
                     }
                     int postDrain = DrainCppDirtyQueues();

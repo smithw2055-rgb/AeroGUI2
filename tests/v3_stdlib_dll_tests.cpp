@@ -450,7 +450,7 @@ void TestIsolatedTempDirLaunchesWithoutStdlibDir() {
         const fs::path isoExe = isoDir / sc.srcExe.filename();
         const ChildProcessResult r = RunIsolatedProcess(
             isoExe,
-            "--headless --frames 5 --profile-startup",
+            "--headless --no-jit --frames 5 --profile-startup --cache-dir cache --out cold.ppm",
             isoDir);
         std::cout << "[ISOLATED] " << sc.label << " exit=" << r.exitCode
                   << " cold_wall_ms=" << std::fixed << std::setprecision(2) << r.wallMs << "\n"
@@ -459,6 +459,27 @@ void TestIsolatedTempDirLaunchesWithoutStdlibDir() {
         Require(r.output.find("headless OK") != std::string::npos &&
                 r.output.find("mode=dll") != std::string::npos,
             std::string(sc.label) + " must report mode=dll & headless OK:\n" + r.output);
+        const auto warm = RunIsolatedProcess(isoExe,
+            "--headless --no-jit --frames 5 --profile-startup --cache-dir cache --out warm.ppm", isoDir);
+        Require(r.output.find("program_cache_hit=0") != std::string::npos &&
+                warm.exitCode == 0 && warm.output.find("program_cache_hit=1") != std::string::npos,
+            std::string(sc.label) + " expected a cold launch and a cache hit: " + warm.output);
+        const auto coldPixels = ReadFileText(isoDir / "cold.ppm");
+        Require(!coldPixels.empty() && coldPixels == ReadFileText(isoDir / "warm.ppm"),
+            std::string(sc.label) + " cached render differs from cold render");
+        if (std::string_view(sc.label) == "aero_sample_inventory") {
+            const auto uncached = RunIsolatedProcess(isoExe,
+                "--headless --no-jit --no-cache --frames 5 --profile-startup --out uncached.ppm", isoDir);
+            Require(uncached.exitCode == 0 &&
+                    uncached.output.find("program_cache_hit=0") != std::string::npos &&
+                    uncached.output.find("stage=script_build ") != std::string::npos &&
+                    uncached.output.find("stage=templates ") != std::string::npos &&
+                    uncached.output.find("stage=raster ") != std::string::npos &&
+                    uncached.output.find("rss_mb=") != std::string::npos,
+                "Expected Inventory cold-start diagnostics: " + uncached.output);
+            Require(coldPixels == ReadFileText(isoDir / "uncached.ppm"),
+                "Inventory uncached render differs from cold render");
+        }
     }
 
     fs::remove_all(tempRoot, ec);
@@ -534,6 +555,8 @@ void TestStdlibDllUserArbcDiskCache() {
     Require(warmRes.succeeded && warmRes.programImage != nullptr && warmRes.usedStdlibDll && !warmRes.usedStdlibCache,
         "DLL warm .arbc compile failed");
 
+    Require(!coldRes.usedProgramCache && warmRes.usedProgramCache,
+        "Expected a cold compile followed by a program cache hit");
     aero::AeroAppHost host(hc);
     Require(host.LoadProgramImage(warmRes.programImage, warmRes.rootClassName),
         "Warm DLL .arbc LoadProgramImage failed: " + host.LastError());

@@ -1,3 +1,4 @@
+#include "aero/core/StartupTrace.hpp"
 #include "aero/app/AeroAppHost.hpp"
 
 #ifdef AERO_HAS_COMPILER_V3
@@ -339,6 +340,7 @@ bool CompileAndLoadIntoAppHost(
         }
     }
     auto compiled = std::make_unique<AeroV3CompileResult>(AeroCompilerV3{}.Compile(effective));
+    startup::Mark("compiler_release");
     if (!compiled->succeeded || !compiled->programImage) {
         std::string msg = "AeroCompilerV3 compilation failed";
         for (const auto& d : compiled->diagnostics) {
@@ -361,6 +363,7 @@ bool CompileAndLoadIntoAppHost(
         return false;
     }
 
+    startup::Mark("runtime_init");
     AeroV3CompileResult* rawCompiled = compiled.release();
     host.SetDevCompileResultOpaque(rawCompiled, &DeleteCompileResultOpaque);
 
@@ -384,6 +387,7 @@ bool CompileAndLoadIntoAppHost(
     (void)_heapmin();
     (void)HeapCompact(GetProcessHeap(), 0u);
 #endif
+    startup::Mark("host_cleanup");
     return true;
 }
 

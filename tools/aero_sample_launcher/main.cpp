@@ -12,6 +12,7 @@
 
 #include "aero/app/AeroAppHost.hpp"
 #include "aero/app/AppBootstrap.hpp"
+#include "aero/app/StartupProfile.hpp"
 #include "aero/host/RenderContextFactory.hpp"
 #include "aero/render/FontAtlas.hpp"
 #include "aero/render/ImageAtlas.hpp"
@@ -52,6 +53,8 @@ void PrintUsage() {
         "  --assembly <ext.dll>    Load Extension Assembly / Satellite Resource DLL (repeatable)\n"
         "  --stdlib-source         Fallback to stdlib source tree compilation\n"
         "  --stdlib <dir>          Path to stdlib source dir (implies --stdlib-source)\n"
+        "  --cache-dir <dir>       Override DLL-mode program cache directory\n"
+        "  --no-cache              Disable program cache\n"
         "  --profile-startup       Print startup & lazy compilation profile metrics\n"
         "  --jit                   Enable tiered StencilJIT in bytecode/DLL mode\n"
         "  --no-jit                Disable StencilJIT (default)\n"
@@ -85,6 +88,8 @@ int main(int argc, char** argv) {
     std::vector<std::string> resourcePackPaths;
     std::vector<std::string> assemblyDllPaths;
     std::string stdlibDir;
+    bool allowCache = true;
+    std::string cacheDir;
     bool profileStartup = false;
     bool enableStencilJit = false;
     std::uint32_t jitThreshold = 32u;
@@ -191,6 +196,13 @@ int main(int argc, char** argv) {
             if (!stdlibDllFlagSet) {
                 useStdlibDll = false;
             }
+        } else if (arg == "--cache-dir") {
+            const char* v = needNext(arg);
+            if (!v) return 2;
+            cacheDir = v;
+            allowCache = true;
+        } else if (arg == "--no-cache") {
+            allowCache = false;
         } else if (arg == "--profile-startup") {
             profileStartup = true;
         } else if (arg == "--jit") {
@@ -209,6 +221,8 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+
+    if (profileStartup) aero::app::BeginStartupProfile(tProcStart);
 
     if (requestedBackend != aero::RequestedBackend::Auto &&
         !aero::RenderContextFactory::IsBackendRegistered(requestedBackend)) {
@@ -285,11 +299,15 @@ int main(int argc, char** argv) {
     compileInput.optimizeBytecode = false;
     compileInput.emitAotCpp = false;
     compileInput.compilerSession = nullptr;
-    compileInput.allowDiskCache = false;
+    // Loose packs and explicit assemblies can change outside the sample source tree.
+    compileInput.allowDiskCache = useStdlibDll && allowCache &&
+        resourcePackPaths.empty() && assemblyDllPaths.empty();
     compileInput.allowStdlibCache = false;
     if (useStdlibDll) {
         compileInput.stdlibRootDir.clear();
-        compileInput.cacheDir.clear();
+        if (compileInput.allowDiskCache) {
+            compileInput.cacheDir = cacheDir.empty() ? aero::app::ResolveDefaultCacheDir() : cacheDir;
+        }
     } else {
         compileInput.stdlibRootDir = stdlibDir;
     }
@@ -334,16 +352,19 @@ int main(int argc, char** argv) {
 #endif
 
     auto printProfile = [&](double firstFrameMs) {
+        aero::app::EndStartupProfile();
         if (!profileStartup) {
             return;
         }
 #ifdef AERO_HAS_COMPILER_V3
         const auto* cr = host.LastCompileResult();
+        const bool programCacheHit = cr && cr->usedProgramCache;
         const double dllMs = cr ? cr->stdlibDllLoadMs : 0.0;
         const double compMs = cr ? cr->compileFrontendAndMirMs : 0.0;
         const double lnkMs = cr ? cr->linkMs : 0.0;
         const char* modeName = (cr && cr->usedStdlibDll) ? "dll" : "source";
 #else
+        const bool programCacheHit = false;
         const double dllMs = 0.0;
         const double compMs = 0.0;
         const double lnkMs = 0.0;
@@ -374,7 +395,7 @@ int main(int argc, char** argv) {
         const double resMb = resStoreMb + fontMb + imgMb;
         const std::string_view activeBackend = host.ActiveBackendName();
         std::printf(
-            "[PROFILE] mode=%s backend=%.*s dll_load_ms=%.2f compile_ms=%.2f link_ms=%.2f first_frame_ms=%.2f total_ms=%.2f lazy_compiled=%zu/%zu (%.1f%%) rss_mb=%.2f\n",
+            "[PROFILE] mode=%s backend=%.*s dll_load_ms=%.2f compile_ms=%.2f link_ms=%.2f first_frame_ms=%.2f total_ms=%.2f lazy_compiled=%zu/%zu (%.1f%%) rss_mb=%.2f program_cache_hit=%d\n",
             modeName,
             static_cast<int>(activeBackend.size()),
             activeBackend.data(),
@@ -386,7 +407,7 @@ int main(int argc, char** argv) {
             compiledLazy,
             totalLazy,
             ratioPct,
-            rssMb);
+            rssMb, programCacheHit ? 1 : 0);
         std::printf(
             "[MEM_BREAKDOWN] rss_mb=%.2f priv_mb=%.2f ui_heap_objs=%zu ui_heap_mb=%.2f (peak=%.2f allocs=%llu) sim_heap_mb=%.2f world_mb=%.2f (nodes=%zu) render_mb=%.2f (nodes=%zu pages=%zu) res_mb=%.2f (fonts=%.2f imgs=%.2f) lazy_lru=%zu\n",
             rssMb,
@@ -435,10 +456,12 @@ int main(int argc, char** argv) {
             }
         }
         std::vector<std::uint8_t> rgba;
+        aero::startup::Mark("frame_steps");
         if (!host.RenderHeadlessRgba(width, height, rgba)) {
             std::cerr << "RenderHeadlessRgba failed.\n";
             return 1;
         }
+        aero::startup::Mark("raster");
         if (!aero::app::HasNonUniformRenderedPixels(rgba)) {
             std::cerr << "Headless render assertion failed: blank or uniform frame.\n";
             return 1;
