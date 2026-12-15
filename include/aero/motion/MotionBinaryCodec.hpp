@@ -58,6 +58,8 @@ public:
     std::vector<MotionConstraintDef> constraints;
     std::vector<MotionPhysicsDef> physics;
     std::vector<MotionListenerDef> listeners;
+    std::vector<MotionTextDef> texts;
+    std::vector<MotionTextPathDef> textPaths;
     std::vector<MotionViewModelDef> viewModels;
     std::vector<MotionViewModelFieldDef> vmFields;
     std::vector<MotionBindingDef> bindings;

@@ -147,6 +147,8 @@ bool DecodeAmobZeroCopy(
         case kSecTagCNST: ok = BindTypedSection(base, entry, outView.constraints, outError); break;
         case kSecTagPHYS: ok = BindTypedSection(base, entry, outView.physics, outError); break;
         case kSecTagLSTN: ok = BindTypedSection(base, entry, outView.listeners, outError); break;
+        case kSecTagTEXT: ok = BindTypedSection(base, entry, outView.texts, outError); break;
+        case kSecTagTXTP: ok = BindTypedSection(base, entry, outView.textPaths, outError); break;
         case kSecTagVM:   ok = BindTypedSection(base, entry, outView.viewModels, outError); break;
         case kSecTagVMFD: ok = BindTypedSection(base, entry, outView.vmFields, outError); break;
         case kSecTagBIND: ok = BindTypedSection(base, entry, outView.bindings, outError); break;
@@ -166,6 +168,31 @@ bool DecodeAmobZeroCopy(
         }
     }
 
+    for (const auto& text:outView.texts) {
+        const auto validString=[&](const StrRef32& r) {
+            return r.byteLen==0u || (static_cast<std::size_t>(r.byteOffset)<=outView.stringPool.size() &&
+                r.byteLen<=outView.stringPool.size()-r.byteOffset);
+        };
+        if (text.ownerNodeIdx>=outView.nodes.size() || outView.nodes[text.ownerNodeIdx].kind!=MotionNodeKind::Shape ||
+            !(text.fontSize>=0.1f && text.fontSize<=4096.0f) || text.anchor>2u || text.italic>1u || text.origin>1u ||
+            text.fontWeight<1u || text.fontWeight>1000u || !validString(text.text) || !validString(text.fontFamily)) {
+            SetErr(outError,"AMOB editable text record has invalid owner or styling.");
+            return false;
+        }
+    }
+
+    for (const auto& path:outView.textPaths) {
+        const bool validNode = path.ownerNodeIdx<outView.nodes.size() && path.pathNodeIdx<outView.nodes.size() &&
+            path.ownerNodeIdx!=path.pathNodeIdx;
+        const Range32 guideRange = validNode ? outView.nodes[path.pathNodeIdx].pathsRange : Range32{};
+        const bool validPath = validNode && guideRange.offset<=outView.paths.size() &&
+            guideRange.count<=outView.paths.size()-guideRange.offset && path.pathIndex<guideRange.count;
+        if (!validPath ||
+            !(path.startOffset>=-1000000.0f && path.startOffset<=1000000.0f) || path.offsetIsPercent>1u || path.side>1u) {
+            SetErr(outError,"AMOB text path has invalid node, path, offset, or side.");
+            return false;
+        }
+    }
     if (outView.artboards.empty()) {
         SetErr(outError, "AMOB contains zero artboards.");
         return false;

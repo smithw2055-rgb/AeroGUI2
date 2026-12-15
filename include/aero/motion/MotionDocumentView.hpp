@@ -138,6 +138,8 @@ inline constexpr std::uint32_t kSecTagCLDR = MakeFourCC('C', 'L', 'D', 'R'); // 
 inline constexpr std::uint32_t kSecTagCNST = MakeFourCC('C', 'N', 'S', 'T'); // MotionConstraintDef
 inline constexpr std::uint32_t kSecTagPHYS = MakeFourCC('P', 'H', 'Y', 'S'); // MotionPhysicsDef
 inline constexpr std::uint32_t kSecTagLSTN = MakeFourCC('L', 'S', 'T', 'N'); // MotionListenerDef
+inline constexpr std::uint32_t kSecTagTEXT = MakeFourCC('T', 'E', 'X', 'T'); // Optional editable text records
+inline constexpr std::uint32_t kSecTagTXTP = MakeFourCC('T', 'X', 'T', 'P'); // Optional text path references
 inline constexpr std::uint32_t kSecTagVM   = MakeFourCC('V', 'M', ' ', ' '); // MotionViewModelDef
 inline constexpr std::uint32_t kSecTagVMFD = MakeFourCC('V', 'M', 'F', 'D'); // MotionViewModelFieldDef
 inline constexpr std::uint32_t kSecTagBIND = MakeFourCC('B', 'I', 'N', 'D'); // MotionBindingDef
@@ -379,11 +381,13 @@ struct MotionPathDef {
 };
 static_assert(std::is_trivially_copyable_v<MotionPathDef>);
 
+enum class MotionMaskMode : std::uint16_t { Geometric=0u, Alpha=1u, Luminance=2u };
+
 struct MotionClipRefDef {
     std::uint32_t sourceNodeIdx = kMotionInvalidIndex;
     std::uint8_t enabled = 1u;
     std::uint8_t evenOdd = 0u;
-    std::uint16_t pad0 = 0u;
+    MotionMaskMode maskMode = MotionMaskMode::Geometric;
 };
 static_assert(std::is_trivially_copyable_v<MotionClipRefDef>);
 
@@ -650,12 +654,39 @@ struct MotionPhysicsDef {
 };
 static_assert(std::is_trivially_copyable_v<MotionPhysicsDef>);
 
+struct MotionTextDef {
+    std::uint32_t ownerNodeIdx = kMotionInvalidIndex; // Document-global node
+    std::uint32_t pad0 = 0u;
+    StrRef32 text{};
+    StrRef32 fontFamily{};
+    float fontSize = 16.0f; // Artboard units; owner origin is the first baseline
+    std::uint32_t argb = 0xFF000000u;
+    std::uint16_t fontWeight = 400u;
+    std::uint8_t anchor = 0u; // Start / Middle / End
+    std::uint8_t italic = 0u;
+    std::uint8_t origin = 0u; // First baseline / line top
+    std::uint8_t reserved[3]{};
+};
+static_assert(std::is_trivially_copyable_v<MotionTextDef>);
+static_assert(sizeof(MotionTextDef)==56u);
+
+struct MotionTextPathDef {
+    std::uint32_t ownerNodeIdx=kMotionInvalidIndex;
+    std::uint32_t pathNodeIdx=kMotionInvalidIndex;
+    std::uint32_t pathIndex=0u;
+    float startOffset=0.0f;
+    std::uint8_t offsetIsPercent=0u; // 0=artboard units, 1=normalized 0..1 fraction of path length
+    std::uint8_t side=0u; // 0=authored guide, 1=reversed guide (offset starts at the original end).
+    std::uint8_t reserved[2]{};
+};
+static_assert(std::is_trivially_copyable_v<MotionTextPathDef>);
+static_assert(sizeof(MotionTextPathDef)==20u);
 struct MotionListenerDef {
     StrRef32 name{};
     std::uint32_t targetNodeIdx = kMotionInvalidIndex;
     std::uint32_t stateMachineIdx = 0u;
     std::uint32_t inputIdx = kMotionInvalidIndex;
-    std::uint8_t eventType = 0u; // 0=PointerEnter, 1=PointerExit, 2=PointerDown, 3=PointerUp, 4=PointerMove
+    std::uint8_t eventType = 0u; // 0=PointerEnter, 1=PointerExit, 2=PointerDown, 3=PointerUp, 4=PointerMove, 5=Click
     std::uint8_t actionType = 0u; // 0=SetNumber, 1=SetBool, 2=FireTrigger, 3=AlignTarget
     std::uint16_t pad0 = 0u;
     float value = 0.0f;
@@ -800,6 +831,8 @@ struct MotionDocumentView {
     ConstSpan<MotionConstraintDef> constraints;
     ConstSpan<MotionPhysicsDef> physics;
     ConstSpan<MotionListenerDef> listeners;
+    ConstSpan<MotionTextDef> texts;
+    ConstSpan<MotionTextPathDef> textPaths;
     ConstSpan<MotionViewModelDef> viewModels;
     ConstSpan<MotionViewModelFieldDef> vmFields;
     ConstSpan<MotionBindingDef> bindings;

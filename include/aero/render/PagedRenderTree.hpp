@@ -50,6 +50,8 @@ enum AeroVertexFlags : std::uint16_t {
     AeroVertexFlag_GrayscaleSdfText = 1u << 0u,
     AeroVertexFlag_HasBorder = 1u << 1u,
     AeroVertexFlag_PremultipliedAlpha = 1u << 2u,
+    // Slot zero is also the shared image atlas; mark textured indexed meshes explicitly.
+    AeroVertexFlag_SamplesSharedImageAtlas = 1u << 3u,
 };
 
 // 24-byte compact GPU vertex aligned with 32-bit float pipeline (0 fp64 conversion)

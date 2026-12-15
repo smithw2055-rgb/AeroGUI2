@@ -380,7 +380,10 @@ namespace {
             const float vy = place.destRect.y - place.v0 * virtualH;
             const float ax = (localPt.x - vx) * (ab.width / std::max(1e-4f, virtualW));
             const float ay = (localPt.y - vy) * (ab.height / std::max(1e-4f, virtualH));
-            if (!rt->HitTestArtboardPoint(mh, ax, ay)) {
+            // The coarse artboard test preserves generic MotionScene hit behavior,
+            // but a live nested listener may be outside every root artboard shape.
+            if (!rt->HitTestArtboardPoint(mh, ax, ay) &&
+                world.PickMotionListenerTarget(id, viewportPoint) == motion::kMotionInvalidIndex) {
                 return VisualNodeId{};
             }
         }
@@ -666,6 +669,14 @@ void VisualInputRouter::SanitizeSlot(PointerSlot& slot) noexcept {
         if (slot.capturedNode.IsValid() && !world_->IsAlive(slot.capturedNode)) {
             slot.capturedNode = VisualNodeId{};
         }
+        if (slot.hoveredMotion.IsValid() && !world_->IsAlive(slot.hoveredMotion)) {
+            slot.hoveredMotion = VisualNodeId{};
+            slot.hoveredMotionShape = 0xFFFFFFFFu;
+        }
+        if (slot.pressedMotion.IsValid() && !world_->IsAlive(slot.pressedMotion)) {
+            slot.pressedMotion = VisualNodeId{};
+            slot.pressedMotionShape = 0xFFFFFFFFu;
+        }
     }
 }
 
@@ -676,6 +687,49 @@ CursorKind VisualInputRouter::ResolveCursorForNode(VisualNodeId id) const noexce
     return world_->EffectiveCursor(id);
 }
 
+void VisualInputRouter::RouteMotionPointer(PointerSlot& slot, VisualNodeId owner, Point position, std::uint8_t event) {
+    if (!world_) return;
+    std::uint32_t shape=0xFFFFFFFFu;
+    for (std::size_t hops=0;owner.IsValid() && hops<=world_->LiveNodeCount();++hops) {
+        const auto* node=world_->GetNode(owner);
+        if (!node) break;
+        if (node->motionInstanceIndex!=0xFFFFFFFFu) {
+            shape=world_->PickMotionListenerTarget(owner,position);
+            break;
+        }
+        owner=node->parent;
+    }
+    if (shape==0xFFFFFFFFu) owner={};
+    if (owner!=slot.hoveredMotion || shape!=slot.hoveredMotionShape) {
+        world_->DispatchMotionListener(slot.hoveredMotion,slot.hoveredMotionShape,1u);
+        slot.hoveredMotion=owner;
+        slot.hoveredMotionShape=shape;
+        world_->DispatchMotionListener(owner,shape,0u);
+    }
+    if (event==4u) world_->DispatchMotionListener(owner,shape,4u);
+    if (event==2u) {
+        // Pair press/release on the same placement even if hover moves away.
+        if (slot.pressedMotion.IsValid())
+            world_->DispatchMotionListener(slot.pressedMotion,slot.pressedMotionShape,3u);
+        slot.pressedMotion=owner;
+        slot.pressedMotionShape=shape;
+        world_->DispatchMotionListener(owner,shape,2u);
+    }
+    if (event==3u) {
+        const auto pressed=slot.pressedMotion;
+        const auto pressedShape=slot.pressedMotionShape;
+        slot.pressedMotion={}; slot.pressedMotionShape=0xFFFFFFFFu;
+        if (pressed.IsValid()) {
+            world_->DispatchMotionListener(pressed,pressedShape,3u);
+            if (owner==pressed && shape==pressedShape)
+                world_->DispatchMotionListener(pressed,pressedShape,5u);
+        }
+        if (slot.pointerId!=0u) {
+            world_->DispatchMotionListener(owner,shape,1u);
+            slot.hoveredMotion={}; slot.hoveredMotionShape=0xFFFFFFFFu;
+        }
+    }
+}
 InputDispatchResult VisualInputRouter::DispatchPointerMove(
     Point position,
     std::uint8_t modifiers,
@@ -688,6 +742,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerMove(
     slot->lastPos = position;
     SanitizeSlot(*slot);
     const VisualNodeId rawHit = HitTest(position);
+    RouteMotionPointer(*slot, rawHit, position, 4u);
     SyncHoverTransition(
         world_,
         scriptDispatcher_,
@@ -709,7 +764,8 @@ InputDispatchResult VisualInputRouter::DispatchPointerMove(
             world_, scriptDispatcher_, target, VisualCallback_PointerMove, ev, true);
         return InputDispatchResult{true, ResolveCursorForNode(target)};
     }
-    if (!slot->isDown && !slot->capturedNode.IsValid() && !slot->hoveredNode.IsValid()) {
+    if (!slot->isDown && !slot->pressedMotion.IsValid() &&
+        !slot->capturedNode.IsValid() && !slot->hoveredNode.IsValid()) {
         slot->active = false;
     }
     return InputDispatchResult{false, CursorKind::Arrow};
@@ -729,6 +785,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerDown(
     slot->isDown = true;
     SanitizeSlot(*slot);
     const VisualNodeId rawHit = HitTest(position);
+    RouteMotionPointer(*slot, rawHit, position, button == PointerButton::Left ? 2u : 0u);
     SyncHoverTransition(
         world_,
         scriptDispatcher_,
@@ -755,7 +812,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerDown(
         if (!handled) {
             slot->isDown = false;
             SanitizeSlot(*slot);
-            if (!slot->capturedNode.IsValid() && !slot->hoveredNode.IsValid()) {
+            if (!slot->pressedMotion.IsValid() && !slot->capturedNode.IsValid() && !slot->hoveredNode.IsValid()) {
                 slot->active = false;
             }
         }
@@ -805,6 +862,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerUp(
     slot->isDown = false;
     SanitizeSlot(*slot);
     const VisualNodeId rawHit = HitTest(position);
+    RouteMotionPointer(*slot, rawHit, position, button == PointerButton::Left ? 3u : 0u);
     SyncHoverTransition(
         world_,
         scriptDispatcher_,
@@ -833,7 +891,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerUp(
             world_, scriptDispatcher_, target, VisualCallback_PointerUp, ev, true);
     }
     SanitizeSlot(*slot);
-    if (pointerId != 0u) {
+    if (pointerId != 0u && !slot->pressedMotion.IsValid()) {
         if (slot->capturedNode.IsValid()) {
             ReleasePointerCaptureFor(pointerId, slot->capturedNode);
         }
@@ -845,7 +903,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerUp(
     } else if (!slot->capturedNode.IsValid()) {
         SyncHoverTransition(
             world_, scriptDispatcher_, slot->hoveredNode, VisualNodeId{}, HitTest(position), position, modifiers, pointerId);
-        if (!slot->hoveredNode.IsValid()) {
+        if (!slot->hoveredNode.IsValid() && !slot->pressedMotion.IsValid()) {
             slot->active = false;
         }
     }
@@ -1124,6 +1182,12 @@ void VisualInputRouter::CancelPointerInteraction() noexcept {
             leaveEv.pointerId = slot.pointerId;
             (void)DispatchWithCallbackMask(
                 world_, scriptDispatcher_, slot.hoveredNode, VisualCallback_PointerLeave, leaveEv, false);
+        }
+        if (world_) {
+            world_->DispatchMotionListener(slot.hoveredMotion,slot.hoveredMotionShape,1u);
+            // Loss of capture releases the authored press but is never a click.
+            if (slot.pressedMotion.IsValid())
+                world_->DispatchMotionListener(slot.pressedMotion,slot.pressedMotionShape,3u);
         }
         slot = PointerSlot{};
     }

@@ -1,7 +1,9 @@
 #include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/motion/MotionHostBinding.hpp"
 #include "aero/visual/VisualAnimationEngine.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <unordered_map>
 
@@ -48,12 +50,24 @@ constexpr float kSpringMaxSettleSec = 5.0f;
     return false;
 }
 
+void AddVertexDelta(MotionEvaluatedNodePose& pose, MotionPropTarget prop, std::uint32_t address, float value) {
+    for (auto& channel : pose.vertexDeltas) {
+        if (channel.address == address && channel.prop == prop) {
+            channel.value += value;
+            return;
+        }
+    }
+    pose.vertexDeltas.push_back({address, prop, value});
+}
+
 void BlendOrAppendSample(std::vector<MotionPropertySample>& accum, const MotionPropertySample& s) {
     for (auto& existing : accum) {
         if (existing.targetNodeIdx == s.targetNodeIdx &&
             existing.prop == s.prop &&
             existing.subIndex == s.subIndex &&
-            existing.kind == s.kind) {
+            existing.kind == s.kind &&
+            (!(IsVertexAnimationChannel(s.prop, s.rgbaValue) ||
+               IsVertexAnimationChannel(existing.prop, existing.rgbaValue)) || existing.rgbaValue == s.rgbaValue)) {
             const float totalW = existing.blendWeight + s.blendWeight;
             if (totalW <= 1e-6f) {
                 return;
@@ -259,6 +273,8 @@ MotionInstanceHandle UnifiedMotionRuntime::CreateInstance(
         slot.evaluatedNodes = slot.animatedNodes;
     }
     ApplyNodeOverridesAndSolveConstraints(slot);
+    DiscoverNestedArtboards(slot);
+    if (!slot.nestedArtboards.empty()) WakeHost();
     ++liveCount_;
     if (slot.idleState == MotionIdleState::Active) {
         WakeHost();
@@ -287,6 +303,9 @@ void UnifiedMotionRuntime::FlushDeferredDestroys() noexcept {
         }
         slot.alive = false;
         slot.pendingDestroy = false;
+        slot.nestedArtboards.clear();
+        slot.nestedPointerTargets.clear();
+        slot.nestedDepth=0u;
         slot.doc.reset();
         slot.inputValues.clear();
         slot.triggerPending.clear();
@@ -321,6 +340,16 @@ const MotionDocumentView* UnifiedMotionRuntime::GetDocumentView(MotionInstanceHa
 std::uint32_t UnifiedMotionRuntime::GetArtboardIndex(MotionInstanceHandle handle) const noexcept {
     const InstanceSlot* slot = ResolveSlot(handle);
     return slot ? slot->artboardIdx : kMotionInvalidIndex;
+}
+
+std::uint32_t UnifiedMotionRuntime::GetStateMachineIndex(MotionInstanceHandle handle) const noexcept {
+    const auto* slot=ResolveSlot(handle);
+    return slot?slot->stateMachineIdx:kMotionInvalidIndex;
+}
+
+ConstSpan<MotionMat2D> UnifiedMotionRuntime::GetEvaluatedWorldMatrices(MotionInstanceHandle handle) const noexcept {
+    const auto* slot=ResolveSlot(handle);
+    return slot?ConstSpan<MotionMat2D>{slot->evaluatedWorldMats.data(),slot->evaluatedWorldMats.size()}:ConstSpan<MotionMat2D>{};
 }
 
 ConstSpan<MotionEvaluatedNodePose> UnifiedMotionRuntime::GetEvaluatedNodes(MotionInstanceHandle handle) const noexcept {
@@ -466,15 +495,36 @@ bool UnifiedMotionRuntime::SetSpeed(MotionInstanceHandle handle, float speed) {
 }
 
 bool UnifiedMotionRuntime::SetInputFloatByName(MotionInstanceHandle handle, std::string_view name, float value) {
-    return SetInputByNameHash(handle, HashMotionName64(name), value);
+    const InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc || !std::isfinite(value)) return false;
+    const auto& doc = slot->doc->View();
+    const auto hash = HashMotionName64(name);
+    if (doc.FindSmInputIndexByHash(slot->stateMachineIdx, hash) >= 0)
+        return SetInputByNameHash(handle, hash, value);
+    const auto index = FindMotionHostInput(doc, slot->stateMachineIdx, name, MotionSmInputKind::Number);
+    return index != kMotionInvalidIndex && SetInputFloat(handle, index, value);
 }
 
 bool UnifiedMotionRuntime::SetInputBoolByName(MotionInstanceHandle handle, std::string_view name, bool value) {
-    return SetInputByNameHash(handle, HashMotionName64(name), value ? 1.0f : 0.0f);
+    const InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc) return false;
+    const auto& doc = slot->doc->View();
+    const auto hash = HashMotionName64(name);
+    if (doc.FindSmInputIndexByHash(slot->stateMachineIdx, hash) >= 0)
+        return SetInputByNameHash(handle, hash, value ? 1.0f : 0.0f);
+    const auto index = FindMotionHostInput(doc, slot->stateMachineIdx, name, MotionSmInputKind::Bool);
+    return index != kMotionInvalidIndex && SetInputBool(handle, index, value);
 }
 
 bool UnifiedMotionRuntime::FireTriggerByName(MotionInstanceHandle handle, std::string_view name) {
-    return FireTriggerByNameHash(handle, HashMotionName64(name));
+    const InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc) return false;
+    const auto& doc = slot->doc->View();
+    const auto hash = HashMotionName64(name);
+    if (doc.FindSmInputIndexByHash(slot->stateMachineIdx, hash) >= 0)
+        return FireTriggerByNameHash(handle, hash);
+    const auto index = FindMotionHostInput(doc, slot->stateMachineIdx, name, MotionSmInputKind::Trigger);
+    return index != kMotionInvalidIndex && FireTrigger(handle, index);
 }
 
 namespace {
@@ -1102,6 +1152,10 @@ void UnifiedMotionRuntime::EvaluateNestedArtboardPose(
                 : k0.rgbaOrU32;
 
             MotionEvaluatedNodePose& pose = outPoses[localIdx];
+            if (IsVertexAnimationChannel(trk.propTarget, trk.flags)) {
+                AddVertexDelta(pose, trk.propTarget, trk.flags, sval);
+                continue;
+            }
             switch (trk.propTarget) {
                 case MotionPropTarget::X: pose.x = sval; break;
                 case MotionPropTarget::Y: pose.y = sval; break;
@@ -1543,6 +1597,10 @@ void UnifiedMotionRuntime::ApplySamplesToAnimatedNodes(
         if (w <= 1e-5f) continue;
 
         MotionEvaluatedNodePose& pose = slot.animatedNodes[localIdx];
+        if (IsVertexAnimationChannel(s.prop, s.rgbaValue)) {
+            AddVertexDelta(pose, s.prop, s.rgbaValue, s.scalarValue * w);
+            continue;
+        }
         auto blendScalar = [&](std::size_t ch, float& field, float val) {
             const std::size_t wi = static_cast<std::size_t>(localIdx) * kScalarCh + ch;
             const float prevW = slot.evalWeightAccum[wi];
@@ -1677,7 +1735,10 @@ bool UnifiedMotionRuntime::SwapDocument(
         }
     }
 
+    slot->nestedArtboards.clear();
+    slot->nestedPointerTargets.clear();
     slot->doc = std::move(newDoc);
+    DiscoverNestedArtboards(*slot);
     InitStateMachineRuntime(*slot);
     ResetEvaluatedNodesToRestPose(*slot);
     ApplyNodeOverridesAndSolveConstraints(*slot);
@@ -1997,6 +2058,9 @@ void UnifiedMotionRuntime::EvaluateClipSamples(
             }
         }
 
+        if (IsVertexAnimationChannel(trk.propTarget, trk.flags)) {
+            sample.rgbaValue = trk.flags; // Numeric vertex tracks carry an address instead of a color.
+        }
         BlendOrAppendSample(outAccum, sample);
     }
 }
@@ -2072,6 +2136,7 @@ bool UnifiedMotionRuntime::EvaluateClipAt(
     return true;
 }
 
+#include "MotionNestedArtboards.inl"
 bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySink* sink) {
     if (fixedDtSec < 0.0f) {
         fixedDtSec = 0.0f;
@@ -2084,6 +2149,7 @@ bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySi
             continue;
         }
         if (slot.idleState != MotionIdleState::Active && !slot.inputsDirty) {
+            if (!slot.paused) anyAdvanced=StepNestedArtboards(slot,fixedDtSec*slot.speed)||anyAdvanced;
             continue;
         }
         if (slot.paused && !slot.inputsDirty) {
@@ -2098,6 +2164,9 @@ bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySi
         bool stillActive = false;
 
         if (slot.stateMachineIdx < doc.stateMachines.size()) {
+            for (auto& animatedPose : slot.animatedNodes) {
+                animatedPose.vertexDeltas.clear();
+            }
             const MotionStateMachineDef& sm = doc.stateMachines[slot.stateMachineIdx];
             const auto layers = doc.smLayers.subspan(sm.layersRange.offset, sm.layersRange.count);
 
@@ -2157,6 +2226,12 @@ bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySi
                                     slot, doc, oldSt,
                                     exitT, prevT,
                                     ls.layerWeight, 0.0f, false, layerScratchSamples_);
+                                layerScratchSamples_.erase(
+                                    std::remove_if(layerScratchSamples_.begin(), layerScratchSamples_.end(),
+                                        [](const MotionPropertySample& sample) {
+                                            return IsVertexAnimationChannel(sample.prop, sample.rgbaValue);
+                                        }),
+                                    layerScratchSamples_.end());
                                 ApplySamplesToAnimatedNodes(slot, layerScratchSamples_, false);
                             }
 
@@ -2268,6 +2343,7 @@ bool UnifiedMotionRuntime::StepDeterministic(float fixedDtSec, IMotionPropertySi
             }
         }
 
+        if (!slot.paused) (void)StepNestedArtboards(slot,stepDt);
         slot.inputsDirty = false;
         slot.idleState = (stillActive && !slot.paused)
             ? MotionIdleState::Active
@@ -2295,6 +2371,9 @@ std::size_t UnifiedMotionRuntime::QueryLayerStates(
 
 bool UnifiedMotionRuntime::HasActiveMotion() const noexcept {
     for (const auto& s : slots_) {
+        if (s.alive && !s.pendingDestroy && !s.paused && HasActiveNestedArtboards(s)) {
+            return true;
+        }
         if (s.alive && !s.pendingDestroy && (s.idleState == MotionIdleState::Active || s.inputsDirty)) {
             return true;
         }
@@ -2307,6 +2386,32 @@ MotionIdleState UnifiedMotionRuntime::GetInstanceIdleState(MotionInstanceHandle 
     return slot ? slot->idleState : MotionIdleState::Sleeping;
 }
 
+std::uint32_t UnifiedMotionRuntime::DispatchPointerListeners(
+    MotionInstanceHandle handle, std::uint32_t localNodeIdx, std::uint8_t eventType) {
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc || !slot->doc->Valid() || eventType > 5u || slot->paused) return 0u;
+    const auto& doc = slot->doc->View();
+    if (slot->artboardIdx >= doc.artboards.size() || slot->stateMachineIdx >= doc.stateMachines.size()) return 0u;
+    const auto nodes = doc.artboards[slot->artboardIdx].nodesRange;
+    if (localNodeIdx >= nodes.count) return 0u;
+    const auto inputs = doc.stateMachines[slot->stateMachineIdx].inputsRange;
+    std::uint32_t count = 0u;
+    for (const auto& listener : doc.listeners) {
+        if (listener.targetNodeIdx != nodes.offset + localNodeIdx ||
+            listener.stateMachineIdx != slot->stateMachineIdx || listener.eventType != eventType ||
+            listener.inputIdx >= inputs.count || inputs.offset + listener.inputIdx >= doc.smInputs.size()) continue;
+        const auto kind = static_cast<std::uint8_t>(doc.smInputs[inputs.offset + listener.inputIdx].kind);
+        bool applied = false;
+        if (listener.actionType == 0u && kind == static_cast<std::uint8_t>(MotionSmInputKind::Number) && std::isfinite(listener.value))
+            applied = SetInputFloat(handle, listener.inputIdx, listener.value);
+        else if (listener.actionType == 1u && kind == static_cast<std::uint8_t>(MotionSmInputKind::Bool) && std::isfinite(listener.value))
+            applied = SetInputBool(handle, listener.inputIdx, listener.value != 0.0f);
+        else if (listener.actionType == 2u && kind == 2u)
+            applied = FireTrigger(handle, listener.inputIdx);
+        if (applied) ++count;
+    }
+    return count;
+}
 void UnifiedMotionRuntime::NotifyPointerEventWake(MotionInstanceHandle handle) noexcept {
     InstanceSlot* slot = ResolveSlot(handle);
     if (!slot) {

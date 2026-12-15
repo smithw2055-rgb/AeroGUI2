@@ -344,6 +344,7 @@ endif()
 # 3. Visual Microkernel (VisualWorld + Drawing + Anim + Input + HostBindings + IView)
 # ============================================================================
 add_library(aerogui_visual STATIC
+    src/visual/MotionVectorHitTest.cpp
     src/visual/VisualTree.cpp
     src/visual/VisualLayoutSolver.cpp
     src/visual/SyntaxHighlighter.cpp

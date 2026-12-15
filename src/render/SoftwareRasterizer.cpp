@@ -3682,7 +3682,8 @@ void SoftwareRasterizer::RasterizeTreeToRgba8(
                         float g = sg0;
                         float b = sb0;
                         float a = sa0;
-                        if (dm.imageSlotId != 0u && store != nullptr) {
+                        if (store != nullptr && (dm.imageSlotId != 0u ||
+                            (v0.flags & AeroVertexFlag_SamplesSharedImageAtlas) != 0u)) {
                             const float u = w0 * v0.u + w1 * v1.u + w2 * v2.u;
                             const float v = w0 * v0.v + w1 * v1.v + w2 * v2.v;
                             const Color tc = store->Images().SampleBilinearRgba(dm.imageSlotId, u, v);
@@ -3826,7 +3827,7 @@ void SoftwareRasterizer::RasterizeTreeToRgba8(
                 });
         };
 
-        if (blurSpans.empty()) {
+        if (blurSpans.empty() && dynamicDraws.empty()) {
             runParallelNodeSlice(0u, nNodes, 0u);
             return;
         }

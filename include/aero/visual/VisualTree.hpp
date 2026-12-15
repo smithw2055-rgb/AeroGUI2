@@ -1019,6 +1019,9 @@ public:
         std::shared_ptr<const motion::MotionDocumentOwner> doc,
         std::string_view artboardName = {},
         std::string_view stateMachineName = {});
+    bool SetMotionDocumentByIndex(
+        VisualNodeId id, std::shared_ptr<const motion::MotionDocumentOwner> doc,
+        std::uint32_t artboardIndex, std::uint32_t stateMachineIndex);
     bool SetMotionStretch(
         VisualNodeId id,
         Stretch stretch,
@@ -1079,6 +1082,8 @@ public:
     [[nodiscard]] const VisualMotionOverlapHit* GetCachedMotionOverlap(std::size_t idx) const noexcept;
     [[nodiscard]] ObjectRef GetCachedMotionOverlapOwnerA(std::size_t idx) const noexcept;
     [[nodiscard]] ObjectRef GetCachedMotionOverlapOwnerB(std::size_t idx) const noexcept;
+    [[nodiscard]] std::uint32_t PickMotionListenerTarget(VisualNodeId id, Point position) const;
+    void DispatchMotionListener(VisualNodeId id, std::uint32_t shape, std::uint8_t event);
     [[nodiscard]] bool QueryMotionPointHit(
         VisualNodeId motionNodeId,
         Point worldPt,

@@ -1,4 +1,7 @@
+#include "MotionArtboardPlacement.hpp"
 #include "aero/visual/VisualRenderAdapter.hpp"
+#include "aero/motion/MotionTextLayout.hpp"
+#include "aero/visual/MotionVectorHitTest.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -2739,12 +2742,29 @@ struct MotionVertDesc {
     bool isCubic = false;
 };
 
-void FlattenMotionCubic(Point p0, Point p1, Point p2, Point p3, int depth, std::vector<Point>& out) {
+// Flatten in local coordinates, but measure flatness against the view's pixel
+// scale. Projection checks keep a collinear cusp from becoming a straight line.
+void FlattenMotionCubic(
+    Point p0, Point p1, Point p2, Point p3, int depth, std::vector<Point>& out, float toleranceSq) {
     const float dx = p3.x - p0.x;
     const float dy = p3.y - p0.y;
-    const float d2 = std::fabs((p1.x - p3.x) * dy - (p1.y - p3.y) * dx);
-    const float d3 = std::fabs((p2.x - p3.x) * dy - (p2.y - p3.y) * dx);
-    if (depth >= 5 || (d2 + d3) * (d2 + d3) <= 0.55f * (dx * dx + dy * dy + 1.0f)) {
+    const float ux = p1.x - p0.x;
+    const float uy = p1.y - p0.y;
+    const float vx = p2.x - p0.x;
+    const float vy = p2.y - p0.y;
+    const float chordSq = dx * dx + dy * dy;
+    bool flat = false;
+    if (chordSq > 1e-12f) {
+        const float d1 = dx * uy - dy * ux;
+        const float d2 = dx * vy - dy * vx;
+        const float s1 = ux * dx + uy * dy;
+        const float s2 = vx * dx + vy * dy;
+        flat = s1 >= 0.0f && s2 >= s1 && s2 <= chordSq &&
+            std::max(d1 * d1, d2 * d2) <= toleranceSq * chordSq;
+    } else {
+        flat = std::max(ux * ux + uy * uy, vx * vx + vy * vy) <= toleranceSq;
+    }
+    if (depth >= 9 || flat) {
         out.push_back(p3);
         return;
     }
@@ -2754,13 +2774,20 @@ void FlattenMotionCubic(Point p0, Point p1, Point p2, Point p3, int depth, std::
     const Point p012{(p01.x + p12.x) * 0.5f, (p01.y + p12.y) * 0.5f};
     const Point p123{(p12.x + p23.x) * 0.5f, (p12.y + p23.y) * 0.5f};
     const Point p0123{(p012.x + p123.x) * 0.5f, (p012.y + p123.y) * 0.5f};
-    FlattenMotionCubic(p0, p01, p012, p0123, depth + 1, out);
-    FlattenMotionCubic(p0123, p123, p23, p3, depth + 1, out);
+    FlattenMotionCubic(p0, p01, p012, p0123, depth + 1, out, toleranceSq);
+    FlattenMotionCubic(p0123, p123, p23, p3, depth + 1, out, toleranceSq);
+}
+
+float MotionCurveToleranceSq(const Matrix2D& m) noexcept {
+    const float pixelsPerUnit = std::max(
+        std::hypot(m.m00, m.m10), std::hypot(m.m01, m.m11));
+    const float tol = 0.30f / std::clamp(pixelsPerUnit, 0.01f, 1000.0f);
+    return tol * tol;
 }
 
 MotionSubpath BuildMotionRoundedRectSubpath(
     float ox, float oy, float w, float h,
-    float rTL, float rTR, float rBR, float rBL) {
+    float rTL, float rTR, float rBR, float rBL, float toleranceSq) {
     MotionSubpath sp{};
     sp.closed = true;
     const float x0 = -ox * w;
@@ -2775,17 +2802,17 @@ MotionSubpath BuildMotionRoundedRectSubpath(
     constexpr float kK = 0.55228475f;
     sp.pts.push_back(Point{x0 + rTL, y0});
     sp.pts.push_back(Point{x1 - rTR, y0});
-    if (rTR > 0.05f) FlattenMotionCubic({x1 - rTR, y0}, {x1 - rTR * (1.0f - kK), y0}, {x1, y0 + rTR * (1.0f - kK)}, {x1, y0 + rTR}, 0, sp.pts);
+    if (rTR > 0.05f) FlattenMotionCubic({x1 - rTR, y0}, {x1 - rTR * (1.0f - kK), y0}, {x1, y0 + rTR * (1.0f - kK)}, {x1, y0 + rTR}, 0, sp.pts, toleranceSq);
     sp.pts.push_back(Point{x1, y1 - rBR});
-    if (rBR > 0.05f) FlattenMotionCubic({x1, y1 - rBR}, {x1, y1 - rBR * (1.0f - kK)}, {x1 - rBR * (1.0f - kK), y1}, {x1 - rBR, y1}, 0, sp.pts);
+    if (rBR > 0.05f) FlattenMotionCubic({x1, y1 - rBR}, {x1, y1 - rBR * (1.0f - kK)}, {x1 - rBR * (1.0f - kK), y1}, {x1 - rBR, y1}, 0, sp.pts, toleranceSq);
     sp.pts.push_back(Point{x0 + rBL, y1});
-    if (rBL > 0.05f) FlattenMotionCubic({x0 + rBL, y1}, {x0 + rBL * (1.0f - kK), y1}, {x0, y1 - rBL * (1.0f - kK)}, {x0, y1 - rBL}, 0, sp.pts);
+    if (rBL > 0.05f) FlattenMotionCubic({x0 + rBL, y1}, {x0 + rBL * (1.0f - kK), y1}, {x0, y1 - rBL * (1.0f - kK)}, {x0, y1 - rBL}, 0, sp.pts, toleranceSq);
     sp.pts.push_back(Point{x0, y0 + rTL});
-    if (rTL > 0.05f) FlattenMotionCubic({x0, y0 + rTL}, {x0, y0 + rTL * (1.0f - kK)}, {x0 + rTL * (1.0f - kK), y0}, {x0 + rTL, y0}, 0, sp.pts);
+    if (rTL > 0.05f) FlattenMotionCubic({x0, y0 + rTL}, {x0, y0 + rTL * (1.0f - kK)}, {x0 + rTL * (1.0f - kK), y0}, {x0 + rTL, y0}, 0, sp.pts, toleranceSq);
     return sp;
 }
 
-MotionSubpath BuildMotionEllipseSubpath(float ox, float oy, float w, float h) {
+MotionSubpath BuildMotionEllipseSubpath(float ox, float oy, float w, float h, float toleranceSq) {
     MotionSubpath sp{};
     sp.closed = true;
     const float cx = (0.5f - ox) * w;
@@ -2794,241 +2821,32 @@ MotionSubpath BuildMotionEllipseSubpath(float ox, float oy, float w, float h) {
     const float ry = 0.5f * h;
     constexpr float kK = 0.55228475f;
     sp.pts.push_back(Point{cx + rx, cy});
-    FlattenMotionCubic({cx + rx, cy}, {cx + rx, cy + ry * kK}, {cx + rx * kK, cy + ry}, {cx, cy + ry}, 0, sp.pts);
-    FlattenMotionCubic({cx, cy + ry}, {cx - rx * kK, cy + ry}, {cx - rx, cy + ry * kK}, {cx - rx, cy}, 0, sp.pts);
-    FlattenMotionCubic({cx - rx, cy}, {cx - rx, cy - ry * kK}, {cx - rx * kK, cy - ry}, {cx, cy - ry}, 0, sp.pts);
-    FlattenMotionCubic({cx, cy - ry}, {cx + rx * kK, cy - ry}, {cx + rx, cy - ry * kK}, {cx + rx, cy}, 0, sp.pts);
+    FlattenMotionCubic({cx + rx, cy}, {cx + rx, cy + ry * kK}, {cx + rx * kK, cy + ry}, {cx, cy + ry}, 0, sp.pts, toleranceSq);
+    FlattenMotionCubic({cx, cy + ry}, {cx - rx * kK, cy + ry}, {cx - rx, cy + ry * kK}, {cx - rx, cy}, 0, sp.pts, toleranceSq);
+    FlattenMotionCubic({cx - rx, cy}, {cx - rx, cy - ry * kK}, {cx - rx * kK, cy - ry}, {cx, cy - ry}, 0, sp.pts, toleranceSq);
+    FlattenMotionCubic({cx, cy - ry}, {cx + rx * kK, cy - ry}, {cx + rx, cy - ry * kK}, {cx + rx, cy}, 0, sp.pts, toleranceSq);
     return sp;
 }
 
-void AppendMotionTrimmedSubpathSegment(
-    const MotionSubpath& sp,
-    const std::vector<float>& cumDist,
-    float d0,
-    float d1,
-    std::vector<MotionSubpath>& out) {
-    const std::size_t n = sp.pts.size();
-    const std::size_t segCount = sp.closed ? n : (n > 0u ? (n - 1u) : 0u);
-    if (segCount == 0u || cumDist.size() != segCount + 1u) return;
-    const float totalLen = cumDist.back();
-    const float c0 = std::clamp(d0, 0.0f, totalLen);
-    const float c1 = std::clamp(d1, 0.0f, totalLen);
-    if (c1 - c0 <= 1e-4f) return;
+#include "MotionPathTrim.inl"
+#include "MotionMaskStrength.inl"
+#include "MotionIsolatedMask.inl"
+#include "MotionThinCoverage.inl"
+#include "MotionStrokeTessellation.inl"
 
-    auto evalAt = [&](float dist, std::size_t& outSegIdx) noexcept -> Point {
-        for (std::size_t s = 0u; s < segCount; ++s) {
-            if (dist <= cumDist[s + 1u] || s + 1u == segCount) {
-                outSegIdx = s;
-                const float s0 = cumDist[s];
-                const float s1 = cumDist[s + 1u];
-                const float segLen = s1 - s0;
-                const float t = (segLen > 1e-6f) ? std::clamp((dist - s0) / segLen, 0.0f, 1.0f) : 0.0f;
-                const Point a = sp.pts[s];
-                const Point b = sp.pts[(s + 1u) % n];
-                return Point{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
-            }
-        }
-        outSegIdx = segCount - 1u;
-        return sp.pts[sp.closed ? 0u : (n - 1u)];
-    };
-
-    std::size_t segStart = 0u, segEnd = 0u;
-    const Point pStart = evalAt(c0, segStart);
-    const Point pEnd = evalAt(c1, segEnd);
-    MotionSubpath seg{};
-    seg.closed = false;
-    seg.pts.push_back(pStart);
-    for (std::size_t v = segStart + 1u; v <= segEnd && v < n; ++v) {
-        if (cumDist[v] > c0 + 1e-5f && cumDist[v] < c1 - 1e-5f) {
-            seg.pts.push_back(sp.pts[v]);
-        }
+[[nodiscard]] bool ComputeMotionStrokeBounds(
+    const std::vector<Point>& triangles,
+    float& minX, float& minY, float& maxX, float& maxY) noexcept {
+    if (triangles.empty()) return false;
+    minX = maxX = triangles.front().x;
+    minY = maxY = triangles.front().y;
+    for (const Point& p : triangles) {
+        minX = std::min(minX, p.x);
+        minY = std::min(minY, p.y);
+        maxX = std::max(maxX, p.x);
+        maxY = std::max(maxY, p.y);
     }
-    if (std::hypot(pEnd.x - seg.pts.back().x, pEnd.y - seg.pts.back().y) > 1e-5f) {
-        seg.pts.push_back(pEnd);
-    }
-    if (seg.pts.size() >= 2u) {
-        out.push_back(std::move(seg));
-    }
-}
-
-void TrimMotionSubpaths(
-    const std::vector<MotionSubpath>& src,
-    float trimStart,
-    float trimEnd,
-    float trimOffset,
-    std::uint32_t trimMode,
-    std::vector<MotionSubpath>& out) {
-    out.clear();
-    const float lo = std::min(trimStart, trimEnd);
-    const float hi = std::max(trimStart, trimEnd);
-    const float span = hi - lo;
-    if (span <= 1e-4f) return;
-    if (span >= 1.0f - 1e-4f) {
-        out = src;
-        return;
-    }
-    const float shiftedStart = lo + trimOffset;
-    const float ws = shiftedStart - std::floor(shiftedStart);
-    const float we = ws + span;
-    std::pair<float, float> intervals[2];
-    int intervalCount = 0;
-    intervals[intervalCount++] = {ws, std::min(1.0f, we)};
-    if (we > 1.0f + 1e-4f) {
-        intervals[intervalCount++] = {0.0f, std::min(1.0f, we - 1.0f)};
-    }
-    std::vector<std::vector<float>> allCumDist(src.size());
-    float grandTotal = 0.0f;
-    for (std::size_t idx = 0u; idx < src.size(); ++idx) {
-        const MotionSubpath& sp = src[idx];
-        const std::size_t n = sp.pts.size();
-        const std::size_t segCount = sp.closed ? n : (n > 0u ? (n - 1u) : 0u);
-        auto& cd = allCumDist[idx];
-        cd.assign(segCount + 1u, 0.0f);
-        for (std::size_t s = 0u; s < segCount; ++s) {
-            const Point a = sp.pts[s];
-            const Point b = sp.pts[(s + 1u) % n];
-            cd[s + 1u] = cd[s] + std::hypot(b.x - a.x, b.y - a.y);
-        }
-        grandTotal += cd.back();
-    }
-    if (trimMode == 2u) {
-        if (grandTotal <= 1e-4f) return;
-        for (int ii = 0; ii < intervalCount; ++ii) {
-            const float targetStart = intervals[ii].first * grandTotal;
-            const float targetEnd = intervals[ii].second * grandTotal;
-            float cursor = 0.0f;
-            for (std::size_t idx = 0u; idx < src.size(); ++idx) {
-                const float subLen = allCumDist[idx].back();
-                const float subEnd = cursor + subLen;
-                const float ov0 = std::max(targetStart, cursor);
-                const float ov1 = std::min(targetEnd, subEnd);
-                if (ov1 - ov0 > 1e-4f) {
-                    AppendMotionTrimmedSubpathSegment(src[idx], allCumDist[idx], ov0 - cursor, ov1 - cursor, out);
-                }
-                cursor = subEnd;
-            }
-        }
-    } else {
-        for (std::size_t idx = 0u; idx < src.size(); ++idx) {
-            const float subLen = allCumDist[idx].back();
-            if (subLen <= 1e-4f) continue;
-            for (int ii = 0; ii < intervalCount; ++ii) {
-                AppendMotionTrimmedSubpathSegment(
-                    src[idx], allCumDist[idx],
-                    intervals[ii].first * subLen,
-                    intervals[ii].second * subLen,
-                    out);
-            }
-        }
-    }
-}
-
-void ExpandMotionStrokeToSubpaths(
-    const std::vector<MotionSubpath>& src,
-    float halfW,
-    std::uint32_t cap,
-    std::vector<MotionSubpath>& out) {
-    out.clear();
-    if (halfW <= 0.02f) return;
-    thread_local std::vector<Point> clean;
-    thread_local std::vector<Point> normals;
-    thread_local std::vector<Point> leftSide;
-    thread_local std::vector<Point> rightSide;
-
-    for (const MotionSubpath& sp : src) {
-        if (sp.pts.size() < 2u) continue;
-        clean.clear();
-        for (const Point& p : sp.pts) {
-            if (clean.empty() || std::hypot(p.x - clean.back().x, p.y - clean.back().y) > 0.02f) {
-                clean.push_back(p);
-            }
-        }
-        if (sp.closed && clean.size() >= 2u &&
-            std::hypot(clean.front().x - clean.back().x, clean.front().y - clean.back().y) <= 0.02f) {
-            clean.pop_back();
-        }
-        if (clean.size() < 2u) continue;
-
-        const std::size_t n = clean.size();
-        const std::size_t segCount = sp.closed ? n : (n - 1u);
-        normals.resize(segCount);
-        for (std::size_t i = 0u; i < segCount; ++i) {
-            const Point a = clean[i];
-            const Point b = clean[(i + 1u) % n];
-            const float dx = b.x - a.x;
-            const float dy = b.y - a.y;
-            const float len = std::max(1e-4f, std::hypot(dx, dy));
-            normals[i] = Point{-dy / len, dx / len};
-        }
-
-        leftSide.clear();
-        rightSide.clear();
-        auto addJoin = [&](Point pt, Point n0, Point n1, std::vector<Point>& side, float sign) {
-            const Point m{n0.x + n1.x, n0.y + n1.y};
-            const float mlen2 = m.x * m.x + m.y * m.y;
-            if (mlen2 > 0.25f) {
-                const float scale = std::min(2.2f, 2.0f / mlen2);
-                side.push_back(Point{pt.x + sign * m.x * scale * halfW, pt.y + sign * m.y * scale * halfW});
-            } else {
-                side.push_back(Point{pt.x + sign * n0.x * halfW, pt.y + sign * n0.y * halfW});
-                side.push_back(Point{pt.x + sign * n1.x * halfW, pt.y + sign * n1.y * halfW});
-            }
-        };
-
-        for (std::size_t i = 0u; i < n; ++i) {
-            if (!sp.closed && i == 0u) {
-                const Point n0 = normals[0];
-                leftSide.push_back(Point{clean[0].x + n0.x * halfW, clean[0].y + n0.y * halfW});
-                rightSide.push_back(Point{clean[0].x - n0.x * halfW, clean[0].y - n0.y * halfW});
-            } else if (!sp.closed && i == n - 1u) {
-                const Point n0 = normals[segCount - 1u];
-                leftSide.push_back(Point{clean[i].x + n0.x * halfW, clean[i].y + n0.y * halfW});
-                rightSide.push_back(Point{clean[i].x - n0.x * halfW, clean[i].y - n0.y * halfW});
-            } else {
-                const Point nPrev = normals[(i + segCount - 1u) % segCount];
-                const Point nNext = normals[i % segCount];
-                addJoin(clean[i], nPrev, nNext, leftSide, 1.0f);
-                addJoin(clean[i], nPrev, nNext, rightSide, -1.0f);
-            }
-        }
-
-        if (sp.closed) {
-            MotionSubpath outer{};
-            outer.closed = true;
-            outer.pts = leftSide;
-            out.push_back(std::move(outer));
-            MotionSubpath inner{};
-            inner.closed = true;
-            inner.pts.assign(rightSide.rbegin(), rightSide.rend());
-            out.push_back(std::move(inner));
-        } else {
-            MotionSubpath poly{};
-            poly.closed = true;
-            poly.pts = leftSide;
-            if (cap == 1u) {
-                const Point pEnd = clean.back();
-                const Point nEnd = normals.back();
-                const float baseAng = std::atan2(nEnd.y, nEnd.x);
-                for (int s = 1; s < 6; ++s) {
-                    const float a = baseAng - kPi * (static_cast<float>(s) / 6.0f);
-                    poly.pts.push_back(Point{pEnd.x + std::cos(a) * halfW, pEnd.y + std::sin(a) * halfW});
-                }
-            }
-            for (std::size_t k = rightSide.size(); k > 0u; --k) {
-                poly.pts.push_back(rightSide[k - 1u]);
-            }
-            if (cap == 1u) {
-                const Point pStart = clean.front();
-                const Point nStart = normals.front();
-                const float baseAng = std::atan2(-nStart.y, -nStart.x);
-                for (int s = 1; s < 6; ++s) {
-                    const float a = baseAng - kPi * (static_cast<float>(s) / 6.0f);
-                    poly.pts.push_back(Point{pStart.x + std::cos(a) * halfW, pStart.y + std::sin(a) * halfW});
-                }
-            }
-            out.push_back(std::move(poly));
-        }
-    }
+    return maxX > minX && maxY > minY;
 }
 
 [[nodiscard]] bool ComputeMotionSubpathsBounds(
@@ -3334,25 +3152,51 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
         return 0u;
     }
 
-    const ImageStretchPlacement place = ComputeImageStretchPlacement(rect, ab.width, ab.height, stretch, stretchDir);
-    if (!place.valid) {
-        return 0u;
-    }
-    const float spanU = std::max(1e-5f, place.u1 - place.u0);
-    const float spanV = std::max(1e-5f, place.v1 - place.v0);
-    const float virtualW = place.destRect.width / spanU;
-    const float virtualH = place.destRect.height / spanV;
-    const float vx = place.destRect.x - place.u0 * virtualW;
-    const float vy = place.destRect.y - place.v0 * virtualH;
-    const Matrix2D artboardToNode{
-        virtualW / ab.width, 0.0f,
-        0.0f, virtualH / ab.height,
-        vx, vy};
-    const Matrix2D artboardWorld2D = Matrix2D::Multiply(world2D, artboardToNode);
+    const auto place = detail::PlaceMotionArtboard(rect, ab.width, ab.height, stretch, stretchDir);
+    if (!place.valid) return 0u;
+    const Matrix2D artboardWorld2D = Matrix2D::Multiply(world2D, place.artboardToNode);
 
+    const std::uint64_t docIdentity = reinterpret_cast<std::uintptr_t>(doc->artboards.data()) ^
+        (static_cast<std::uint64_t>(handle.index) << 32u) ^ handle.generation;
+    thread_local std::vector<motion::MotionMat2D> worldMats;
+    rt->ComputeArtboardNodeWorldMatrices(handle, worldMats);
+    return EmitMotionArtboard(tree, doc, abIdx, rt->GetEvaluatedNodes(handle), &worldMats, rt->GetElapsedTimeSec(handle),
+        docIdentity, node, artboardWorld2D, world3D, has3D, blend, tintMod,
+        TransformRectViewportBounds(place.clipRect, world2D, world3D, has3D), false, motion::kMotionInvalidIndex, rt, handle);
+}
+
+std::size_t VisualRenderAdapter::BuildMotionVectorLayer(
+    const motion::MotionDocumentView& doc, std::uint32_t artboard,
+    motion::ConstSpan<motion::MotionEvaluatedNodePose> poses,
+    const std::vector<motion::MotionMat2D>& worldMats, float elapsedTimeSec,
+    std::uint32_t width, std::uint32_t height, std::uint32_t localNode, PagedRenderTree& tree, UIResourceStore* resources) {
+    tree.Clear();
+    tree.SetResourceStore(resources);
+    if (resources) resources->BeginPathMaskFrame();
+    tree.SetUseGpuVectorStencil(true); // Also interpreted by the shared software rasterizer.
+    if (width == 0 || height == 0 || artboard >= doc.artboards.size()) return 0u;
+    const auto& ab = doc.artboards[artboard];
+    if (ab.width <= 0.0f || ab.height <= 0.0f) return 0u;
+    // Keep a stable owner for batched primitives; this layer is consumed before the next call.
+    thread_local const VisualNode owner{};
+    const Matrix2D toPixels{static_cast<float>(width) / ab.width, 0.0f, 0.0f,
+                            static_cast<float>(height) / ab.height, 0.0f, 0.0f};
+    return EmitMotionArtboard(tree, &doc, artboard, poses, worldMats.empty() ? nullptr : &worldMats, elapsedTimeSec,
+        reinterpret_cast<std::uintptr_t>(doc.artboards.data()), owner, toPixels,
+        Matrix4x4::Identity(), false, BlendingMode::Normal, Color{1,1,1,1},
+        Rect{0,0,static_cast<float>(width),static_cast<float>(height)}, true, localNode);
+}
+
+std::size_t VisualRenderAdapter::EmitMotionArtboard(
+    PagedRenderTree& tree, const motion::MotionDocumentView* doc, std::uint32_t abIdx,
+    motion::ConstSpan<motion::MotionEvaluatedNodePose> instancePoses,
+    const std::vector<motion::MotionMat2D>* worldMats, float elapsedTimeSec,
+    std::uint64_t docIdentity, const VisualNode& node, const Matrix2D& artboardWorld2D,
+    const Matrix4x4& world3D, bool has3D, BlendingMode blend, Color tintMod, Rect worldClip,
+    bool vectorOnly, std::uint32_t localNode,
+    const motion::UnifiedMotionRuntime* runtime, motion::MotionInstanceHandle instance) {
     const bool prevClipEnabled = tree.activeClipEnabled_;
     const Rect prevClipRect = tree.activeClipRect_;
-    const Rect worldClip = TransformRectViewportBounds(place.destRect, world2D, world3D, has3D);
     tree.activeClipRect_ = prevClipEnabled ? IntersectRects(prevClipRect, worldClip) : worldClip;
     tree.activeClipEnabled_ = true;
 
@@ -3361,10 +3205,7 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
     const bool useGpuStencil = tree.UseGpuVectorStencil();
     UIResourceStore* store = tree.ResourceStore();
 
-    const auto instancePoses = rt->GetEvaluatedNodes(handle);
-    const std::uint64_t docIdentity = reinterpret_cast<std::uintptr_t>(doc->artboards.data()) ^
-        (static_cast<std::uint64_t>(handle.index) << 32u) ^ handle.generation;
-
+    const motion::MotionTextOwnerIndex textOwners(doc->texts);
     constexpr int kMaxMotionDepth = 6;
     thread_local std::vector<motion::MotionEvaluatedNodePose> sNestedPoseStack[kMaxMotionDepth];
     thread_local std::vector<motion::MotionMat2D> sMotionWorldStack[kMaxMotionDepth];
@@ -3376,7 +3217,6 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
     thread_local std::vector<MotionSubpath> sShapeSubpaths;
     thread_local std::vector<MotionSubpath> sTrimmedSubpaths;
     thread_local std::vector<MotionSubpath> sNextTrimmedSubpaths;
-    thread_local std::vector<MotionSubpath> sStrokeSubpaths;
     thread_local std::vector<MotionSubpath> sClipSubpaths;
     thread_local std::vector<MotionVertDesc> sRawVerts;
     thread_local std::vector<MotionVertDesc> sSkinnedVerts;
@@ -3386,15 +3226,14 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
     thread_local std::vector<std::uint16_t> sMeshIdx;
     thread_local std::vector<Matrix2D> sSkinPalette;
 
-    const float elapsedTimeSec = rt->GetElapsedTimeSec(handle);
-
     auto emitArtboard = [&](std::uint32_t curAbIdx,
                             const Matrix2D& curArtboardWorld2D,
                             float curAlpha,
                             int depth,
                             motion::ConstSpan<motion::MotionEvaluatedNodePose> curPoses,
                             const std::vector<motion::MotionMat2D>* precomputedWorldMats,
-                            auto& selfEmit) -> std::size_t {
+                            const motion::UnifiedMotionRuntime* currentRuntime, motion::MotionInstanceHandle currentInstance,
+                            std::uint8_t inheritedClipMask, auto& selfEmit) -> std::size_t {
         if (depth >= kMaxMotionDepth || curAbIdx >= doc->artboards.size() || curAlpha <= 0.001f) {
             return 0u;
         }
@@ -3430,11 +3269,7 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
         auto& rawWorldMats = sMotionWorldStack[depth];
         const std::vector<motion::MotionMat2D>* activeWorldMatsPtr = precomputedWorldMats;
         if (!activeWorldMatsPtr) {
-            if (depth == 0) {
-                rt->ComputeArtboardNodeWorldMatrices(handle, rawWorldMats);
-            } else {
-                motion::UnifiedMotionRuntime::ComputeArtboardNodeWorldMatrices(*doc, curAbIdx, curPoses, rawWorldMats);
-            }
+            motion::UnifiedMotionRuntime::ComputeArtboardNodeWorldMatrices(*doc, curAbIdx, curPoses, rawWorldMats);
             activeWorldMatsPtr = &rawWorldMats;
         }
         const auto& activeWorldMats = *activeWorldMatsPtr;
@@ -3494,7 +3329,7 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
 
         // 2. Emit Artboard background paints (Solid, LinearGradient, RadialGradient)
         const auto bgPaints = doc->paints.subspan(curAb.bgPaintsRange.offset, curAb.bgPaintsRange.count);
-        for (std::size_t bgIdx = 0u; bgIdx < bgPaints.size(); ++bgIdx) {
+        for (std::size_t bgIdx = 0u; bgIdx < bgPaints.size() && !(vectorOnly && depth == 0); ++bgIdx) {
             const motion::MotionPaintDef& bg = bgPaints[bgIdx];
             if (bg.enabled == 0u || bg.isStroke != 0u || bg.style == motion::MotionPaintStyle::None) continue;
             const float effOp = std::clamp(bg.opacity * curAlpha, 0.0f, 1.0f);
@@ -3593,12 +3428,13 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
             return fallbackMat.TransformPoint(pt);
         };
 
-        auto appendPathInArtboardSpace = [&](std::uint32_t pathLocalIdx, const motion::MotionPathDef& p, const Matrix2D& pm, std::vector<MotionSubpath>& outPaths) {
+        auto appendPathInArtboardSpace = [&](std::uint32_t pathLocalIdx, std::uint32_t localPathIndex, const motion::MotionPathDef& p, const Matrix2D& pm, std::vector<MotionSubpath>& outPaths) {
             auto xformSubpath = [&](MotionSubpath& sp) {
                 for (Point& pt : sp.pts) {
                     pt = pm.TransformPoint(pt);
                 }
             };
+            const float localToleranceSq = MotionCurveToleranceSq(Matrix2D::Multiply(curArtboardWorld2D, pm));
             const bool hasPathPose = (pathLocalIdx < curPoses.size());
             const float pw = (hasPathPose && curPoses[pathLocalIdx].hasWidthOverride) ? curPoses[pathLocalIdx].width : p.width;
             const float ph = (hasPathPose && curPoses[pathLocalIdx].hasHeightOverride) ? curPoses[pathLocalIdx].height : p.height;
@@ -3606,14 +3442,14 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                 if (std::fabs(pw) <= 1e-4f || std::fabs(ph) <= 1e-4f) return;
                 MotionSubpath sp = BuildMotionRoundedRectSubpath(
                     p.originX, p.originY, pw, ph,
-                    p.radiusTL, p.radiusTR, p.radiusBR, p.radiusBL);
+                    p.radiusTL, p.radiusTR, p.radiusBR, p.radiusBL, localToleranceSq);
                 xformSubpath(sp);
                 outPaths.push_back(std::move(sp));
                 return;
             }
             if (p.kind == motion::MotionPathKind::Ellipse) {
                 if (std::fabs(pw) <= 1e-4f || std::fabs(ph) <= 1e-4f) return;
-                MotionSubpath sp = BuildMotionEllipseSubpath(p.originX, p.originY, pw, ph);
+                MotionSubpath sp = BuildMotionEllipseSubpath(p.originX, p.originY, pw, ph, localToleranceSq);
                 xformSubpath(sp);
                 outPaths.push_back(std::move(sp));
                 return;
@@ -3643,7 +3479,17 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
             sRawVerts.clear();
             sSkinnedVerts.clear();
             bool canUseSkin = hasSkin;
-            for (const motion::MotionPathVertexDef& v : verts) {
+            std::uint32_t vertexIndex = 0u;
+            for (const auto& restVertex : verts) {
+                auto v = restVertex;
+                if (hasPathPose) {
+                    for (const auto& delta : curPoses[pathLocalIdx].vertexDeltas) {
+                        if (motion::VertexAnimationPath(delta.address) == localPathIndex &&
+                            motion::VertexAnimationPoint(delta.address) == vertexIndex)
+                            motion::ApplyVertexAnimationDelta(v, delta);
+                    }
+                }
+                ++vertexIndex;
                 MotionVertDesc vd{};
                 vd.pos = Point{v.x, v.y};
                 vd.inPt = vd.pos;
@@ -3733,6 +3579,7 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
             MotionSubpath sp{};
             sp.closed = closed;
             sp.pts.push_back(sEffVerts[0].pos);
+            const float toleranceSq = alreadyArtboard ? MotionCurveToleranceSq(curArtboardWorld2D) : localToleranceSq;
             const std::size_t segs = closed ? sEffVerts.size() : (sEffVerts.size() - 1u);
             for (std::size_t si = 0u; si < segs; ++si) {
                 const MotionVertDesc& a = sEffVerts[si];
@@ -3740,7 +3587,7 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                 if (!a.isCubic && !b.isCubic) {
                     sp.pts.push_back(b.pos);
                 } else {
-                    FlattenMotionCubic(a.pos, a.outPt, b.inPt, b.pos, 0, sp.pts);
+                    FlattenMotionCubic(a.pos, a.outPt, b.inPt, b.pos, 0, sp.pts, toleranceSq);
                 }
             }
             if (!alreadyArtboard) {
@@ -3759,7 +3606,7 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                 if (curNd.pathsRange.count > 0u) {
                     const auto curPaths = doc->paths.subspan(curNd.pathsRange.offset, curNd.pathsRange.count);
                     for (const motion::MotionPathDef& p : curPaths) {
-                        appendPathInArtboardSpace(cur, p, nodeWorld[cur], outPaths);
+                        appendPathInArtboardSpace(cur, static_cast<std::uint32_t>(&p - curPaths.begin()), p, nodeWorld[cur], outPaths);
                     }
                 }
                 const auto children = doc->u32Indices.subspan(curNd.childrenRange.offset, curNd.childrenRange.count);
@@ -3775,20 +3622,18 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
             walk(rootLocalIdx, walk);
         };
 
-        // 4. GPU Stencil Clipping Manager (up to 3 nested clip bits: 0x20, 0x40, 0x80)
+        // 4. Fold masks per artboard level, reserving up to 3 nested clip bits.
         struct GpuClipReq {
             std::uint64_t clipKey = 0u;
             std::uint32_t srcLocalIdx = 0u;
             bool evenOdd = false;
         };
-        struct ActiveGpuClip {
-            std::uint64_t clipKey = 0u;
-            std::uint8_t bit = 0u;
-            Rect bounds{};
-        };
-        std::vector<ActiveGpuClip> activeGpuClips;
+        // Fold all clips at this artboard level onto one reserved bit.
+        // Preserve the inherited bits so sibling placements can reuse them.
+        std::uint8_t activeLocalClipBit = 0u;
+        Rect activeClipBounds{};
+        std::vector<std::uint64_t> activeClipKeys;
         std::vector<GpuClipReq> desiredGpuClips;
-
         auto emitStencilQuad = [&](StencilBatchMode mode, std::uint8_t clipMask, const Rect& q, const Color& col, std::uint32_t gradId = 0u) {
             tree.SetActiveStencilState(mode, clipMask);
             const auto bN = static_cast<std::uint32_t>(tree.nodes_.size());
@@ -3806,101 +3651,61 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
         };
 
         auto clearAllGpuClips = [&]() {
-            if (!useGpuStencil || activeGpuClips.empty()) {
-                activeGpuClips.clear();
-                return;
-            }
-            for (const ActiveGpuClip& ac : activeGpuClips) {
-                emitStencilQuad(StencilBatchMode::ClearClipBit, ac.bit, ac.bounds, Color{1.0f, 1.0f, 1.0f, 1.0f});
-            }
-            tree.SetActiveStencilState(StencilBatchMode::None, 0u);
-            activeGpuClips.clear();
+            if (activeLocalClipBit!=0u)
+                emitStencilQuad(StencilBatchMode::ClearClipBit,activeLocalClipBit,activeClipBounds,Color{1,1,1,1});
+            activeLocalClipBit=0u;
+            activeClipKeys.clear();
+            tree.SetActiveStencilState(StencilBatchMode::None,0u);
         };
 
-        auto syncGpuClips = [&](const std::vector<GpuClipReq>& desired, bool& outClippedOut, std::uint8_t& outMask) -> bool {
-            outClippedOut = false;
-            outMask = 0u;
-            if (!useGpuStencil || desired.size() > 3u) {
-                clearAllGpuClips();
-                return false;
-            }
-            bool sameSet = (desired.size() == activeGpuClips.size());
+        auto syncGpuClips = [&](const std::vector<GpuClipReq>& desired, std::uint8_t& outMask) {
+            outMask=inheritedClipMask;
+            const bool sameSet=desired.size()==activeClipKeys.size() &&
+                std::all_of(desired.begin(),desired.end(),[&](const GpuClipReq& clip){
+                    return std::find(activeClipKeys.begin(),activeClipKeys.end(),clip.clipKey)!=activeClipKeys.end();
+                });
             if (sameSet) {
-                for (const GpuClipReq& dq : desired) {
-                    bool found = false;
-                    for (const ActiveGpuClip& ac : activeGpuClips) {
-                        if (ac.clipKey == dq.clipKey) { found = true; break; }
-                    }
-                    if (!found) { sameSet = false; break; }
-                }
+                outMask|=activeLocalClipBit;
+                return true;
             }
-            if (!sameSet) {
-                std::size_t writeIdx = 0u;
-                for (std::size_t ai = 0u; ai < activeGpuClips.size(); ++ai) {
-                    bool stillNeeded = false;
-                    for (const GpuClipReq& dq : desired) {
-                        if (dq.clipKey == activeGpuClips[ai].clipKey) { stillNeeded = true; break; }
-                    }
-                    if (!stillNeeded) {
-                        emitStencilQuad(StencilBatchMode::ClearClipBit, activeGpuClips[ai].bit, activeGpuClips[ai].bounds, Color{1.0f, 1.0f, 1.0f, 1.0f});
-                    } else {
-                        if (writeIdx != ai) activeGpuClips[writeIdx] = activeGpuClips[ai];
-                        ++writeIdx;
-                    }
-                }
-                activeGpuClips.resize(writeIdx);
-
-                constexpr std::uint8_t kClipBits[3] = {0x20u, 0x40u, 0x80u};
-                for (const GpuClipReq& dq : desired) {
-                    bool alreadyActive = false;
-                    for (const ActiveGpuClip& ac : activeGpuClips) {
-                        if (ac.clipKey == dq.clipKey) { alreadyActive = true; break; }
-                    }
-                    if (alreadyActive) continue;
-
-                    std::uint8_t freeBit = 0u;
-                    for (std::uint8_t cand : kClipBits) {
-                        bool used = false;
-                        for (const ActiveGpuClip& ac : activeGpuClips) {
-                            if (ac.bit == cand) { used = true; break; }
-                        }
-                        if (!used) { freeBit = cand; break; }
-                    }
-                    if (freeBit == 0u) {
-                        clearAllGpuClips();
-                        return false;
-                    }
-
-                    collectShapeSubpaths(dq.srcLocalIdx, sClipSubpaths, true);
-                    float cMinX = 0.0f, cMinY = 0.0f, cMaxX = 0.0f, cMaxY = 0.0f;
-                    if (sClipSubpaths.empty() || !ComputeMotionSubpathsBounds(sClipSubpaths, cMinX, cMinY, cMaxX, cMaxY)) {
-                        outClippedOut = true;
-                        tree.SetActiveStencilState(StencilBatchMode::None, 0u);
-                        return true;
-                    }
-                    AppendMotionSubpathsTriangleFan(sClipSubpaths, sTris);
-                    if (sTris.size() < 3u) {
-                        outClippedOut = true;
-                        tree.SetActiveStencilState(StencilBatchMode::None, 0u);
-                        return true;
-                    }
-
-                    const Rect clipBounds{cMinX - 2.0f, cMinY - 2.0f, (cMaxX - cMinX) + 4.0f, (cMaxY - cMinY) + 4.0f};
-                    tree.SetActiveStencilState(
-                        dq.evenOdd ? StencilBatchMode::FillEvenOdd : StencilBatchMode::FillNonZero, 0u);
-                    emitted += tree.AllocateStencilTriangleListNodes(
-                        sTris.data(), sTris.size(), curArtboardWorld2D, world3D, has3D, &node);
-                    emitStencilQuad(StencilBatchMode::PromoteWindingToClip, freeBit, clipBounds, Color{1.0f, 1.0f, 1.0f, 1.0f});
-                    activeGpuClips.push_back(ActiveGpuClip{dq.clipKey, freeBit, clipBounds});
-                }
-                tree.SetActiveStencilState(StencilBatchMode::None, 0u);
+            clearAllGpuClips();
+            if (desired.empty() || !useGpuStencil) return true;
+            std::uint8_t bit=0u;
+            for (const auto b : {0x20u,0x40u,0x80u}) if ((inheritedClipMask&b)==0u) {
+                bit=static_cast<std::uint8_t>(b);
+                break;
             }
-            for (const ActiveGpuClip& ac : activeGpuClips) {
-                outMask |= ac.bit;
+            if (bit==0u) return false;
+            for (const auto& clip:desired) {
+                collectShapeSubpaths(clip.srcLocalIdx,sClipSubpaths,true);
+                float minX=0,minY=0,maxX=0,maxY=0;
+                if (sClipSubpaths.empty() || !ComputeMotionSubpathsBounds(sClipSubpaths,minX,minY,maxX,maxY)) {
+                    clearAllGpuClips();
+                    return false;
+                }
+                AppendMotionSubpathsTriangleFan(sClipSubpaths,sTris);
+                if (sTris.size()<3u) {
+                    clearAllGpuClips();
+                    return false;
+                }
+                const Rect bounds{minX-2,minY-2,maxX-minX+4,maxY-minY+4};
+                // First compute new winding only inside the preceding intersection;
+                // then clear its previous high bit without clearing winding and promote.
+                tree.SetActiveStencilState(clip.evenOdd?StencilBatchMode::FillEvenOdd:StencilBatchMode::FillNonZero,
+                    static_cast<std::uint8_t>(inheritedClipMask|activeLocalClipBit));
+                emitted+=tree.AllocateStencilTriangleListNodes(
+                    sTris.data(),sTris.size(),curArtboardWorld2D,world3D,has3D,&node);
+                if (activeLocalClipBit!=0u)
+                    emitStencilQuad(StencilBatchMode::ClearClipBit,bit,activeClipBounds,Color{1,1,1,1});
+                emitStencilQuad(StencilBatchMode::PromoteWindingToClip,bit,bounds,Color{1,1,1,1});
+                activeLocalClipBit=bit;
+                activeClipBounds=bounds;
+                activeClipKeys.push_back(clip.clipKey);
             }
+            tree.SetActiveStencilState(StencilBatchMode::None,0u);
+            outMask|=activeLocalClipBit;
             return true;
         };
-
         // 5. Render drawables in exact back-to-front renderOrder
         const auto renderOrder = doc->u32Indices.subspan(curAb.renderOrderRange.offset, curAb.renderOrderRange.count);
         const std::size_t drawCount = renderOrder.empty() ? nodeCount : renderOrder.size();
@@ -3909,19 +3714,171 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
             const std::uint32_t localIdx = renderOrder.empty()
                 ? static_cast<std::uint32_t>(di)
                 : resolveLocalIdx(renderOrder[di]);
-            if (localIdx >= nodeCount || nodeVis[localIdx] == 0u || nodeAlphaArr[localIdx] <= 0.001f) {
+            if (localIdx >= nodeCount || nodeVis[localIdx] == 0u || nodeAlphaArr[localIdx] <= 0.001f ||
+                (depth == 0 && localNode != motion::kMotionInvalidIndex && localIdx != localNode)) {
                 continue;
             }
             const motion::MotionNodeDef& nd = abNodes[localIdx];
             const Matrix2D shapeWorld2D = Matrix2D::Multiply(curArtboardWorld2D, nodeWorld[localIdx]);
-            const float nodeAlpha = nodeAlphaArr[localIdx] * curAlpha;
+            float nodeAlpha = nodeAlphaArr[localIdx] * curAlpha;
             const bool hasPose = (localIdx < curPoses.size());
 
+            // Collect and synchronize this drawable or placement's local ancestor clips.
+            if (nd.kind != motion::MotionNodeKind::Shape && nd.kind != motion::MotionNodeKind::NestedArtboard &&
+                nd.kind != motion::MotionNodeKind::ImageMesh) continue;
+            desiredGpuClips.clear();
+            // Multiple painted masks must be sampled independently and
+            // multiplied after the destination paints have been composited.
+            std::vector<std::pair<std::uint32_t,bool>> paintedRefs;
+            bool isolatePainted=false;
+            for (std::uint32_t anc=localIdx,guard=0u; nodeHasClipAnc[localIdx] && anc<nodeCount && guard<64u; ++guard) {
+                for (const auto& cr:doc->clipRefs.subspan(abNodes[anc].clipsRange.offset,abNodes[anc].clipsRange.count)) {
+                    if (!cr.enabled || cr.maskMode==motion::MotionMaskMode::Geometric) continue;
+                    const auto src=resolveLocalIdx(cr.sourceNodeIdx);
+                    if (src>=nodeCount) continue;
+                    const auto key=std::make_pair(src,cr.maskMode==motion::MotionMaskMode::Luminance);
+                    if (std::find(paintedRefs.begin(),paintedRefs.end(),key)==paintedRefs.end()) paintedRefs.push_back(key);
+                    isolatePainted=isolatePainted || abNodes[src].kind==motion::MotionNodeKind::Group || abNodes[src].clipsRange.count!=0u;
+                }
+                const auto p=resolveLocalIdx(abNodes[anc].parentNodeIdx);
+                if (p>=nodeCount || p==anc) break;
+                anc=p;
+            }
+            isolatePainted=isolatePainted || paintedRefs.size()>1u;
+            MotionMaskStrength spatialMask{};
+            std::vector<std::pair<std::uint32_t,bool>> isolatedMasks;
+            std::uint32_t spatialSource=motion::kMotionInvalidIndex;
+            std::uint8_t curGpuClipMask = inheritedClipMask;
+            if (nodeHasClipAnc[localIdx] != 0u) {
+                for (std::uint32_t anc = localIdx, guard = 0u;
+                     anc < nodeCount && guard < 64u;
+                     ++guard) {
+                    const auto clips = doc->clipRefs.subspan(abNodes[anc].clipsRange.offset, abNodes[anc].clipsRange.count);
+                    for (const motion::MotionClipRefDef& cr : clips) {
+                        if (cr.enabled == 0u) continue;
+                        const std::uint32_t srcLocal = resolveLocalIdx(cr.sourceNodeIdx);
+                        if (srcLocal >= nodeCount) continue;
+                        if (cr.maskMode!=motion::MotionMaskMode::Geometric &&
+                            isolatePainted) {
+                            if (nd.kind!=motion::MotionNodeKind::Shape ||
+                                (cr.maskMode!=motion::MotionMaskMode::Alpha && cr.maskMode!=motion::MotionMaskMode::Luminance))
+                                nodeAlpha=0.0f;
+                            const auto key=std::make_pair(srcLocal,cr.maskMode==motion::MotionMaskMode::Luminance);
+                            if (std::find(isolatedMasks.begin(),isolatedMasks.end(),key)==isolatedMasks.end()) isolatedMasks.push_back(key);
+                            continue;
+                        }
+                        const auto strength=ResolveMotionMaskStrength(*doc,cr,abNodes[srcLocal],
+                            srcLocal<curPoses.size()?&curPoses[srcLocal]:nullptr,nodeAlphaArr[srcLocal]);
+                        const bool clipEo=strength.evenOdd;
+                        const std::uint64_t cKey=(static_cast<std::uint64_t>(srcLocal)<<17u)
+                            | (static_cast<std::uint64_t>(cr.maskMode)<<1u) | (clipEo?1u:0u);
+                        bool dup = false;
+                        for (const GpuClipReq& ex : desiredGpuClips) {
+                            if (ex.clipKey == cKey) { dup = true; break; }
+                        }
+                        if (!dup) {
+                            desiredGpuClips.push_back(GpuClipReq{cKey, srcLocal, clipEo});
+                            nodeAlpha*=strength.opacity;
+                            if (strength.gradient) {
+                                if (spatialMask.gradient || nd.kind!=motion::MotionNodeKind::Shape) nodeAlpha=0.0f;
+                                spatialMask=strength;
+                                spatialSource=srcLocal;
+                            }
+                        }
+                    }
+                    const std::uint32_t pAnc = resolveLocalIdx(abNodes[anc].parentNodeIdx);
+                    if (pAnc >= nodeCount || pAnc == anc) break;
+                    anc = pAnc;
+                }
+            }
+            if (nodeAlpha<=0.001f || !syncGpuClips(desiredGpuClips,curGpuClipMask)) continue;
+
+            if (!isolatedMasks.empty()) {
+                if (!store || spatialMask.gradient || isolatedMasks.size()>4u) continue;
+                const auto append=[&](std::uint32_t index,float alpha,std::vector<MotionIsoLayer>& layers) {
+                    if (index>=nodeCount || abNodes[index].kind!=motion::MotionNodeKind::Shape) return false;
+                    if (nodeVis[index]==0u || alpha<=.001f) return true;
+                    std::vector<MotionSubpath> paths;
+                    collectShapeSubpaths(index,paths,false);
+                    const auto& n=abNodes[index];
+                    for (const auto& paint:doc->paints.subspan(n.paintsRange.offset,n.paintsRange.count)) {
+                        if (!paint.enabled || paint.style==motion::MotionPaintStyle::None) continue;
+                        if (paint.isStroke || paint.blendMode || layers.size()>=16u ||
+                            (paint.style!=motion::MotionPaintStyle::Solid && paint.style!=motion::MotionPaintStyle::LinearGradient &&
+                             paint.style!=motion::MotionPaintStyle::RadialGradient)) return false;
+                        const auto* pose=index<curPoses.size()?&curPoses[index]:nullptr;
+                        const auto c=pose && pose->hasFillColorOverride?pose->fillColorOverride:paint.solidArgb;
+                        const auto& m=nodeWorld[index];
+                        layers.push_back({paths,&paint,m.TransformPoint({paint.gradX0,paint.gradY0}),
+                            m.TransformPoint({paint.gradX1,paint.gradY1}),alpha*std::clamp(paint.opacity,0.f,1.f),c});
+                    }
+                    return true;
+                };
+                std::vector<MotionIsoLayer> target;
+                if (!append(localIdx,1.0f,target) || target.empty()) continue;
+                std::vector<MotionIsoScene> sources(isolatedMasks.size());
+                std::vector<std::uint32_t> traversal;
+                std::uint32_t sourceBudget=64u;
+                bool valid=true;
+                const auto sourceOpacity=[&](std::uint32_t i){return nodeVis[i]?nodeAlphaArr[i]:0.f;};
+                for (std::size_t i=0;i<isolatedMasks.size()&&valid;++i)
+                    valid=BuildMotionIsoScene(*doc,abNodes,isolatedMasks[i].first,1.f,resolveLocalIdx,
+                        [&](std::uint32_t src,bool isMask,std::vector<MotionSubpath>& paths){collectShapeSubpaths(src,paths,isMask);},
+                        nodeWorld,sourceOpacity,append,traversal,sourceBudget,sources[i]);
+                if (!valid) continue;
+                float x0=0,y0=0,x1=0,y1=0;
+                if (!ComputeMotionSubpathsBounds(target[0].paths,x0,y0,x1,y1) || x1<=x0 || y1<=y0) continue;
+                const auto alloc=[](float x,float scale){return static_cast<std::uint32_t>(std::clamp(std::ceil(x*scale),1.f,512.f));};
+                const auto w=alloc(x1-x0,std::hypot(curArtboardWorld2D.m00,curArtboardWorld2D.m10));
+                const auto h=alloc(y1-y0,std::hypot(curArtboardWorld2D.m01,curArtboardWorld2D.m11));
+                // Bound synchronous point-in-contour work even for highly detailed
+                // vector assets. This path uses one sample per pixel.
+                constexpr std::uint64_t maxRasterWork=24u*1024u*1024u;
+                const std::uint64_t edgeBudget=maxRasterWork/(static_cast<std::uint64_t>(w)*h);
+                std::uint64_t edgeCount=0u;
+                const auto addEdges=[&](std::size_t count) {
+                    if (count>edgeBudget-edgeCount) return false;
+                    edgeCount+=count;
+                    return true;
+                };
+                for (const auto& layer:target) for (const auto& p:layer.paths) if (!addEdges(p.pts.size())) valid=false;
+                for (const auto& source:sources) if (!VisitMotionIsoEdges(source,addEdges)) valid=false;
+                if (!valid) continue;
+                std::vector<std::uint8_t> pixels(4u*w*h,0u);
+                const auto channel=[](float x){return static_cast<std::uint8_t>(std::lround(std::clamp(x,0.f,1.f)*255.f));};
+                std::uint64_t hash=1469598103934665603ULL;
+                for (std::uint32_t y=0;y<h;++y) for (std::uint32_t x=0;x<w;++x) {
+                    const Point p{x0+(x+.5f)*(x1-x0)/w,y0+(y+.5f)*(y1-y0)/h};
+                    const auto c=MotionIsoSample(*doc,target,p);
+                    if (c.a<=.001f) continue;
+                    float opacity=nodeAlpha;
+                    for (std::size_t i=0;i<sources.size()&&opacity>.001f;++i)
+                        opacity*=MotionIsoMask(SampleMotionIsoScene(*doc,sources[i],p),isolatedMasks[i].second);
+                    if (opacity<=.001f) continue;
+                    const auto idx=4u*(y*w+x);
+                    pixels[idx]=channel(c.r/c.a);pixels[idx+1]=channel(c.g/c.a);pixels[idx+2]=channel(c.b/c.a);pixels[idx+3]=channel(c.a*opacity);
+                    MotionHashMix64(hash,idx);
+                    MotionHashMix64(hash,pixels[idx]|(pixels[idx+1]<<8u)|(pixels[idx+2]<<16u)|(std::uint32_t(pixels[idx+3])<<24u));
+                }
+                std::uint64_t key=docIdentity^0x4d41534b49534f4cULL;
+                MotionHashMix64(key,curAbIdx); MotionHashMix64(key,localIdx); MotionHashMix64(key,w); MotionHashMix64(key,h);
+                // Distinct evaluated placements may coexist in one packet.
+                MotionHashMix64(key,hash);
+                ImageAtlasEntry image{};
+                if (!store->Images().TryLookupVisualBrushSlot(key,hash,image) &&
+                    !store->Images().RegisterOrUpdateVisualBrushSlot(key,w,h,std::move(pixels),image,hash,true)) continue;
+                if (curGpuClipMask) tree.SetActiveStencilState(StencilBatchMode::TestClipOnly,curGpuClipMask);
+                const auto first=static_cast<std::uint32_t>(tree.nodes_.size());
+                (void)tree.AllocateTexturedNode(x0,y0,x1-x0,y1-y0,image.u0,image.v0,image.u1,image.v1,tintMod,1.f,&node,image.textureId);
+                const auto last=static_cast<std::uint32_t>(tree.nodes_.size());
+                if (last>first) {ApplyNodeTransform(tree,first,last,curArtboardWorld2D,world3D,has3D,blend);emitted+=last-first;}
+                tree.SetActiveStencilState(StencilBatchMode::None,0u);
+                continue;
+            }
             if (nd.kind == motion::MotionNodeKind::NestedArtboard &&
                 nd.targetArtboardIdx < doc->artboards.size() &&
                 nd.targetArtboardIdx != curAbIdx &&
                 depth + 1 < kMaxMotionDepth) {
-                clearAllGpuClips();
                 const motion::MotionArtboardDef& subAb = doc->artboards[nd.targetArtboardIdx];
                 const Matrix2D originOffset{
                     1.0f, 0.0f, 0.0f, 1.0f,
@@ -3929,10 +3886,21 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                     -subAb.originY * subAb.height};
                 const Matrix2D subWorld2D = Matrix2D::Multiply(shapeWorld2D, originOffset);
 
+                if (currentRuntime) {
+                    const auto live = currentRuntime->GetNestedArtboardInstance(currentInstance, localIdx);
+                    if (live.runtime) {
+                        auto& nestedMats = sMotionWorldStack[depth + 1];
+                        live.runtime->ComputeArtboardNodeWorldMatrices(live.handle, nestedMats);
+                        emitted += selfEmit(nd.targetArtboardIdx, subWorld2D, nodeAlpha, depth + 1,
+                            live.runtime->GetEvaluatedNodes(live.handle), &nestedMats, live.runtime, live.handle, curGpuClipMask, selfEmit);
+                        continue;
+                    }
+                }
+                const float localElapsed = currentRuntime ? currentRuntime->GetElapsedTimeSec(currentInstance) : elapsedTimeSec;
                 // Check for NestedArtboard animation driver child (1=SM, 2=SimpleClip, 3=RemapClip)
                 std::uint8_t driverKind = 0u;
                 std::uint32_t driverAnimId = 0u;
-                float driverTimeOrNorm = elapsedTimeSec;
+                float driverTimeOrNorm = localElapsed;
                 float driverSpeed = 1.0f;
                 bool driverPlaying = true;
                 const auto nestedChildren = doc->u32Indices.subspan(nd.childrenRange.offset, nd.childrenRange.count);
@@ -3940,7 +3908,7 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                     const std::uint32_t chLocal = resolveLocalIdx(rawChild);
                     if (chLocal >= nodeCount) continue;
                     const motion::MotionNodeDef& chNd = abNodes[chLocal];
-                    if (chNd.blendMode == 1u || chNd.blendMode == 2u || chNd.blendMode == 3u) {
+                    if (chNd.blendMode >= 1u && chNd.blendMode <= 4u) {
                         driverKind = chNd.blendMode;
                         driverAnimId = chNd.targetArtboardIdx;
                         if (driverKind == 3u) {
@@ -3948,13 +3916,27 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                                 ? curPoses[chLocal].customScalar0
                                 : chNd.x;
                         } else {
-                            driverTimeOrNorm = elapsedTimeSec;
+                            driverTimeOrNorm = localElapsed;
                             driverSpeed = (std::fabs(chNd.x) > 1e-4f) ? chNd.x : 1.0f;
                             driverPlaying = (chLocal < curPoses.size() && curPoses[chLocal].hasCustomScalar1Override)
                                 ? (curPoses[chLocal].customScalar1 >= 0.5f)
                                 : (chNd.opacity >= 0.5f);
                         }
                         break;
+                    }
+                }
+
+                if (driverKind == 4u) {
+                    if (subAb.defaultStateMachineIdx >= subAb.stateMachinesRange.offset &&
+                        subAb.defaultStateMachineIdx - subAb.stateMachinesRange.offset < subAb.stateMachinesRange.count) {
+                        driverKind = 1u;
+                        driverAnimId = subAb.defaultStateMachineIdx - subAb.stateMachinesRange.offset;
+                    } else if (subAb.defaultClipIdx >= subAb.clipsRange.offset &&
+                        subAb.defaultClipIdx - subAb.clipsRange.offset < subAb.clipsRange.count) {
+                        driverKind = 2u;
+                        driverAnimId = subAb.defaultClipIdx - subAb.clipsRange.offset;
+                    } else {
+                        driverKind = 0u;
                     }
                 }
 
@@ -3968,49 +3950,77 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                     const motion::ConstSpan<motion::MotionEvaluatedNodePose> nestedPoseSpan = nestedPoses.empty()
                         ? motion::ConstSpan<motion::MotionEvaluatedNodePose>{}
                         : motion::ConstSpan<motion::MotionEvaluatedNodePose>{nestedPoses.data(), nestedPoses.size()};
-                    emitted += selfEmit(nd.targetArtboardIdx, subWorld2D, nodeAlpha, depth + 1, nestedPoseSpan, &nestedMats, selfEmit);
+                    emitted += selfEmit(nd.targetArtboardIdx, subWorld2D, nodeAlpha, depth + 1, nestedPoseSpan, &nestedMats, nullptr, {}, curGpuClipMask, selfEmit);
                 } else {
-                    emitted += selfEmit(nd.targetArtboardIdx, subWorld2D, nodeAlpha, depth + 1, {}, nullptr, selfEmit);
+                    emitted += selfEmit(nd.targetArtboardIdx, subWorld2D, nodeAlpha, depth + 1, {}, nullptr, nullptr, {}, curGpuClipMask, selfEmit);
                 }
                 continue;
             }
 
             if (nd.kind == motion::MotionNodeKind::Shape) {
-                const auto paints = doc->paints.subspan(nd.paintsRange.offset, nd.paintsRange.count);
-                if (paints.empty()) continue;
-
-                // Collect & synchronize ancestor clips
-                desiredGpuClips.clear();
-                std::uint8_t curGpuClipMask = 0u;
-                bool clippedOut = false;
-                if (useGpuStencil && nodeHasClipAnc[localIdx] != 0u) {
-                    for (std::uint32_t anc = localIdx, guard = 0u;
-                         anc < nodeCount && guard < 64u;
-                         ++guard) {
-                        const auto clips = doc->clipRefs.subspan(abNodes[anc].clipsRange.offset, abNodes[anc].clipsRange.count);
-                        for (const motion::MotionClipRefDef& cr : clips) {
-                            if (cr.enabled == 0u) continue;
-                            const std::uint32_t srcLocal = resolveLocalIdx(cr.sourceNodeIdx);
-                            if (srcLocal >= nodeCount) continue;
-                            const bool clipEo = (cr.evenOdd != 0u);
-                            const std::uint64_t cKey = (static_cast<std::uint64_t>(srcLocal) << 1u) | (clipEo ? 1u : 0u);
-                            bool dup = false;
-                            for (const GpuClipReq& ex : desiredGpuClips) {
-                                if (ex.clipKey == cKey) { dup = true; break; }
-                            }
-                            if (!dup) {
-                                desiredGpuClips.push_back(GpuClipReq{cKey, srcLocal, clipEo});
+                // Text is shaped natively; the owner provides placement, animation and clip ancestry.
+                const auto textRows=textOwners.Find(curAb.nodesRange.offset+localIdx);
+                if (!spatialMask.gradient && textRows.begin()!=textRows.end()) {
+                    const auto& run=**textRows.begin();
+                    auto& fonts=(store ? *store : UIResourceStore::Default()).Fonts();
+                    auto shaped=motion::ShapeMotionText(fonts,*doc,textRows);
+                    if (!shaped.layout.glyphs.empty()) {
+                    const auto argb=hasPose && curPoses[localIdx].hasFillColorOverride ? curPoses[localIdx].fillColorOverride : run.argb;
+                    const float textOpacity=std::clamp(nodeAlpha*tintMod.a,0.0f,1.0f);
+                    Color color=UnpackArgb32(argb);
+                    color.r*=tintMod.r; color.g*=tintMod.g; color.b*=tintMod.b;
+                    const bool overrideColor=hasPose && curPoses[localIdx].hasFillColorOverride;
+                    for (auto& glyph:shaped.layout.glyphs) {
+                        if (!glyph.hasCustomRgba || overrideColor) continue;
+                        auto fg=UnpackArgb32(motion::MotionTextPackedColor(glyph.customRgba));
+                        fg.r*=tintMod.r; fg.g*=tintMod.g; fg.b*=tintMod.b;
+                        glyph.customRgba=PackColorToRgba32(fg);
+                    }
+                    PagedRenderTraversalState state{};
+                    state.clipRect=tree.activeClipRect_;
+                    state.clipActive=tree.activeClipEnabled_;
+                    state.inheritedOpacity=textOpacity;
+                    state.m00=shapeWorld2D.m00; state.m01=shapeWorld2D.m01;
+                    state.m10=shapeWorld2D.m10; state.m11=shapeWorld2D.m11;
+                    state.tx=shapeWorld2D.tx; state.ty=shapeWorld2D.ty;
+                    state.hasPerspective3D=has3D;
+                    state.world3D=world3D;
+                    state.blendMode=blend;
+                    if (useGpuStencil && curGpuClipMask!=0u)
+                        tree.SetActiveStencilState(StencilBatchMode::TestClipOnly,curGpuClipMask);
+                    if (const auto* path=motion::FindMotionTextPath(*doc,curAb.nodesRange.offset+localIdx)) {
+                        std::vector<motion::MotionMat2D> pathWorld;
+                        pathWorld.reserve(nodeWorld.size());
+                        for (const auto& m:nodeWorld) pathWorld.push_back({m.m00,m.m01,m.m10,m.m11,m.tx,m.ty});
+                        std::vector<std::array<float,2>> guide;
+                        if (motion::SampleMotionTextPath(*doc,curAbIdx,curPoses,{pathWorld.data(),pathWorld.size()},*path,guide)) {
+                            for (const auto& p:motion::PlaceMotionPathGlyphs(shaped.layout,guide,*path,run.anchor)) {
+                                TextLayoutResult one;
+                                auto glyph=shaped.layout.glyphs[p.index];
+                                glyph.x0-=p.pivot; glyph.x1-=p.pivot; glyph.penX-=p.pivot;
+                                glyph.y0-=p.basis; glyph.y1-=p.basis; glyph.baselineY-=p.basis;
+                                one.totalWidth=std::max(1.0f,glyph.x1-glyph.x0);
+                                one.totalHeight=std::max(1.0f,glyph.y1-glyph.y0);
+                                one.glyphs.push_back(glyph);
+                                const auto transform=Matrix2D::Multiply(shapeWorld2D,Matrix2D{p.c,-p.s,p.s,p.c,p.x,p.y});
+                                auto gs=state;
+                                gs.m00=transform.m00; gs.m01=transform.m01;
+                                gs.m10=transform.m10; gs.m11=transform.m11;
+                                gs.tx=transform.tx; gs.ty=transform.ty;
+                                emitted+=tree.EmitPreparedTextLayoutNodes(0.0f,0.0f,run.fontSize,std::move(one),color,textOpacity,
+                                    gs,&node,TextAlignment::Left,0.0f,nullptr,nullptr,0.0f,overrideColor,false);
                             }
                         }
-                        const std::uint32_t pAnc = resolveLocalIdx(abNodes[anc].parentNodeIdx);
-                        if (pAnc >= nodeCount || pAnc == anc) break;
-                        anc = pAnc;
+                    } else {
+                        emitted+=tree.EmitPreparedTextLayoutNodes(shaped.x,shaped.y,run.fontSize,std::move(shaped.layout),color,textOpacity,
+                            state,&node,TextAlignment::Left,0.0f,nullptr,nullptr,0.0f,overrideColor,false);
+                    }
+                    if (useGpuStencil && curGpuClipMask!=0u)
+                        tree.SetActiveStencilState(StencilBatchMode::None,0u);
                     }
                 }
-                if (useGpuStencil && (!desiredGpuClips.empty() || !activeGpuClips.empty())) {
-                    (void)syncGpuClips(desiredGpuClips, clippedOut, curGpuClipMask);
-                }
-                if (clippedOut) continue;
+                const auto paints = doc->paints.subspan(nd.paintsRange.offset, nd.paintsRange.count);
+                if (paints.empty()) continue;
 
                 collectShapeSubpaths(localIdx, sShapeSubpaths, false);
                 if (sShapeSubpaths.empty()) continue;
@@ -4044,10 +4054,54 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                     finalColor.a = std::clamp(finalColor.a * tintMod.a, 0.0f, 1.0f);
                     if (!isGrad && finalColor.a <= 0.001f) continue;
 
-                    const std::vector<MotionSubpath>* targetPaths = &sShapeSubpaths;
+                    const bool isStroke = paint.isStroke != 0u;
                     bool useEvenOdd = (paint.evenOdd != 0u);
+                    // Paint-only AA: preserve hit tests, clipping, blend order and group state.
+                    // Leave the world renderer and painted/gradient masks on their existing path.
+                    const bool aa = !vectorOnly && !has3D && useGpuStencil && store && !spatialMask.gradient;
+                    const bool thinAa = aa && paint.style == motion::MotionPaintStyle::Solid;
+                    const auto emitCoverage = [&](const Rect& q, const RasterizedPathMaskEntry& image,
+                                                  const Color& color, std::uint32_t gradient) {
+                        if (curGpuClipMask) tree.SetActiveStencilState(StencilBatchMode::TestClipOnly,curGpuClipMask);
+                        const auto first=static_cast<std::uint32_t>(tree.nodes_.size());
+                        const auto id=tree.AllocateTexturedNode(q.x,q.y,q.width,q.height,
+                            image.u0,image.v0,image.u1,image.v1,color,1.f,&node,image.textureId);
+                        AttachNodeGradientBrush(tree,id,static_cast<std::int32_t>(gradient));
+                        const auto last=static_cast<std::uint32_t>(tree.nodes_.size());
+                        ApplyNodeTransform(tree,first,last,curArtboardWorld2D,world3D,has3D,blend);
+                        emitted+=last-first;
+                        tree.SetActiveStencilState(StencilBatchMode::None,0u);
+                        return last>first;
+                    };
+                    const auto emitSolidCoverage = [&](const std::vector<Point>& triangles, const Rect& bounds) {
+                        Rect q{};
+                        RasterizedPathMaskEntry image{};
+                        return BuildMotionStrokeCoverage(triangles,bounds,curArtboardWorld2D,*store,q,image) &&
+                            emitCoverage(q,image,finalColor,0u);
+                    };
 
-                    if (paint.isStroke != 0u) {
+                    // Subpixel graduations and glints often use filled rectangular paths.
+                    if (thinAa && !isStroke && nd.childrenRange.count==0u && nd.pathsRange.count==1u) {
+                        const auto& path=doc->paths[nd.pathsRange.offset];
+                        const auto* pose=hasPose ? &curPoses[localIdx] : nullptr;
+                        const float w=pose && pose->hasWidthOverride ? pose->width : path.width;
+                        const float h=pose && pose->hasHeightOverride ? pose->height : path.height;
+                        const auto m=Matrix2D::Multiply(curArtboardWorld2D,sm);
+                        const float px=std::min(w*std::hypot(m.m00,m.m10),h*std::hypot(m.m01,m.m11));
+                        if (path.kind==motion::MotionPathKind::Rectangle && px>0.f && px<=3.5f &&
+                            path.radiusTL==0.f && path.radiusTR==0.f && path.radiusBR==0.f && path.radiusBL==0.f) {
+                            const float left=-path.originX*w, top=-path.originY*h;
+                            const Point a=sm.TransformPoint({left,top}), b=sm.TransformPoint({left+w,top});
+                            const Point c=sm.TransformPoint({left+w,top+h}), d=sm.TransformPoint({left,top+h});
+                            const float x0=std::min({a.x,b.x,c.x,d.x}), y0=std::min({a.y,b.y,c.y,d.y});
+                            const float x1=std::max({a.x,b.x,c.x,d.x}), y1=std::max({a.y,b.y,c.y,d.y});
+                            sTris={a,b,c,a,c,d};
+                            if (emitSolidCoverage(sTris,{x0,y0,x1-x0,y1-y0})) continue;
+                            sTris.clear();
+                        }
+                    }
+
+                    if (isStroke) {
                         float strokeW = paint.strokeThickness;
                         if (hasPaintObjPose && curPoses[paint.sourceObjectId].hasStrokeWidthOverride) {
                             strokeW = curPoses[paint.sourceObjectId].strokeWidthOverride;
@@ -4056,100 +4110,120 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                         }
                         if (strokeW <= 1e-4f) continue;
 
-                        bool trimmedOut = false;
-                        bool hasPartialTrim = false;
-                        sTrimmedSubpaths.clear();
-                        const auto trims = doc->paintTrims.subspan(paint.trimsRange.offset, paint.trimsRange.count);
-                        for (const motion::MotionPaintTrimDef& tm : trims) {
-                            const bool hasTmPose = (tm.sourceObjectId < curPoses.size());
-                            const float ts = (hasTmPose && curPoses[tm.sourceObjectId].hasTrimStartOverride)
-                                ? curPoses[tm.sourceObjectId].trimStart : tm.start;
-                            const float te = (hasTmPose && curPoses[tm.sourceObjectId].hasTrimEndOverride)
-                                ? curPoses[tm.sourceObjectId].trimEnd : tm.end;
-                            const float toff = (hasTmPose && curPoses[tm.sourceObjectId].hasTrimOffsetOverride)
-                                ? curPoses[tm.sourceObjectId].trimOffset : tm.offset;
-                            if (std::fabs(te - ts) <= 1e-4f) {
-                                trimmedOut = true;
-                                break;
-                            }
-                            if (!(std::min(ts, te) <= 1e-4f && std::max(ts, te) >= 1.0f - 1e-4f)) {
-                                TrimMotionSubpaths(
-                                    hasPartialTrim ? sTrimmedSubpaths : sShapeSubpaths,
-                                    ts, te, toff, tm.mode, sNextTrimmedSubpaths);
-                                sTrimmedSubpaths.swap(sNextTrimmedSubpaths);
-                                hasPartialTrim = true;
-                                if (sTrimmedSubpaths.empty()) {
-                                    trimmedOut = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (trimmedOut) continue;
-
-                        const std::vector<MotionSubpath>& strokeSrc = hasPartialTrim ? sTrimmedSubpaths : sShapeSubpaths;
+                        const auto& strokeSrc = ResolveMotionStrokeTrim(sShapeSubpaths, *doc, paint, curPoses,
+                            sTrimmedSubpaths, sNextTrimmedSubpaths);
+                        if (strokeSrc.empty()) continue;
                         const float effStrokeW = (paint.transformAffectsStroke != 0u)
                             ? (strokeW * std::max(1e-4f, shapeScale))
                             : strokeW;
 
-                        if (useGpuStencil) {
-                            ExpandMotionStrokeToSubpaths(strokeSrc, 0.5f * effStrokeW, paint.strokeCap, sStrokeSubpaths);
-                            if (sStrokeSubpaths.empty()) continue;
-                            targetPaths = &sStrokeSubpaths;
-                            useEvenOdd = false;
-                        } else {
-                            // Software / non-stencil stroke emission as interleaved quad strips
-                            const float screenScale = 0.5f * (std::hypot(curArtboardWorld2D.m00, curArtboardWorld2D.m10) +
-                                                              std::hypot(curArtboardWorld2D.m01, curArtboardWorld2D.m11));
-                            const float halfW = 0.5f * effStrokeW * screenScale;
-                            const std::uint32_t packedColor = PackColorToRgba32(finalColor);
-                            sMeshVerts.clear();
-                            sMeshIdx.clear();
-                            for (const MotionSubpath& sp : strokeSrc) {
-                                const std::size_t n = sp.pts.size();
-                                if (n < 2u) continue;
-                                const std::size_t segs = sp.closed ? n : (n - 1u);
-                                for (std::size_t k = 0u; k < segs; ++k) {
-                                    const Point wa = curArtboardWorld2D.TransformPoint(sp.pts[k]);
-                                    const Point wb = curArtboardWorld2D.TransformPoint(sp.pts[(k + 1u) % n]);
-                                    const float dx = wb.x - wa.x;
-                                    const float dy = wb.y - wa.y;
-                                    const float len = std::hypot(dx, dy);
-                                    if (len <= 1e-4f || sMeshVerts.size() + 4u > 65535u) continue;
-                                    const float nx = (-dy / len) * halfW;
-                                    const float ny = (dx / len) * halfW;
-                                    const auto base = static_cast<std::uint16_t>(sMeshVerts.size());
-                                    const Point q[4]{{wa.x + nx, wa.y + ny}, {wb.x + nx, wb.y + ny}, {wb.x - nx, wb.y - ny}, {wa.x - nx, wa.y - ny}};
-                                    for (int qi = 0; qi < 4; ++qi) {
-                                        AeroVertex v{};
-                                        v.x = q[qi].x; v.y = q[qi].y;
-                                        v.rgba = packedColor;
-                                        v.primType = static_cast<std::uint16_t>(AeroPrimType::DynamicMesh);
-                                        sMeshVerts.push_back(v);
-                                    }
-                                    sMeshIdx.push_back(base + 0u); sMeshIdx.push_back(base + 1u); sMeshIdx.push_back(base + 2u);
-                                    sMeshIdx.push_back(base + 0u); sMeshIdx.push_back(base + 2u); sMeshIdx.push_back(base + 3u);
+                        const float strokePixelScale = std::max(
+                            std::hypot(curArtboardWorld2D.m00, curArtboardWorld2D.m10),
+                            std::hypot(curArtboardWorld2D.m01, curArtboardWorld2D.m11));
+                        BuildMotionStrokeTriangles(strokeSrc, 0.5f * effStrokeW,
+                            paint.strokeCap, paint.strokeJoin, strokePixelScale, sTris);
+                        if (sTris.empty()) continue;
+                        useEvenOdd = false;
+
+                        if (thinAa) {
+                            float x0=0.f,y0=0.f,x1=0.f,y1=0.f;
+                            if (ComputeMotionStrokeBounds(sTris,x0,y0,x1,y1) &&
+                                emitSolidCoverage(sTris,{x0,y0,x1-x0,y1-y0})) continue;
+                        }
+
+                        if (!useGpuStencil) {
+                            // Same connected geometry on stencil-less devices. The indexed
+                            // fallback bakes world positions, preserving the established ABI.
+                            const std::uint32_t color = PackColorToRgba32(finalColor);
+                            constexpr std::size_t kMaxMeshVertices = 65535u; // multiple of 3
+                            for (std::size_t first = 0; first < sTris.size(); first += kMaxMeshVertices) {
+                                const std::size_t count = std::min(sTris.size() - first, kMaxMeshVertices);
+                                sMeshVerts.clear();
+                                sMeshIdx.clear();
+                                sMeshVerts.reserve(count);
+                                sMeshIdx.reserve(count);
+                                for (std::size_t i = 0; i < count; ++i) {
+                                    const Point p = curArtboardWorld2D.TransformPoint(sTris[first + i]);
+                                    AeroVertex v{};
+                                    v.x = p.x;
+                                    v.y = p.y;
+                                    v.rgba = color;
+                                    v.primType = static_cast<std::uint16_t>(AeroPrimType::DynamicMesh);
+                                    sMeshVerts.push_back(v);
+                                    sMeshIdx.push_back(static_cast<std::uint16_t>(i));
                                 }
-                            }
-                            if (!sMeshIdx.empty()) {
                                 VectorEmitter::EmitIndexedDynamicMesh(
                                     tree, sMeshVerts.data(), sMeshVerts.size(), sMeshIdx.data(), sMeshIdx.size(), 0u, blend);
-                                emitted += 1u;
+                                ++emitted;
                             }
                             continue;
                         }
                     }
 
                     float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
-                    if (!ComputeMotionSubpathsBounds(*targetPaths, minX, minY, maxX, maxY)) continue;
+                    if (!(isStroke
+                        ? ComputeMotionStrokeBounds(sTris, minX, minY, maxX, maxY)
+                        : ComputeMotionSubpathsBounds(sShapeSubpaths, minX, minY, maxX, maxY))) continue;
+
+                    if (aa && !isStroke && (paint.style == motion::MotionPaintStyle::Solid ||
+                        (isGrad && depth==0))) {
+                        Rect q{};
+                        RasterizedPathMaskEntry image{};
+                        if (BuildMotionFillCoverage(sShapeSubpaths,{minX,minY,maxX-minX,maxY-minY},
+                                curArtboardWorld2D,useEvenOdd,*store,q,image)) {
+                            auto color=finalColor;
+                            std::uint32_t gradient=0u;
+                            if (isGrad) {
+                                const auto stops=doc->paintStops.subspan(paint.stopsRange.offset,paint.stopsRange.count);
+                                std::uint64_t key=docIdentity^0x46494c4c41414752ULL;
+                                MotionHashMix64(key,reinterpret_cast<std::uintptr_t>(&node));
+                                MotionHashMix64(key,curAbIdx);
+                                MotionHashMix64(key,localIdx);
+                                MotionHashMix64(key,paintIdx);
+                                gradient=ResolveMotionPaintGradientBrush(store,paint,stops,
+                                    sm.TransformPoint({paint.gradX0,paint.gradY0}),
+                                    sm.TransformPoint({paint.gradX1,paint.gradY1}),q,key);
+                                color={tintMod.r,tintMod.g,tintMod.b,std::clamp(tintMod.a*effOp,0.f,1.f)};
+                            }
+                            if ((!isGrad || gradient) && emitCoverage(q,image,color,gradient)) continue;
+                        }
+                    }
 
                     if (useGpuStencil) {
-                        AppendMotionSubpathsTriangleFan(*targetPaths, sTris);
+                        if (!isStroke) AppendMotionSubpathsTriangleFan(sShapeSubpaths, sTris);
                         if (sTris.size() < 3u) continue;
 
                         const Rect coverQuad{minX - 2.0f, minY - 2.0f, (maxX - minX) + 4.0f, (maxY - minY) + 4.0f};
                         std::uint32_t gradId = 0u;
                         Color coverColor = finalColor;
-                        if (isGrad) {
+                        if (spatialMask.gradient) {
+                            if (isGrad || !store) continue;
+                            const auto& mp=*spatialMask.gradient;
+                            const auto stops=doc->paintStops.subspan(mp.stopsRange.offset,mp.stopsRange.count);
+                            std::vector<motion::MotionPaintStopDef> alphaStops(stops.begin(),stops.end());
+                            float peak=0.0f;
+                            for (auto& stop:alphaStops) {
+                                const auto alpha=MotionMaskGradientStopAlpha(spatialMask,stop.argb);
+                                peak=std::max(peak,alpha);
+                                stop.argb=(static_cast<std::uint32_t>(std::lround(alpha*255.0f))<<24u)|0x00ffffffu;
+                            }
+                            if (peak<=.001f) continue;
+                            const auto& m=nodeWorld[spatialSource];
+                            const Point start=m.TransformPoint({mp.gradX0,mp.gradY0});
+                            const Point end=m.TransformPoint({mp.gradX1,mp.gradY1});
+                            std::uint64_t gKey=docIdentity^0x4d41534b47524144ULL;
+                            MotionHashMix64(gKey,reinterpret_cast<std::uintptr_t>(&node));
+                            MotionHashMix64(gKey,static_cast<std::uint64_t>(depth));
+                            MotionHashMix64(gKey,reinterpret_cast<std::uintptr_t>(currentRuntime));
+                            MotionHashMix64(gKey,static_cast<std::uint64_t>(currentInstance.index));
+                            MotionHashMix64(gKey,curAbIdx);
+                            MotionHashMix64(gKey,localIdx);
+                            MotionHashMix64(gKey,spatialSource);
+                            MotionHashMix64(gKey,paintIdx);
+                            gradId=ResolveMotionPaintGradientBrush(store,mp,{alphaStops.data(),alphaStops.size()},
+                                start,end,coverQuad,gKey);
+                            if (gradId==0u) continue;
+                        } else if (isGrad) {
                             const auto stops = doc->paintStops.subspan(paint.stopsRange.offset, paint.stopsRange.count);
                             const Point gStart = sm.TransformPoint(Point{paint.gradX0, paint.gradY0});
                             const Point gEnd = sm.TransformPoint(Point{paint.gradX1, paint.gradY1});
@@ -4174,7 +4248,7 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                         sMeshVerts.clear();
                         sMeshIdx.clear();
                         thread_local std::vector<Point> sCleanPoly;
-                        for (const MotionSubpath& sp : *targetPaths) {
+                        for (const MotionSubpath& sp : sShapeSubpaths) {
                             if (sp.pts.size() < 3u) continue;
                             const auto base = static_cast<std::uint16_t>(sMeshVerts.size());
                             const std::size_t idxBefore = sMeshIdx.size();
@@ -4200,22 +4274,20 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                         }
                     }
                 }
-            } else if (nd.kind == motion::MotionNodeKind::ImageMesh && !doc->meshes.empty()) {
+            } else if (!vectorOnly && nd.kind == motion::MotionNodeKind::ImageMesh && !doc->meshes.empty()) {
                 const std::uint32_t packedColor = PackColorToRgba32(Color{tintMod.r, tintMod.g, tintMod.b, tintMod.a * nodeAlpha});
                 for (const motion::MotionMeshDef& mdef : doc->meshes) {
-                    if (mdef.ownerNodeIdx != localIdx && mdef.ownerNodeIdx != (abNodeOff + localIdx)) {
+                    if (mdef.ownerNodeIdx != (abNodeOff + localIdx) &&
+                        (multiArtboard || mdef.ownerNodeIdx != localIdx)) {
                         continue;
                     }
                     const auto mVerts = doc->meshVertices.subspan(mdef.verticesRange.offset, mdef.verticesRange.count);
                     const auto mIdx = doc->meshIndices.subspan(mdef.indicesRange.offset, mdef.indicesRange.count);
                     if (mVerts.empty() || mIdx.size() < 3u) continue;
-                    std::uint32_t imgTexId = 0u;
                     const std::string_view uri = doc->ResolveString(mdef.imageAssetUri);
-                    if (store && !uri.empty()) {
-                        if (const ImageAtlasEntry* imgEntry = store->Images().LoadOrGet(uri)) {
-                            imgTexId = imgEntry->textureId;
-                        }
-                    }
+                    const ImageAtlasEntry* entry = store && !uri.empty() ? store->Images().LoadOrGet(uri) : nullptr;
+                    if (!uri.empty() && !entry) continue;
+                    const std::uint32_t imgTexId = entry ? entry->textureId : 0u;
                     buildSkinPalette(mdef.skinBonesRange, nodeWorld[localIdx], true);
                     sMeshVerts.clear();
                     sMeshVerts.reserve(mVerts.size());
@@ -4246,15 +4318,23 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
                         AeroVertex v{};
                         v.x = wp.x;
                         v.y = wp.y;
-                        v.u = mv.u;
-                        v.v = mv.v;
+                        // Source vertices carry image-local UVs, while a packed entry
+                        // occupies only a subrect of its page (including slot zero).
+                        const float u = std::isfinite(mv.u) ? std::clamp(mv.u, 0.0f, 1.0f) : 0.0f;
+                        const float vCoord = std::isfinite(mv.v) ? std::clamp(mv.v, 0.0f, 1.0f) : 0.0f;
+                        v.u = entry ? entry->u0 + u * (entry->u1 - entry->u0) : 0.0f;
+                        v.v = entry ? entry->v0 + vCoord * (entry->v1 - entry->v0) : 0.0f;
                         v.rgba = packedColor;
                         v.primType = static_cast<std::uint16_t>(AeroPrimType::DynamicMesh);
-                        v.flags = 0u;
+                        v.flags = entry && imgTexId == 0u ? AeroVertexFlag_SamplesSharedImageAtlas : AeroVertexFlag_None;
                         sMeshVerts.push_back(v);
                     }
+                    if (curGpuClipMask != 0u)
+                        tree.SetActiveStencilState(StencilBatchMode::TestClipOnly, curGpuClipMask);
                     VectorEmitter::EmitIndexedDynamicMesh(
                         tree, sMeshVerts.data(), sMeshVerts.size(), mIdx.data(), mIdx.size(), imgTexId, blend);
+                    if (curGpuClipMask != 0u)
+                        tree.SetActiveStencilState(StencilBatchMode::None, 0u);
                     emitted += 1u;
                 }
             }
@@ -4264,7 +4344,7 @@ std::size_t VisualRenderAdapter::EmitMotionSceneVisual(
         return emitted;
     };
 
-    const std::size_t emitted = emitArtboard(abIdx, artboardWorld2D, 1.0f, 0, instancePoses, nullptr, emitArtboard);
+    const std::size_t emitted = emitArtboard(abIdx, artboardWorld2D, 1.0f, 0, instancePoses, worldMats, runtime, instance, 0u, emitArtboard);
 
     tree.SetActiveStencilState(prevStencilMode, prevStencilClipMask);
     tree.activeClipEnabled_ = prevClipEnabled;

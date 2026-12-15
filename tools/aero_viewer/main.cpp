@@ -12,6 +12,11 @@
 #include <vector>
 
 #include "aero/app/AeroAppHost.hpp"
+#include "aero/motion/MotionBinaryCodec.hpp"
+#include "aero/render/FontAtlas.hpp"
+#include "aero/render/ImageAtlas.hpp"
+#include "aero/render/UIResourceStore.hpp"
+#include "realscript/tooling/Json.h"
 #include "aero/app/AppBootstrap.hpp"
 #include "aero/app/StartupProfile.hpp"
 #include "aero/core/StringUtils.hpp"
@@ -19,6 +24,7 @@
 #include "aero/runtime/AeroExecutionDomains.hpp"
 
 namespace {
+#include "MotionBundle.inl"
 
 void PrintUsage() {
     std::printf(
@@ -27,6 +33,7 @@ void PrintUsage() {
         "  aero-viewer [options] --dir <sample_dir>                     (Directory mode)\n"
         "  aero-viewer [options] --dll <aerogui_samples.dll> -s <Name>  (Precompiled DLL mode)\n"
         "  aero-viewer [options] [sample_dir|samples.dll|file.xaml|file.rs]\n"
+        "  --motion-bundle <dir>  Validate and run a published motion bundle in public MotionView\n"
         "  --dir <sample_dir>      Load sample from directory (.xaml + .rs/.cs + loose assets)\n"
         "  --dll <samples.dll>     Load precompiled sample(s) directly from Assembly DLL (.aerors)\n"
         "  -s, --sample <Name>     Select sample in --dll (e.g. Gallery, Buttons, V3/01_CodeFirstCounter)\n"
@@ -36,6 +43,10 @@ void PrintUsage() {
         "  --entry <ClassOrFn>     Optional entry class name or factory function\n"
         "  --headless              Run headlessly using SoftwareRasterizer\n"
         "  --frames <N>            Step N frames before exit/screenshot (headless default: 1)\n"
+        "  --pointer <move|down|up,x,y>  Send one left-pointer action in logical DIPs (headless)\n"
+        "  --probe <x,y>           Print AERO_PROBE x,y r,g,b,a from native framebuffer (headless, repeatable)\n"
+        "  --motion-bool <view,input,0|1>  Set a public MotionView boolean input (headless)\n"
+        "  --motion-number <view,input,value>  Set a public MotionView number input (headless)\n"
         "  --width <W>             Viewport width in DIPs (default: 800)\n"
         "  --height <H>            Viewport height in DIPs (default: 600)\n"
         "  --dpi-scale <S>         Override UI DPI scale factor (enables High-DPI scaling)\n"
@@ -199,6 +210,7 @@ int main(int argc, char** argv) {
     const auto tProcStart = std::chrono::steady_clock::now();
 
     std::string sampleDir;
+    std::string motionBundlePath;
     std::string samplesDllPath;
     std::string sampleNameInDll;
     bool listSamplesOnly = false;
@@ -206,6 +218,9 @@ int main(int argc, char** argv) {
     std::vector<std::string> scriptPaths;
     std::string entryName;
     bool headless = false;
+    enum class ProbeKind { Move, Down, Up, Pixel, MotionBool, MotionNumber };
+    struct ProbeAction { ProbeKind kind; std::uint32_t x=0u,y=0u; std::string view,input; float value=0.f; };
+    std::vector<ProbeAction> probeActions;
     std::uint64_t frames = 0u;
     bool framesSet = false;
     std::uint32_t width = 800u;
@@ -275,6 +290,62 @@ int main(int argc, char** argv) {
             const char* v = needNext(arg);
             if (!v) return 2;
             entryName = v;
+        } else if (arg=="--motion-bool" || arg=="--motion-number") {
+            const char* text=needNext(arg);
+            if (!text) return 2;
+            const std::string_view command(text);
+            const auto a=command.find(',');
+            const auto b=a==std::string_view::npos?a:command.find(',',a+1u);
+            if (a==0u || b==std::string_view::npos || b==a+1u || b+1u>=command.size()) {
+                std::cerr<<"Expected "<<arg<<" view,input,value.\n"; return 2;
+            }
+            ProbeAction action{};
+            action.kind=arg=="--motion-bool"?ProbeKind::MotionBool:ProbeKind::MotionNumber;
+            action.view=command.substr(0u,a);
+            action.input=command.substr(a+1u,b-a-1u);
+            const std::string value(command.substr(b+1u));
+            char* end=nullptr;
+            action.value=std::strtof(value.c_str(),&end);
+            if (!end || *end!='\0' || !std::isfinite(action.value) ||
+                (action.kind==ProbeKind::MotionBool && value!="0" && value!="1")) {
+                std::cerr<<"Invalid "<<arg<<" value.\n"; return 2;
+            }
+            probeActions.push_back(std::move(action));
+        } else if (arg == "--pointer" || arg == "--probe") {
+            const char* text=needNext(arg);
+            if (!text) return 2;
+            std::string_view coords(text);
+            auto kind=ProbeKind::Pixel;
+            if (arg=="--pointer") {
+                const auto comma=coords.find(',');
+                const auto action=coords.substr(0u,comma);
+                if (comma==std::string_view::npos || (action!="move" && action!="down" && action!="up")) {
+                    std::cerr<<"Expected --pointer move|down|up,x,y.\n";
+                    return 2;
+                }
+                kind=action=="move"?ProbeKind::Move:action=="down"?ProbeKind::Down:ProbeKind::Up;
+                coords.remove_prefix(comma+1u);
+            }
+            const auto number=[](std::string_view input,std::uint32_t& value) {
+                if (input.empty() || input.size()>9u) return false;
+                value=0u;
+                for (const char c:input) {
+                    if (c<'0' || c>'9') return false;
+                    value=value*10u+static_cast<std::uint32_t>(c-'0');
+                }
+                return true;
+            };
+            const auto comma=coords.find(',');
+            std::uint32_t x=0u,y=0u;
+            if (comma==std::string_view::npos || !number(coords.substr(0u,comma),x) || !number(coords.substr(comma+1u),y)) {
+                std::cerr<<"Expected nonnegative integer x,y.\n";
+                return 2;
+            }
+            probeActions.push_back({kind,x,y,{},{},0.f});
+        } else if (arg=="--motion-bundle") {
+            const char* value=needNext(arg);
+            if (!value || !*value || !motionBundlePath.empty()) return 2;
+            motionBundlePath=value;
         } else if (arg == "--headless") {
             headless = true;
         } else if (arg == "--frames") {
@@ -428,6 +499,17 @@ int main(int argc, char** argv) {
 
     if (profileStartup) aero::app::BeginStartupProfile(tProcStart);
 
+    PublishedMotionBundle motionBundle;
+    if (!motionBundlePath.empty()) {
+        if (listSamplesOnly || !sampleDir.empty() || !samplesDllPath.empty() || !xamlPath.empty() || !scriptPaths.empty() ||
+            !entryName.empty() || !resourcePackPaths.empty() || !assemblyDllPaths.empty()) {
+            std::cerr<<"--motion-bundle cannot be mixed with another source or external resource pack.\n";return 2;
+        }
+        std::string problem;
+        if (!ValidatePublishedMotionBundle(std::filesystem::u8path(motionBundlePath),motionBundle,problem)) {
+            std::cerr<<"Motion bundle validation failed: "<<problem<<"\n";return 1;
+        }
+    }
     if (samplesDllPath.empty() && (listSamplesOnly || (!sampleNameInDll.empty() && sampleDir.empty()))) {
         samplesDllPath = ResolveDefaultSamplesDllPath(argc > 0 ? argv[0] : nullptr);
     }
@@ -437,7 +519,7 @@ int main(int argc, char** argv) {
     }
 
     const bool useSamplesDllMode = !samplesDllPath.empty();
-    if (!useSamplesDllMode && sampleDir.empty() && xamlPath.empty() && scriptPaths.empty()) {
+    if (!useSamplesDllMode && motionBundlePath.empty() && sampleDir.empty() && xamlPath.empty() && scriptPaths.empty()) {
         PrintUsage();
         return 0;
     }
@@ -515,6 +597,21 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (!motionBundlePath.empty()) {
+            compileInput.resourceSearchRoot=motionBundle.root.generic_u8string();
+            compileInput.xamlPath=(motionBundle.root/"PublishedMotionWindow.xaml").generic_u8string();
+            compileInput.xamlContent=
+                "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
+                "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" x:Class=\"PublishedMotion.MainWindow\" "
+                "Background=\"#FF111827\" Width=\""+std::to_string(width)+"\" Height=\""+std::to_string(height)+"\">"
+                "<MotionView x:Name=\"Animation\" Source=\""+MotionBundleXml(motionBundle.entry)+"\" Width=\""+
+                std::to_string(width)+"\" Height=\""+std::to_string(height)+"\"/></Window>";
+            aero::SourceFile script{};
+            script.path=(motionBundle.root/"PublishedMotionWindow.rs").generic_u8string();
+            script.content="module PublishedMotion; import Aero.UI; public partial class MainWindow : Window { "
+                "public MainWindow() { this.InitializeComponent(); } }";
+            compileInput.scriptSources.push_back(std::move(script));
+        }
         compileInput.includeStdlib = true;
         compileInput.useStdlibDll = useStdlibDll;
         compileInput.stdlibDllPath = stdlibDllPath;
@@ -625,7 +722,9 @@ int main(int argc, char** argv) {
             hostCfg.entryClassName = entryName;
             hostCfg.entryFunctionName = entryName;
         }
-        if (!compileInput.resourceSearchRoot.empty()) {
+        if (!motionBundlePath.empty()) {
+            AppendUniqueDir(hostCfg.assetSearchDirs, motionBundle.root);
+        } else if (!compileInput.resourceSearchRoot.empty()) {
             AppendUniqueDir(hostCfg.assetSearchDirs, std::filesystem::path(compileInput.resourceSearchRoot));
         }
 
@@ -643,6 +742,28 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (!motionBundlePath.empty()) {
+            if (!hostPtr->InitializeRuntime()) {std::cerr<<hostPtr->LastError()<<"\n";return 1;}
+            for (const auto& item:motionBundle.assets) {
+                if (item.second.kind=="image") {
+                    if (!hostPtr->ResourceStore()->Images().LoadOrGet(item.first)) {
+                        std::cerr<<"Motion bundle image decode failed: "<<item.first<<"\n";
+                        return 1;
+                    }
+                    continue;
+                }
+                if (item.second.kind!="font") continue;
+                auto& atlas=hostPtr->ResourceStore()->Fonts();
+                const auto load=[&](std::string_view alias) {
+                    std::string problem;
+                    if (atlas.LoadTrueTypeFontFromFile(item.second.full.generic_u8string(),alias,false,&problem)) return true;
+                    std::cerr<<"Motion bundle font load failed: "<<item.first<<": "<<problem<<"\n";
+                    return false;
+                };
+                if (item.second.families.empty()) { if (!load({})) return 1; }
+                else for (const auto& alias:item.second.families) if (!load(alias)) return 1;
+            }
+        }
         std::string compileErr;
         if (!hostPtr->CompileAndLoad(compileInput, &compileErr)) {
             std::cerr << compileErr << "\n";
@@ -708,6 +829,18 @@ int main(int argc, char** argv) {
     };
 
     const float stepDt = (fixedDtSeconds > 0.0f) ? fixedDtSeconds : (1.0f / 60.0f);
+    if (!probeActions.empty() && !headless) {
+        std::cerr<<"--pointer, --probe, --motion-bool, and --motion-number require --headless.\n";
+        return 2;
+    }
+    const auto captureNative=[&](std::vector<std::uint8_t>& rgba) {
+        auto& window=host.WindowHost();
+        std::uint32_t capW=0u,capH=0u;
+        if (!window.IsInitialized()) return false;
+        (void)window.TickAndPresentFrame(0.0f,true,aero::UiPhase_RenderRecord);
+        return window.CaptureFramebufferRgba8(rgba,capW,capH) &&
+            capW==width && capH==height && rgba.size()==static_cast<std::size_t>(width)*height*4u;
+    };
 
     if (headless) {
         const std::uint64_t stepCount = framesSet ? std::max<std::uint64_t>(1u, frames) : 1u;
@@ -726,7 +859,43 @@ int main(int argc, char** argv) {
 
         std::vector<std::uint8_t> rgba;
         aero::startup::Mark("frame_steps");
-        if (!host.RenderHeadlessRgba(width, height, rgba)) {
+        if (!probeActions.empty()) {
+            const auto backend=host.ActiveBackendName();
+            const char* strict=requestedBackend==aero::RequestedBackend::D3D11?"d3d11":
+                requestedBackend==aero::RequestedBackend::OpenGL?"gl":
+                requestedBackend==aero::RequestedBackend::Software?"sw":nullptr;
+            if (!strict || backend!=strict) {
+                std::cerr<<"Native probes need an explicit sw, d3d11 or gl backend without fallback; active="<<backend<<"\n";
+                return 1;
+            }
+            for (const auto& action:probeActions) {
+                if (action.kind==ProbeKind::MotionBool || action.kind==ProbeKind::MotionNumber) {
+                    const auto view=host.FindVisualByOwnerName(action.view);
+                    const bool ok=view.IsValid() && (action.kind==ProbeKind::MotionBool ?
+                        host.World().SetMotionBool(view,action.input,action.value!=0.f) :
+                        host.World().SetMotionNumber(view,action.input,action.value));
+                    if (!ok) {std::cerr<<"Could not set MotionView input "<<action.view<<'.'<<action.input<<".\n";return 1;}
+                    host.StepFrame(stepDt,true);
+                    continue;
+                }
+                if (action.x>=width || action.y>=height) {
+                    std::cerr<<"Probe action is outside the viewport.\n";
+                    return 2;
+                }
+                if (action.kind==ProbeKind::Pixel) {
+                    if (!captureNative(rgba)) {std::cerr<<"Native framebuffer readback failed.\n";return 1;}
+                    const auto i=4u*(static_cast<std::size_t>(action.y)*width+action.x);
+                    std::printf("AERO_PROBE %u,%u %u,%u,%u,%u\n",action.x,action.y,
+                        unsigned(rgba[i]),unsigned(rgba[i+1u]),unsigned(rgba[i+2u]),unsigned(rgba[i+3u]));
+                } else {
+                    const float x=static_cast<float>(action.x),y=static_cast<float>(action.y);
+                    if (action.kind==ProbeKind::Move) host.InjectPointerMove(x,y);
+                    else host.InjectPointerButton(x,y,aero::PointerButton::Left,action.kind==ProbeKind::Down);
+                    host.StepFrame(stepDt,true);
+                }
+            }
+        }
+        if (probeActions.empty() ? !host.RenderHeadlessRgba(width,height,rgba) : !captureNative(rgba)) {
             std::cerr << "RenderHeadlessRgba failed.\n";
             return 1;
         }

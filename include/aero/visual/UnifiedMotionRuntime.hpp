@@ -1,7 +1,9 @@
 #pragma once
 
+#include "aero/motion/MotionVertexAnimation.hpp"
 #include "aero/motion/MotionDocumentView.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -70,6 +72,7 @@ struct MotionPropertySample {
     bool fillBehaviorStop = false;
 };
 
+// Vertex deltas are kept separate from rest path data and evaluated per instance.
 struct MotionEvaluatedNodePose {
     float x = 0.0f;
     float y = 0.0f;
@@ -100,6 +103,7 @@ struct MotionEvaluatedNodePose {
     bool hidden = false;
     std::uint32_t slotAttachmentIdx = kMotionInvalidIndex;
     bool hasSlotAttachmentOverride = false;
+    std::vector<MotionVertexDelta> vertexDeltas;
 };
 
 struct MotionWorldCollider {
@@ -155,6 +159,23 @@ public:
     [[nodiscard]] bool IsAlive(MotionInstanceHandle handle) const noexcept;
     [[nodiscard]] const MotionDocumentView* GetDocumentView(MotionInstanceHandle handle) const noexcept;
     [[nodiscard]] std::uint32_t GetArtboardIndex(MotionInstanceHandle handle) const noexcept;
+    // A borrowed child handle remains valid until its parent is destroyed or its document is replaced.
+    // The pointer transport keeps 32-bit keys: ordinary node indices are low,
+    // and a nested placement path is carried as an opaque, non-reused key.
+    [[nodiscard]] bool CanDispatchPointerListeners(MotionInstanceHandle handle) const noexcept;
+    [[nodiscard]] std::uint32_t RegisterNestedPointerTarget(MotionInstanceHandle root,
+        ConstSpan<std::uint32_t> placements, std::uint32_t leaf);
+    std::uint32_t DispatchPointerTarget(MotionInstanceHandle root, std::uint32_t target, std::uint8_t eventType);
+
+    struct NestedArtboardInstance {
+        UnifiedMotionRuntime* runtime = nullptr;
+        MotionInstanceHandle handle{};
+    };
+    [[nodiscard]] NestedArtboardInstance GetNestedArtboardInstance(
+        MotionInstanceHandle parent, std::uint32_t placementLocalIdx) const noexcept;
+
+    [[nodiscard]] std::uint32_t GetStateMachineIndex(MotionInstanceHandle handle) const noexcept;
+    [[nodiscard]] ConstSpan<MotionMat2D> GetEvaluatedWorldMatrices(MotionInstanceHandle handle) const noexcept;
     [[nodiscard]] ConstSpan<MotionEvaluatedNodePose> GetEvaluatedNodes(MotionInstanceHandle handle) const noexcept;
     [[nodiscard]] bool GetNodeIndexByName(
         MotionInstanceHandle handle,
@@ -273,6 +294,7 @@ public:
     // 0% CPU Idle query (true iff any live instance is in MotionIdleState::Active)
     [[nodiscard]] bool HasActiveMotion() const noexcept;
     [[nodiscard]] MotionIdleState GetInstanceIdleState(MotionInstanceHandle handle) const noexcept;
+    std::uint32_t DispatchPointerListeners(MotionInstanceHandle handle, std::uint32_t localNodeIdx, std::uint8_t eventType);
     void NotifyPointerEventWake(MotionInstanceHandle handle) noexcept;
 
     [[nodiscard]] std::size_t LiveInstanceCount() const noexcept { return liveCount_; }
@@ -290,6 +312,25 @@ private:
         std::uint8_t lowEnergyFrames = 0u;
         bool initialized = false;
         bool settled = false;
+    };
+
+    struct NestedArtboardSlot {
+        std::uint32_t placement = kMotionInvalidIndex;
+        std::uint32_t artboard = kMotionInvalidIndex;
+        std::uint32_t driverNode = kMotionInvalidIndex;
+        std::uint32_t machine = kMotionInvalidIndex;
+        std::uint32_t clip = kMotionInvalidIndex;
+        bool driverPlaying = true;
+        bool remapped = false;
+        std::unique_ptr<UnifiedMotionRuntime> runtime;
+        MotionInstanceHandle handle{};
+    };
+
+    struct NestedPointerTarget {
+        std::array<std::uint32_t,5u> placements{};
+        std::uint32_t leaf = kMotionInvalidIndex;
+        std::uint32_t token = kMotionInvalidIndex;
+        std::uint8_t depth = 0u;
     };
 
     struct InstanceSlot {
@@ -324,9 +365,16 @@ private:
             float y = 0.0f;
             bool active = false;
         };
+        std::uint8_t nestedDepth = 0u;
+        std::array<std::uint32_t, 5u> nestedAncestors{};
+        std::vector<NestedArtboardSlot> nestedArtboards;
+        std::vector<NestedPointerTarget> nestedPointerTargets;
         std::vector<NodePosOverride> nodePosOverrides;
     };
 
+    void DiscoverNestedArtboards(InstanceSlot& parent);
+    bool StepNestedArtboards(InstanceSlot& parent, float stepDt);
+    [[nodiscard]] bool HasActiveNestedArtboards(const InstanceSlot& parent) const noexcept;
     void ResetEvaluatedNodesToRestPose(InstanceSlot& slot);
     void ApplySamplesToAnimatedNodes(
         InstanceSlot& slot,

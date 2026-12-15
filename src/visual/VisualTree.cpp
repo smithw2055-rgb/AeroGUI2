@@ -1,6 +1,9 @@
+#include "MotionArtboardPlacement.hpp"
 #include "aero/visual/VisualTree.hpp"
+#include "aero/visual/MotionVectorHitTest.hpp"
 #include "aero/visual/UnifiedMotionRuntime.hpp"
 #include "aero/motion/MotionBinaryCodec.hpp"
+#include "aero/motion/MotionVertexAnimation.hpp"
 #include "aero/foundation/IStreamProvider.hpp"
 
 #include <algorithm>
@@ -2571,18 +2574,36 @@ bool VisualWorld::SetMotionDocument(
         }
     }
 
+    if (!SetMotionDocumentByIndex(id, std::move(doc), abIdx, smIdx)) return false;
+    auto& binding = motionBindings_[id.index];
+    binding.artboardName = std::string(artboardName);
+    binding.stateMachineName = std::string(stateMachineName);
+    return true;
+}
+
+bool VisualWorld::SetMotionDocumentByIndex(VisualNodeId id,
+    std::shared_ptr<const motion::MotionDocumentOwner> doc,
+    std::uint32_t abIdx, std::uint32_t smIdx) {
+    VisualNode* node = GetNode(id);
+    if (!node || !doc || !doc->Valid()) return false;
+    const auto& v = doc->View();
+    if (abIdx >= v.artboards.size()) return false;
+    const auto& board = v.artboards[abIdx];
+    if (smIdx != motion::kMotionInvalidIndex &&
+        (smIdx >= v.stateMachines.size() || smIdx < board.stateMachinesRange.offset ||
+         smIdx - board.stateMachinesRange.offset >= board.stateMachinesRange.count)) return false;
+    const std::string artboardName(v.ResolveString(board.name));
+    const std::string stateMachineName = smIdx < v.stateMachines.size()
+        ? std::string(v.ResolveString(v.stateMachines[smIdx].name)) : std::string{};
     auto& rt = MotionRuntime();
+    const motion::MotionInstanceHandle h = rt.CreateInstance(std::move(doc), abIdx, smIdx);
+    if (!h.IsValid()) return false;
     if (node->motionInstanceIndex != 0xFFFFFFFFu && node->motionInstanceGen != 0u) {
         motionInstanceToNode_.erase(node->motionInstanceIndex);
         rt.DestroyInstanceDeferred(
             motion::MotionInstanceHandle{node->motionInstanceIndex, node->motionInstanceGen});
     }
-    const motion::MotionInstanceHandle h = rt.CreateInstance(std::move(doc), abIdx, smIdx);
-    if (!h.IsValid()) {
-        node->motionInstanceIndex = 0xFFFFFFFFu;
-        node->motionInstanceGen = 0u;
-        return false;
-    }
+    node->kind = VisualKind::MotionScene;
     node->motionInstanceIndex = h.index;
     node->motionInstanceGen = h.generation;
     motionInstanceToNode_[h.index] = id;
@@ -3089,6 +3110,100 @@ ObjectRef VisualWorld::GetCachedMotionOverlapOwnerB(std::size_t idx) const noexc
     return (n && n->hasScriptOwner) ? n->scriptOwner : ObjectRef{};
 }
 
+std::uint32_t VisualWorld::PickMotionListenerTarget(VisualNodeId id, Point pos) const {
+    using namespace motion;
+    const auto* n=GetNode(id);
+    if (!n || !motionRuntime_ || n->motionInstanceIndex==0xFFFFFFFFu) return kMotionInvalidIndex;
+    const MotionInstanceHandle h{n->motionInstanceIndex,n->motionInstanceGen};
+    const auto* doc=motionRuntime_->GetDocumentView(h);
+    const auto ab=motionRuntime_->GetArtboardIndex(h);
+
+    if (!doc || doc->listeners.empty() || ab>=doc->artboards.size())
+        return kMotionInvalidIndex;
+    const auto& board=doc->artboards[ab];
+    const auto* binding=GetMotionBinding(id);
+    const auto stretch=binding?binding->stretch:Stretch::Uniform;
+    const auto direction=binding?binding->stretchDir:StretchDirection::Both;
+    if (binding && (binding->tintRgba >> 24u)==0u) return kMotionInvalidIndex;
+    const auto place=detail::PlaceMotionArtboard(n->layout.layoutRect,board.width,board.height,stretch,direction);
+    Matrix2D inverseWorld{}, inversePlacement{};
+    if (!place.valid || !n->layout.worldTransform.TryInvert(inverseWorld) ||
+        !place.artboardToNode.TryInvert(inversePlacement)) return kMotionInvalidIndex;
+    pos=inverseWorld.TransformPoint(pos);
+    const auto& clip=place.clipRect;
+    if (pos.x<clip.x || pos.y<clip.y || pos.x>clip.x+clip.width || pos.y>clip.y+clip.height)
+        return kMotionInvalidIndex;
+    pos=inversePlacement.TransformPoint(pos);
+    FontAtlas* fonts = &(resourceStore_ ? *resourceStore_ : UIResourceStore::Default()).Fonts();
+    // Keep a path of placement-local indices. Two uses of the same source
+    // artboard must not share hover or press identity.
+    std::array<std::uint32_t,5u> path{};
+    const auto pick=[&](UnifiedMotionRuntime& runtime, MotionInstanceHandle instance,
+        Point point, std::size_t depth, std::uint32_t clipBudget, float clipOpacity, auto& self) -> std::uint32_t {
+        const auto* current=runtime.GetDocumentView(instance);
+        const auto artboard=runtime.GetArtboardIndex(instance);
+        if (!current || current->listeners.empty() || artboard>=current->artboards.size() ||
+            !runtime.CanDispatchPointerListeners(instance)) return kMotionInvalidIndex;
+        const auto& a=current->artboards[artboard];
+        const auto world=runtime.GetEvaluatedWorldMatrices(instance);
+        const auto poses=runtime.GetEvaluatedNodes(instance);
+        const auto nodes=current->nodes.subspan(a.nodesRange.offset,a.nodesRange.count);
+        if (nodes.empty() || world.size()!=nodes.size()) return kMotionInvalidIndex;
+        const auto machine=runtime.GetStateMachineIndex(instance);
+        const auto shape=machine<current->stateMachines.size()?
+            PickMotionVectorNodeWithClipBudget(*current,artboard,poses,world,point.x,point.y,0.0f,true,machine,clipBudget,clipOpacity,fonts):kMotionInvalidIndex;
+        if (depth<path.size()) {
+            const auto visible=[&](std::uint32_t i) {
+                for (std::size_t guard=0;i<nodes.size() && guard<nodes.size();++guard) {
+                    const auto* pose=i<poses.size()?&poses[i]:nullptr;
+                    if (pose ? (pose->hidden || pose->opacity<=.001f) : (nodes[i].hidden || nodes[i].opacity<=.001f))
+                        return false;
+                    const auto raw=nodes[i].parentNodeIdx;
+                    if (raw<a.nodesRange.offset || raw-a.nodesRange.offset>=nodes.size() || raw-a.nodesRange.offset==i) break;
+                    i=raw-a.nodesRange.offset;
+                }
+                return true;
+            };
+            const auto order=current->u32Indices.subspan(a.renderOrderRange.offset,a.renderOrderRange.count);
+            for (std::size_t i=order.empty()?nodes.size():order.size();i>0;--i) {
+                const auto global=order.empty()?a.nodesRange.offset+static_cast<std::uint32_t>(i-1u):order[i-1u];
+                if (global<a.nodesRange.offset || global-a.nodesRange.offset>=nodes.size()) continue;
+                const auto local=global-a.nodesRange.offset;
+                if (local==shape) break;
+                const auto& placement=nodes[local];
+                if (placement.kind!=MotionNodeKind::NestedArtboard || !visible(local)) continue;
+                const auto child=runtime.GetNestedArtboardInstance(instance,local);
+                auto childBudget=clipBudget;
+                auto childOpacity=clipOpacity;
+                if (!child.runtime || !MotionVectorPointPassesMasks(*current,artboard,poses,world,local,point.x,point.y,&childBudget,&childOpacity))
+                    continue;
+                const auto* childDoc=child.runtime->GetDocumentView(child.handle);
+                const auto childAb=child.runtime->GetArtboardIndex(child.handle);
+                if (!childDoc || childAb>=childDoc->artboards.size()) continue;
+                const auto& b=childDoc->artboards[childAb];
+                const auto& m=world[local];
+                const Matrix2D toParent{m.m00,m.m01,m.m10,m.m11,m.tx,m.ty};
+                Matrix2D inverse{};
+                if (!toParent.TryInvert(inverse)) continue;
+                auto p=inverse.TransformPoint(point);
+                p.x+=b.originX*b.width;
+                p.y+=b.originY*b.height;
+                path[depth]=local;
+                const auto hit=self(*child.runtime,child.handle,p,depth+1u,childBudget,childOpacity,self);
+                if (hit!=kMotionInvalidIndex) return hit;
+            }
+        }
+        if (shape==kMotionInvalidIndex || depth==0u) return shape;
+        return motionRuntime_->RegisterNestedPointerTarget(h,{path.data(),depth},shape);
+    };
+    return pick(*motionRuntime_,h,pos,0u,kMotionVectorStencilClipBudget,1.0f,pick);
+}
+
+void VisualWorld::DispatchMotionListener(VisualNodeId id,std::uint32_t shape,std::uint8_t event) {
+    const auto* n=GetNode(id);
+    if (n && motionRuntime_ && n->motionInstanceIndex!=0xFFFFFFFFu)
+        (void)motionRuntime_->DispatchPointerTarget({n->motionInstanceIndex,n->motionInstanceGen},shape,event);
+}
 bool VisualWorld::QueryMotionPointHit(
     VisualNodeId motionNodeId,
     Point worldPt,

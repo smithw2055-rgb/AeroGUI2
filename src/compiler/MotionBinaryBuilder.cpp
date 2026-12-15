@@ -155,6 +155,8 @@ bool MotionDocumentBuilder::BuildAmobBytes(std::vector<std::uint8_t>& outBytes, 
     PushSectionIfNonEmpty(extSecs, kSecTagCNST, AmobSectionFlag_Optional, constraints);
     PushSectionIfNonEmpty(extSecs, kSecTagPHYS, AmobSectionFlag_Optional, physics);
     PushSectionIfNonEmpty(extSecs, kSecTagLSTN, AmobSectionFlag_Optional, listeners);
+    PushSectionIfNonEmpty(extSecs, kSecTagTEXT, AmobSectionFlag_Optional, texts);
+    PushSectionIfNonEmpty(extSecs, kSecTagTXTP, AmobSectionFlag_Optional, textPaths);
     PushSectionIfNonEmpty(extSecs, kSecTagVM,   AmobSectionFlag_Optional, viewModels);
     PushSectionIfNonEmpty(extSecs, kSecTagVMFD, AmobSectionFlag_Optional, vmFields);
     PushSectionIfNonEmpty(extSecs, kSecTagBIND, AmobSectionFlag_Optional, bindings);

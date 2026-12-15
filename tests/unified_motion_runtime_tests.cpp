@@ -1,7 +1,11 @@
 #include "aero/motion/MotionBinaryCodec.hpp"
+#include "aero/render/ImageAtlas.hpp"
 #include "aero/render/RenderFramePacket.hpp"
 #include "aero/render/VectorEmitter.hpp"
+#include "aero/render/UIResourceStore.hpp"
+#include "aero/render/SoftwareRasterizer.hpp"
 #include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/visual/VisualInputRouter.hpp"
 #include "aero/visual/VisualRenderAdapter.hpp"
 #include "aero/visual/VisualTree.hpp"
 
@@ -1169,7 +1173,667 @@ void TestSpriteSlotAttachmentAndClipGroups() {
           "Hold SlotAttachment advances to frame index 1 at t=0.12s");
 }
 
+static void TestPackedMotionImageMesh() {
+    using namespace aero;
+    using namespace aero::motion;
+    UIResourceStore store;
+    auto& atlas=store.Images();
+    atlas.ConfigureAtlas(256u,64u,64u);
+    const auto image=[](std::uint8_t r,std::uint8_t g,std::uint8_t b) {
+        DecodedImage out{};
+        out.width=out.height=16u;
+        out.rgbaPixels.reserve(16u*16u*4u);
+        for (std::size_t i=0;i<16u*16u;++i)
+            out.rgbaPixels.insert(out.rgbaPixels.end(),{r,g,b,255u});
+        return out;
+    };
+    // Occupy an earlier part of the page with a conspicuous wrong color.
+    const auto* decoy=atlas.RegisterDecodedImage("Images/mesh-decoy.png",image(240,20,10));
+    const auto* texture=atlas.RegisterDecodedImage("Images/mesh-target.png",image(16,194,80));
+    Check(decoy && texture && decoy->textureId==0u && texture->textureId==0u &&
+          (decoy->u0!=texture->u0 || decoy->v0!=texture->v0), "ImageMesh fixture packs two colors in slot zero");
+    if (!texture) return;
+    const ImageAtlasEntry uv=*texture;
+
+    MotionDocumentBuilder b;
+    MotionArtboardDef a{};
+    a.width=a.height=64.0f;
+    a.name=b.InternString("Decoy");
+    a.nodesRange={0u,1u};
+    a.renderOrderRange={0u,1u};
+    b.artboards.push_back(a);
+    a.name=b.InternString("Target");
+    a.nodesRange={1u,1u};
+    a.renderOrderRange={1u,1u};
+    b.artboards.push_back(a);
+    b.u32Indices={0u,1u};
+    MotionNodeDef n{};
+    n.kind=MotionNodeKind::ImageMesh;
+    n.name=b.InternString("Same local owner");
+    b.nodes={n,n};
+    MotionMeshVertexDef v{};
+    v.x=8; v.y=8; b.meshVertices.push_back(v);
+    v.x=56; v.u=1; b.meshVertices.push_back(v);
+    v.y=56; v.v=1; b.meshVertices.push_back(v);
+    v.x=8; v.u=0; b.meshVertices.push_back(v);
+    b.meshIndices={0u,1u,2u,0u,2u,3u};
+    MotionMeshDef mesh{};
+    mesh.verticesRange={0u,4u};
+    mesh.indicesRange={0u,6u};
+    mesh.ownerNodeIdx=0u;
+    mesh.imageAssetUri=b.InternString("Images/mesh-decoy.png");
+    b.meshes.push_back(mesh);
+    mesh.ownerNodeIdx=1u;
+    mesh.imageAssetUri=b.InternString("Images/mesh-target.png");
+    b.meshes.push_back(mesh);
+    const auto doc=std::make_shared<MotionDocumentOwner>();
+    Check(b.BuildOwner(*doc), "Build two-artboard packed mesh document");
+    if (!doc->Valid()) return;
+
+    VisualWorld world;
+    const auto node=world.CreateNode(VisualKind::MotionScene);
+    world.SetRoot(node);
+    world.SetSize(node,64.0f,64.0f);
+    Check(world.SetMotionDocument(node,doc,"Target"), "Attach only target artboard");
+    world.UpdateLayout(64.0f,64.0f);
+    VisualRenderAdapter adapter;
+    PagedRenderTree tree;
+    (void)adapter.BuildPagedRenderTree(world,nullptr,tree,&store);
+    const auto& draws=tree.DynamicMeshDraws();
+    Check(draws.size()==1u, "Target artboard must not emit decoy mesh sharing local owner index zero");
+    if (draws.size()!=1u || draws[0].vertices.size()!=4u) return;
+    const auto& draw=draws[0];
+    const auto close=[](float a,float c){return std::fabs(a-c)<.0001f;};
+    Check(draw.imageSlotId==0u && (draw.vertices[0].flags&AeroVertexFlag_SamplesSharedImageAtlas)!=0u &&
+          close(draw.vertices[0].u,uv.u0) && close(draw.vertices[0].v,uv.v0) &&
+          close(draw.vertices[2].u,uv.u1) && close(draw.vertices[2].v,uv.v1),
+          "Packed slot-zero mesh remaps source UVs and marks shared atlas sampling");
+    std::vector<std::uint8_t> rgba;
+    SoftwareRasterizer::RasterizeTreeToRgba8(tree,64u,64u,rgba,Color{0,0,0,0});
+    const auto i=4u*(31u*64u+21u);
+    Check(rgba.size()>i+3u && rgba[i]<30u && rgba[i+1u]>170u && rgba[i+2u]>65u && rgba[i+2u]<95u &&
+          rgba[i+3u]==255u,"Software MotionView samples target atlas pixels, not vertex tint or decoy");
+}
+
+static void TestThinMotionViewCoverage() {
+    using namespace aero;
+    using namespace aero::motion;
+    MotionDocumentBuilder b;
+    MotionArtboardDef board{};
+    board.width=board.height=64.f;
+    board.nodesRange=board.renderOrderRange={0u,1u};
+    b.artboards.push_back(board);
+    b.u32Indices.push_back(0u);
+    MotionNodeDef tick{};
+    tick.kind=MotionNodeKind::Shape;
+    tick.x=32.f; tick.y=32.25f;
+    tick.pathsRange=tick.paintsRange={0u,1u};
+    b.nodes.push_back(tick);
+    MotionPathDef rect{};
+    rect.kind=MotionPathKind::Rectangle;
+    rect.width=20.f; rect.height=.7f;
+    b.paths.push_back(rect);
+    MotionPaintDef paint{};
+    paint.style=MotionPaintStyle::Solid; paint.solidArgb=0xff4ab6d4u;
+    b.paints.push_back(paint);
+    auto doc=std::make_shared<MotionDocumentOwner>();
+    Check(b.BuildOwner(*doc),"Build fractional MotionView tick");
+    if (!doc->Valid()) return;
+    UIResourceStore store;
+    VisualWorld world;
+    const auto node=world.CreateNode(VisualKind::MotionScene);
+    world.SetRoot(node);
+    world.SetSize(node,64.f,64.f);
+    Check(world.SetMotionDocument(node,doc),"Attach fractional MotionView tick");
+    world.UpdateLayout(64.f,64.f);
+    VisualRenderAdapter adapter;
+    PagedRenderTree tree;
+    tree.SetUseGpuVectorStencil(true);
+    const auto render=[&]() {
+        (void)adapter.BuildPagedRenderTree(world,nullptr,tree,&store);
+        std::vector<std::uint8_t> rgba;
+        SoftwareRasterizer::RasterizeTreeToRgba8(tree,64u,64u,rgba,Color{0,0,0,0});
+        return rgba;
+    };
+    const auto first=render();
+    const auto count=store.PathMaskCount();
+    const auto again=render();
+    const std::size_t i=4u*(32u*64u+32u)+3u;
+    Check(count==1u && first.size()>i && first[i]>=150u && first[i]<=165u,
+          "Subpixel MotionView tick retains fractional coverage rather than a binary stencil edge");
+    Check(again==first && store.PathMaskCount()==count,"Repeat MotionView render reuses a stable coverage tile");
+}
+
+static void TestMotionFillCoverage() {
+    using namespace aero;
+    using namespace aero::motion;
+    MotionDocumentBuilder b;
+    MotionArtboardDef board{};
+    board.width=board.height=64.f;
+    board.nodesRange=board.renderOrderRange={0u,1u};
+    b.artboards.push_back(board);
+    b.u32Indices.push_back(0u);
+    MotionNodeDef pane{};
+    pane.kind=MotionNodeKind::Shape;
+    pane.pathsRange={0u,2u};
+    pane.paintsRange={0u,1u};
+    b.nodes.push_back(pane);
+    const auto addRect=[&](float l,float t,float r,float bottom) {
+        MotionPathDef path{};
+        path.closed=1u;
+        path.verticesRange={static_cast<std::uint32_t>(b.pathVertices.size()),4u};
+        b.paths.push_back(path);
+        for (const Point p : {Point{l,t},Point{r,t},Point{r,bottom},Point{l,bottom}}) {
+            MotionPathVertexDef v{};
+            v.x=p.x; v.y=p.y;
+            b.pathVertices.push_back(v);
+        }
+    };
+    addRect(8.4f,8.f,56.f,56.f);
+    addRect(24.f,24.f,40.f,40.f); // Same winding: hole only under even/odd.
+    MotionPaintDef paint{};
+    paint.style=MotionPaintStyle::LinearGradient;
+    paint.evenOdd=1u;
+    paint.gradX0=8.4f; paint.gradX1=56.f;
+    paint.stopsRange={0u,2u};
+    b.paints.push_back(paint);
+    b.paintStops={{0.f,0x80ff2000u},{1.f,0x800020ffu}};
+
+    auto doc=std::make_shared<MotionDocumentOwner>();
+    Check(b.BuildOwner(*doc),"Build translucent gradient with a hole");
+    if (!doc->Valid()) return;
+    UIResourceStore store;
+    VisualWorld world;
+    const auto node=world.CreateNode(VisualKind::MotionScene);
+    world.SetRoot(node);
+    world.SetSize(node,64.f,64.f);
+    Check(world.SetMotionDocument(node,doc),"Attach gradient coverage test");
+    world.UpdateLayout(64.f,64.f);
+    VisualRenderAdapter adapter;
+    PagedRenderTree tree;
+    tree.SetUseGpuVectorStencil(true);
+    (void)adapter.BuildPagedRenderTree(world,nullptr,tree,&store);
+    std::vector<std::uint8_t> rgba;
+    SoftwareRasterizer::RasterizeTreeToRgba8(tree,64u,64u,rgba,Color{0,0,0,0});
+    if (rgba.size()<64u*64u*4u) {
+        Check(false,"Gradient frame is missing");
+        return;
+    }
+    const auto pixel=[&](unsigned x,unsigned y,unsigned c){return rgba[4u*(64u*y+x)+c];};
+    Check(store.PathMaskCount()==1u && pixel(8,15,3)>=75u && pixel(8,15,3)<=79u &&
+          pixel(16,15,3)>=120u && pixel(16,15,3)<=136u,
+          "Gradient alpha and partial geometric coverage multiply once");
+    Check(pixel(16,15,0)>pixel(16,15,2) && pixel(48,15,2)>pixel(48,15,0),
+          "Gradient remains attached to the actual painted contour");
+    Check(pixel(32,32,3)==0u && pixel(7,15,3)==0u,
+          "Even/odd hole and pixels outside the shape stay transparent");
+}
+
+static void TestLargeSlantedMotionEdge() {
+    using namespace aero;
+    using namespace aero::motion;
+    MotionDocumentBuilder b;
+    MotionArtboardDef board{};
+    board.width=64.f; board.height=420.f;
+    board.nodesRange=board.renderOrderRange={0u,1u};
+    b.artboards.push_back(board);
+    b.u32Indices.push_back(0u);
+    MotionNodeDef pane{};
+    pane.kind=MotionNodeKind::Shape;
+    pane.pathsRange={0u,1u};
+    pane.paintsRange={0u,1u};
+    b.nodes.push_back(pane);
+    const auto addSlantedPane=[&]() {
+        MotionPathDef path{};
+        path.closed=1u;
+        path.verticesRange={static_cast<std::uint32_t>(b.pathVertices.size()),4u};
+        b.paths.push_back(path);
+        for (const Point p : {Point{8.f,8.f},Point{56.f,8.f},Point{56.f,408.f},Point{12.f,408.f}}) {
+            MotionPathVertexDef v{};
+            v.x=p.x; v.y=p.y;
+            b.pathVertices.push_back(v);
+        }
+    };
+    addSlantedPane();
+    MotionPaintDef paint{};
+    paint.style=MotionPaintStyle::LinearGradient;
+    paint.evenOdd=0u;
+    paint.gradX0=8.4f; paint.gradX1=56.f;
+    paint.stopsRange={0u,2u};
+    b.paints.push_back(paint);
+    b.paintStops={{0.f,0x80ff2000u},{1.f,0x800020ffu}};
+
+    auto doc=std::make_shared<MotionDocumentOwner>();
+    Check(b.BuildOwner(*doc),"Build translucent gradient with a hole");
+    if (!doc->Valid()) return;
+    UIResourceStore store;
+    VisualWorld world;
+    const auto node=world.CreateNode(VisualKind::MotionScene);
+    world.SetRoot(node);
+    world.SetSize(node,64.f,420.f);
+    Check(world.SetMotionDocument(node,doc),"Attach gradient coverage test");
+    world.UpdateLayout(64.f,420.f);
+    VisualRenderAdapter adapter;
+    PagedRenderTree tree;
+    tree.SetUseGpuVectorStencil(true);
+    (void)adapter.BuildPagedRenderTree(world,nullptr,tree,&store);
+    std::vector<std::uint8_t> rgba;
+    SoftwareRasterizer::RasterizeTreeToRgba8(tree,64u,420u,rgba,Color{0,0,0,0});
+    if (rgba.size()<64u*420u*4u) {
+        Check(false,"Gradient frame is missing");
+        return;
+    }
+    const auto pixel=[&](unsigned x,unsigned y,unsigned c){return rgba[4u*(64u*y+x)+c];};
+    // At this slope the old 2x grid repeated one alpha for dozens of rows,
+    // and its size cap could skip coverage entirely.
+    Check(store.PathMaskCount()==1u && pixel(8,18,3)>pixel(8,38,3) &&
+          pixel(8,38,3)>pixel(8,58,3) && pixel(8,58,3)>pixel(8,78,3) &&
+          pixel(8,78,3)>=35u && pixel(8,78,3)<=40u &&
+          pixel(7,38,3)==0u && pixel(12,380,3)>=126u,
+          "Tall gradient pane preserves continuous fractional coverage along its slanted edge");
+}
+
+static void TestStateMachineVertexDeltaDoesNotAccumulate() {
+    using namespace aero::motion;
+    MotionDocumentBuilder b;
+    MotionArtboardDef ab{};
+    ab.width = ab.height = 100.0f;
+    ab.nodesRange = {0u, 1u};
+    ab.renderOrderRange = {0u, 1u};
+    ab.clipsRange = {0u, 2u};
+    ab.stateMachinesRange = {0u, 1u};
+    ab.defaultStateMachineIdx = 0u;
+    b.artboards.push_back(ab);
+    b.u32Indices.push_back(0u);
+
+    MotionNodeDef nd{};
+    nd.kind = MotionNodeKind::Shape;
+    nd.pathsRange = {0u, 1u};
+    b.nodes.push_back(nd);
+
+    MotionPathDef path{};
+    path.kind = MotionPathKind::Points;
+    path.closed = 1u;
+    path.verticesRange = {0u, 3u};
+    b.paths.push_back(path);
+    MotionPathVertexDef v{};
+    v.x = 10.0f; v.y = 10.0f; b.pathVertices.push_back(v);
+    v.x = 50.0f; v.y = 10.0f; b.pathVertices.push_back(v);
+    v.x = 30.0f; v.y = 50.0f; b.pathVertices.push_back(v);
+
+    // Clip 0: constant +10 vertex X delta on (path=0, vertex=0, part=0)
+    MotionClipDef c0{};
+    c0.name = b.InternString("Deform");
+    c0.durationSec = 1.0f;
+    c0.loopMode = MotionLoopMode::Loop;
+    c0.tracksRange = {0u, 1u};
+    b.clips.push_back(c0);
+
+    MotionTrackDef trk{};
+    trk.targetNodeIdx = 0u;
+    trk.propTarget = MotionPropTarget::VertexX;
+    trk.valueKind = MotionTrackValueKind::Float;
+    trk.flags = PackVertexAnimationAddress(0u, 0u, 0u);
+    trk.keyFramesRange = {0u, 2u};
+    b.tracks.push_back(trk);
+
+    MotionKeyFrameDef kf{};
+    kf.timeSec = 0.0f; kf.scalarValue = 10.0f; b.keyFrames.push_back(kf);
+    kf.timeSec = 1.0f; kf.scalarValue = 10.0f; b.keyFrames.push_back(kf);
+
+    // Clip 1: rest state with no vertex tracks
+    MotionClipDef c1{};
+    c1.name = b.InternString("Rest");
+    c1.durationSec = 1.0f;
+    c1.loopMode = MotionLoopMode::Loop;
+    b.clips.push_back(c1);
+
+    MotionStateMachineDef sm{};
+    sm.name = b.InternString("SM");
+    sm.inputsRange = {0u, 1u};
+    sm.layersRange = {0u, 1u};
+    b.stateMachines.push_back(sm);
+
+    MotionSmInputDef inp{};
+    inp.name = b.InternString("rest");
+    inp.kind = MotionSmInputKind::Bool;
+    b.smInputs.push_back(inp);
+
+    MotionSmLayerDef layer{};
+    layer.name = b.InternString("Base");
+    layer.statesRange = {0u, 2u};
+    layer.entryStateIdx = 0u;
+    b.smLayers.push_back(layer);
+
+    MotionSmStateDef st0{};
+    st0.name = b.InternString("DeformState");
+    st0.kind = MotionSmStateKind::Clip;
+    st0.clipIdx = 0u;
+    st0.transitionsRange = {0u, 1u};
+    b.smStates.push_back(st0);
+
+    MotionSmStateDef st1{};
+    st1.name = b.InternString("RestState");
+    st1.kind = MotionSmStateKind::Clip;
+    st1.clipIdx = 1u;
+    b.smStates.push_back(st1);
+
+    MotionSmTransitionDef tr{};
+    tr.toStateIdx = 1u;
+    tr.durationSec = 0.0f;
+    tr.conditionsRange = {0u, 1u};
+    b.smTransitions.push_back(tr);
+
+    MotionSmConditionDef cond{};
+    cond.inputIdx = 0u;
+    cond.op = MotionSmCondOp::Equal;
+    cond.threshold = 1.0f;
+    b.smConditions.push_back(cond);
+
+    auto doc = std::make_shared<MotionDocumentOwner>();
+    Check(b.BuildOwner(*doc), "Build state-machine vertex animation fixture");
+    if (!doc->Valid()) return;
+
+    UnifiedMotionRuntime rt;
+    const auto h = rt.CreateInstance(doc, 0u, 0u);
+    Check(h.IsValid(), "Create vertex animation instance");
+    for (int i = 0; i < 6; ++i) {
+        (void)rt.StepDeterministic(0.1f);
+    }
+    auto nodes = rt.GetEvaluatedNodes(h);
+    Check(nodes.size() == 1u && nodes[0].vertexDeltas.size() == 1u &&
+          std::fabs(nodes[0].vertexDeltas[0].value - 10.0f) < 1e-3f,
+          "State-machine vertex delta must stay at +10 across frames instead of accumulating");
+
+    Check(rt.SetInputBoolByName(h, "rest", true), "Switch vertex animation state machine to Rest");
+    (void)rt.StepDeterministic(0.1f);
+    (void)rt.StepDeterministic(0.1f);
+    nodes = rt.GetEvaluatedNodes(h);
+    Check(nodes.size() == 1u && nodes[0].vertexDeltas.empty(),
+          "Transitioning to a state without vertex tracks clears previous vertex deltas");
+}
+
+static void TestClippedShapeRendersWithoutGpuStencil() {
+    using namespace aero;
+    using namespace aero::motion;
+    MotionDocumentBuilder b;
+    MotionArtboardDef ab{};
+    ab.width = ab.height = 64.0f;
+    ab.nodesRange = {0u, 2u};
+    ab.renderOrderRange = {0u, 1u};
+    b.artboards.push_back(ab);
+    b.u32Indices = {1u};
+
+    MotionNodeDef clipNode{};
+    clipNode.kind = MotionNodeKind::Shape;
+    clipNode.pathsRange = {0u, 1u};
+    b.nodes.push_back(clipNode);
+
+    MotionNodeDef target{};
+    target.kind = MotionNodeKind::Shape;
+    target.pathsRange = {1u, 1u};
+    target.paintsRange = {0u, 1u};
+    target.clipsRange = {0u, 1u};
+    b.nodes.push_back(target);
+
+    MotionPathDef rect{};
+    rect.kind = MotionPathKind::Rectangle;
+    rect.width = 40.0f; rect.height = 40.0f;
+    b.paths.push_back(rect);
+    b.paths.push_back(rect);
+
+    MotionClipRefDef clipRef{};
+    clipRef.sourceNodeIdx = 0u;
+    clipRef.enabled = 1u;
+    clipRef.maskMode = MotionMaskMode::Geometric;
+    b.clipRefs.push_back(clipRef);
+
+    MotionPaintDef paint{};
+    paint.style = MotionPaintStyle::Solid;
+    paint.solidArgb = 0xFF20C060u;
+    b.paints.push_back(paint);
+
+    auto doc = std::make_shared<MotionDocumentOwner>();
+    Check(b.BuildOwner(*doc), "Build clipped shape stencil-less fallback fixture");
+    if (!doc->Valid()) return;
+
+    UIResourceStore store;
+    VisualWorld world;
+    const auto node = world.CreateNode(VisualKind::MotionScene);
+    world.SetRoot(node);
+    world.SetSize(node, 64.0f, 64.0f);
+    Check(world.SetMotionDocument(node, doc), "Attach clipped shape document");
+    world.UpdateLayout(64.0f, 64.0f);
+
+    VisualRenderAdapter adapter;
+    PagedRenderTree tree;
+    tree.SetUseGpuVectorStencil(false);
+    (void)adapter.BuildPagedRenderTree(world, nullptr, tree, &store);
+    Check(!tree.DynamicMeshDraws().empty(),
+          "Clipped shape still emits fallback geometry when GPU vector stencil is disabled");
+}
+
+static void TestRemappedNestedArtboardWithActiveGrandchild() {
+    using namespace aero::motion;
+    MotionDocumentBuilder b;
+    // Artboard 0 (Root) -> NestedArtboard(1, remapped) -> Artboard 1 -> NestedArtboard(2, simple clip) -> Artboard 2
+    MotionArtboardDef ab0{};
+    ab0.name = b.InternString("Root");
+    ab0.width = ab0.height = 100.0f;
+    ab0.nodesRange = {0u, 2u};
+    ab0.renderOrderRange = {0u, 1u};
+    b.artboards.push_back(ab0);
+
+    MotionArtboardDef ab1{};
+    ab1.name = b.InternString("RemappedChild");
+    ab1.width = ab1.height = 100.0f;
+    ab1.nodesRange = {2u, 2u};
+    ab1.renderOrderRange = {2u, 1u};
+    ab1.clipsRange = {0u, 1u};
+    ab1.defaultClipIdx = 0u;
+    b.artboards.push_back(ab1);
+
+    MotionArtboardDef ab2{};
+    ab2.name = b.InternString("PlayingGrandchild");
+    ab2.width = ab2.height = 100.0f;
+    ab2.nodesRange = {4u, 1u};
+    ab2.renderOrderRange = {3u, 1u};
+    ab2.clipsRange = {1u, 1u};
+    ab2.defaultClipIdx = 1u;
+    b.artboards.push_back(ab2);
+
+    // u32Indices: [0]=0 (ab0 renderOrder), [1]=1 (n0 children), [2]=2 (ab1 renderOrder), [3]=4 (ab2 renderOrder), [4]=3 (n2 children)
+    b.u32Indices = {0u, 1u, 2u, 4u, 3u};
+
+    MotionNodeDef n0{};
+    n0.kind = MotionNodeKind::NestedArtboard;
+    n0.targetArtboardIdx = 1u;
+    n0.childrenRange = {1u, 1u};
+    b.nodes.push_back(n0);
+
+    MotionNodeDef n0Driver{};
+    n0Driver.kind = MotionNodeKind::Group;
+    n0Driver.parentNodeIdx = 0u;
+    n0Driver.blendMode = 3u; // Remapped clip
+    n0Driver.targetArtboardIdx = 0u; // Local clip 0 of ab1
+    n0Driver.x = 0.5f;
+    b.nodes.push_back(n0Driver);
+
+    MotionNodeDef n2{};
+    n2.kind = MotionNodeKind::NestedArtboard;
+    n2.targetArtboardIdx = 2u;
+    n2.childrenRange = {4u, 1u};
+    b.nodes.push_back(n2);
+
+    MotionNodeDef n2Driver{};
+    n2Driver.kind = MotionNodeKind::Group;
+    n2Driver.parentNodeIdx = 2u;
+    n2Driver.blendMode = 2u; // Simple playing clip
+    n2Driver.targetArtboardIdx = 0u; // Local clip 0 of ab2
+    n2Driver.x = 1.0f;
+    n2Driver.opacity = 1.0f;
+    b.nodes.push_back(n2Driver);
+
+    MotionNodeDef n4{};
+    n4.kind = MotionNodeKind::Shape;
+    b.nodes.push_back(n4);
+
+    MotionClipDef childClip{};
+    childClip.name = b.InternString("RemapClip");
+    childClip.durationSec = 1.0f;
+    childClip.loopMode = MotionLoopMode::OneShot;
+    b.clips.push_back(childClip);
+
+    MotionClipDef grandClip{};
+    grandClip.name = b.InternString("GrandLoop");
+    grandClip.durationSec = 1.0f;
+    grandClip.loopMode = MotionLoopMode::Loop;
+    grandClip.tracksRange = {0u, 1u};
+    b.clips.push_back(grandClip);
+
+    MotionTrackDef trk{};
+    trk.targetNodeIdx = 4u;
+    trk.propTarget = MotionPropTarget::X;
+    trk.valueKind = MotionTrackValueKind::Float;
+    trk.keyFramesRange = {0u, 2u};
+    b.tracks.push_back(trk);
+
+    MotionKeyFrameDef kf{};
+    kf.timeSec = 0.0f; kf.scalarValue = 0.0f; b.keyFrames.push_back(kf);
+    kf.timeSec = 1.0f; kf.scalarValue = 100.0f; b.keyFrames.push_back(kf);
+
+    auto doc = std::make_shared<MotionDocumentOwner>();
+    Check(b.BuildOwner(*doc), "Build remapped child + active grandchild fixture");
+    if (!doc->Valid()) return;
+
+    UnifiedMotionRuntime rt;
+    const auto h = rt.CreateInstance(doc, 0u, kMotionInvalidIndex);
+    Check(h.IsValid(), "Create root instance for nested test");
+    (void)rt.StepDeterministic(0.0f);
+    Check(rt.HasActiveMotion(), "Active grandchild inside remapped child keeps runtime awake");
+    (void)rt.StepDeterministic(0.5f);
+    const auto child = rt.GetNestedArtboardInstance(h, 0u);
+    const auto grand = child.runtime ? child.runtime->GetNestedArtboardInstance(child.handle, 0u)
+                                     : UnifiedMotionRuntime::NestedArtboardInstance{};
+    const auto grandNodes = grand.runtime ? grand.runtime->GetEvaluatedNodes(grand.handle)
+                                          : ConstSpan<MotionEvaluatedNodePose>{};
+    Check(grandNodes.size() == 1u && std::fabs(grandNodes[0].x - 50.0f) < 1.0f,
+          "Playing grandchild inside remapped child advances with parent stepDt");
+}
+
+static void TestInputRouterSanitizesDestroyedMotionNode() {
+    using namespace aero;
+    using namespace aero::motion;
+    MotionDocumentBuilder b;
+    MotionArtboardDef ab{};
+    ab.width = ab.height = 64.0f;
+    ab.nodesRange = {0u, 1u};
+    ab.renderOrderRange = {0u, 1u};
+    ab.stateMachinesRange = {0u, 1u};
+    ab.defaultStateMachineIdx = 0u;
+    b.artboards.push_back(ab);
+    b.u32Indices = {0u};
+
+    MotionNodeDef nd{};
+    nd.kind = MotionNodeKind::Shape;
+    nd.x = 32.0f; nd.y = 32.0f;
+    nd.pathsRange = {0u, 1u};
+    nd.paintsRange = {0u, 1u};
+    b.nodes.push_back(nd);
+
+    MotionPathDef rect{};
+    rect.kind = MotionPathKind::Rectangle;
+    rect.width = 40.0f; rect.height = 40.0f;
+    b.paths.push_back(rect);
+
+    MotionPaintDef paint{};
+    paint.style = MotionPaintStyle::Solid;
+    paint.solidArgb = 0xFF4080FFu;
+    b.paints.push_back(paint);
+
+    MotionStateMachineDef sm{};
+    sm.name = b.InternString("SM");
+    sm.inputsRange = {0u, 1u};
+    b.stateMachines.push_back(sm);
+
+    MotionSmInputDef inp{};
+    inp.name = b.InternString("pressed");
+    inp.kind = MotionSmInputKind::Bool;
+    b.smInputs.push_back(inp);
+
+    MotionListenerDef lstn{};
+    lstn.targetNodeIdx = 0u;
+    lstn.stateMachineIdx = 0u;
+    lstn.inputIdx = 0u;
+    lstn.eventType = 2u; // PointerDown
+    lstn.actionType = 1u; // SetBool
+    lstn.value = 1.0f;
+    b.listeners.push_back(lstn);
+
+    auto doc = std::make_shared<MotionDocumentOwner>();
+    Check(b.BuildOwner(*doc), "Build router motion destroy fixture");
+    if (!doc->Valid()) return;
+
+    VisualWorld world;
+    const auto root = world.CreateNode(VisualKind::Box);
+    const auto motionNode = world.CreateNode(VisualKind::MotionScene);
+    world.SetRoot(root);
+    world.AddChild(root, motionNode);
+    world.SetSize(root, 64.0f, 64.0f);
+    world.SetSize(motionNode, 64.0f, 64.0f);
+    Check(world.SetMotionDocument(motionNode, doc), "Attach motion scene to router test");
+    world.UpdateLayout(64.0f, 64.0f);
+
+    VisualInputRouter router(&world);
+    (void)router.DispatchPointerDown(Point{32.0f, 32.0f}, PointerButton::Left, 0u, 1u);
+    world.DestroyNode(motionNode);
+    world.UpdateLayout(64.0f, 64.0f);
+    // Releasing non-left or moving after node destruction should cleanly sanitize and deactivate slot
+    (void)router.DispatchPointerUp(Point{32.0f, 32.0f}, PointerButton::Right, 0u, 1u);
+    Check(!router.HoveredNode(1u).IsValid(), "Destroyed motion node leaves no stale hover/press state");
+}
+
+static void TestTextPathDecoderRejectsCorruptPathsRange() {
+    using namespace aero::motion;
+    MotionDocumentBuilder b;
+    MotionArtboardDef ab{};
+    ab.width = ab.height = 64.0f;
+    ab.nodesRange = {0u, 2u};
+    b.artboards.push_back(ab);
+
+    MotionNodeDef textNode{};
+    textNode.kind = MotionNodeKind::Shape;
+    b.nodes.push_back(textNode);
+
+    MotionNodeDef guideNode{};
+    guideNode.kind = MotionNodeKind::Shape;
+    guideNode.pathsRange = {99u, 1u}; // Out of bounds of paths (empty)
+    b.nodes.push_back(guideNode);
+
+    MotionTextPathDef tp{};
+    tp.ownerNodeIdx = 0u;
+    tp.pathNodeIdx = 1u;
+    tp.pathIndex = 0u;
+    b.textPaths.push_back(tp);
+
+    std::vector<std::uint8_t> bytes;
+    Check(b.BuildAmobBytes(bytes), "Serialize corrupt textPath fixture");
+    MotionDocumentView view{};
+    std::string err;
+    Check(!DecodeAmobZeroCopy(bytes.data(), bytes.size(), view, &err),
+          "DecodeAmobZeroCopy rejects textPath whose guide pathsRange exceeds paths section");
+}
+
 int main() {
+    TestStateMachineVertexDeltaDoesNotAccumulate();
+    TestClippedShapeRendersWithoutGpuStencil();
+    TestRemappedNestedArtboardWithActiveGrandchild();
+    TestInputRouterSanitizesDestroyedMotionNode();
+    TestTextPathDecoderRejectsCorruptPathsRange();
+    TestThinMotionViewCoverage();
+    TestMotionFillCoverage();
+    TestLargeSlantedMotionEdge();
+    TestPackedMotionImageMesh();
     TestStateMachineCrossFadeEventsAndIdle();
     TestRealSamplesAmobExecution();
     TestVectorEmitterDynamicMeshAndVisualWorldIntegration();
