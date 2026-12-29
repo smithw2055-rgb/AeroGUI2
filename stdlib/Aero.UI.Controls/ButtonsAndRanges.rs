@@ -2746,14 +2746,20 @@ public class ScrollViewer : ContentControl {
             BindingEngine.NotifyTargetPropertyChanged(this, "HorizontalOffset", DependencyObject.BoxFloat(_offsetX));
         }
         if (_vBar != null) {
-            _vBar.Maximum = maxY >= 0.0f ? maxY : Math.Maxf(0.0f, ExtentHeight - ViewportHeight);
+            // A redundant Maximum write marks every range binding dirty.
+            // Compare the live bar, since a template can replace or edit it.
+            float vMax = maxY >= 0.0f ? maxY : Math.Maxf(0.0f, ExtentHeight - ViewportHeight);
+            if (_vBar.Maximum != vMax) { _vBar.Maximum = vMax; }
             float vh = ViewportHeight;
-            _vBar.ViewportSize = vh > 0.0f ? vh : 16.0f;
+            float vSize = vh > 0.0f ? vh : 16.0f;
+            if (_vBar.ViewportSize != vSize) { _vBar.ViewportSize = vSize; }
             _vBar.Value = _offsetY;
         }
         if (_hBar != null) {
-            _hBar.Maximum = maxX >= 0.0f ? maxX : Math.Maxf(0.0f, ExtentWidth - ViewportWidth);
-            _hBar.ViewportSize = Math.Maxf(16.0f, ViewportWidth);
+            float hMax = maxX >= 0.0f ? maxX : Math.Maxf(0.0f, ExtentWidth - ViewportWidth);
+            if (_hBar.Maximum != hMax) { _hBar.Maximum = hMax; }
+            float hSize = Math.Maxf(16.0f, ViewportWidth);
+            if (_hBar.ViewportSize != hSize) { _hBar.ViewportSize = hSize; }
             _hBar.Value = _offsetX;
         }
         SyncScrollBarVisibility();
@@ -2769,10 +2775,10 @@ public class ScrollViewer : ContentControl {
     private void SyncScrollBarVisibility() {
         Visibility cv = ComputedVerticalScrollBarVisibility;
         Visibility ch = ComputedHorizontalScrollBarVisibility;
-        if (_vBar != null) {
+        if (_vBar != null && _vBar.Visibility != cv) {
             _vBar.Visibility = cv;
         }
-        if (_hBar != null) {
+        if (_hBar != null && _hBar.Visibility != ch) {
             _hBar.Visibility = ch;
         }
         int iv = EnumConvert.ToInt(cv);

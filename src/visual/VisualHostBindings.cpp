@@ -328,6 +328,31 @@ bool BindMemberVoid(const FfiEnv& env, const char* shortName, Obj& target, Ret (
     });
 }
 
+// Resolve the member at compile time for hot node setters. Keep the same
+// handle lookup, argument defaults and int-zero native void trampoline as
+// BindMemberVoid, including for calls through a bare or canonical alias.
+template <auto Method, typename... Args, std::size_t... I>
+bool RegisterNodeSetter(const FfiEnv& env, const char* name, bool (VisualWorld::*)(VisualNodeId, Args...),
+                        std::index_sequence<I...>) {
+    return RegisterRawFn(env.bindings, name, true,
+        [env](const rs_bc::FunctionReference&, ValueSpan args, RuntimeError&)
+            -> std::optional<UnifiedValue> {
+            const auto node = ArgNode(args, 0, env.world);
+            (void)(env.world.*Method)(node, UnpackFfiArg<Args>(env, args, I + 1)...);
+            return UnifiedValue{std::int64_t{0}};
+        });
+}
+
+template <auto Method, typename... Args>
+bool BindNodeSetterImpl(const FfiEnv& env, const char* name, bool (VisualWorld::*method)(VisualNodeId, Args...)) {
+    return RegisterNodeSetter<Method>(env, name, method, std::index_sequence_for<Args...>{});
+}
+
+template <auto Method>
+bool BindNodeSetter(const FfiEnv& env, const char* name) {
+    return BindNodeSetterImpl<Method>(env, name, Method);
+}
+
 template <typename Obj, typename Ret, typename... Args>
 bool BindMemberVal(const FfiEnv& env, const char* shortName, const Obj& target, Ret (Obj::*method)(Args...) const noexcept) {
     const Obj* targetPtr = &target;
@@ -418,7 +443,7 @@ bool RegisterVisualHostBindings(
     // ------------------------------------------------------------------------
     // 2. Geometry & Layout
     // ------------------------------------------------------------------------
-    ok &= BindMemberVoid(env, "Visual_SetSize", world, &VisualWorld::SetSize);
+    ok &= BindNodeSetter<&VisualWorld::SetSize>(env, "Visual_SetSize");
     ok &= BindMemberVoid(env, "Visual_SetMinMaxSize", world, &VisualWorld::SetMinMaxSize);
     ok &= BindMemberVoid(env, "Visual_SetMargin", world, &VisualWorld::SetMargin);
     ok &= BindMemberVoid(env, "Visual_SetPadding", world, &VisualWorld::SetPadding);
@@ -443,16 +468,16 @@ bool RegisterVisualHostBindings(
     ok &= BindMemberVoid(env, "Visual_SetOpacity", world, &VisualWorld::SetOpacity);
     ok &= BindMemberVoid(env, "Visual_SetZIndex", world, &VisualWorld::SetZIndex);
     ok &= BindMemberVoid(env, "Visual_SetClipToBounds", world, &VisualWorld::SetClipToBounds);
-    ok &= BindMemberVoid(env, "Visual_SetInteractiveFlags", world, &VisualWorld::SetInteractiveFlags);
+    ok &= BindNodeSetter<&VisualWorld::SetInteractiveFlags>(env, "Visual_SetInteractiveFlags");
     ok &= BindMemberVoid(env, "Visual_SetHitTestBorderOnly", world, &VisualWorld::SetHitTestBorderOnly);
     ok &= BindMemberVoid(env, "Visual_SetLayoutMode", world, &VisualWorld::SetLayoutMode);
-    ok &= BindMemberVoid(env, "Visual_GridClearDefs", world, &VisualWorld::GridClearDefs);
-    ok &= BindMemberVoid(env, "Visual_GridAddRowDef", world, &VisualWorld::GridAddRowDef);
-    ok &= BindMemberVoid(env, "Visual_GridAddColDef", world, &VisualWorld::GridAddColDef);
-    ok &= BindMemberVoid(env, "Visual_SetGridCell", world, &VisualWorld::SetGridCell);
+    ok &= BindNodeSetter<&VisualWorld::GridClearDefs>(env, "Visual_GridClearDefs");
+    ok &= BindNodeSetter<&VisualWorld::GridAddRowDef>(env, "Visual_GridAddRowDef");
+    ok &= BindNodeSetter<&VisualWorld::GridAddColDef>(env, "Visual_GridAddColDef");
+    ok &= BindNodeSetter<&VisualWorld::SetGridCell>(env, "Visual_SetGridCell");
     ok &= BindMemberVoid(env, "Visual_SetDock", world, &VisualWorld::SetDock);
     ok &= BindMemberVoid(env, "Visual_SetCanvasOffsets", world, &VisualWorld::SetCanvasOffsets);
-    ok &= BindMemberVoid(env, "Visual_SetScrollOffsets", world, &VisualWorld::SetScrollOffsets);
+    ok &= BindNodeSetter<&VisualWorld::SetScrollOffsets>(env, "Visual_SetScrollOffsets");
     ok &= BindMemberVal(env, "Visual_GetLayoutRect", world, &VisualWorld::GetLayoutRectScalar);
     ok &= BindTyped(env, "Visual_GetWorldLayoutEpoch", [&world]() -> std::int64_t {
         return static_cast<std::int64_t>(world.LayoutSizeEpoch());
@@ -466,14 +491,14 @@ bool RegisterVisualHostBindings(
     // 3. Appearance, Transforms & Effects
     // ------------------------------------------------------------------------
     ok &= BindMemberVoid(env, "Visual_SetBoxStyle", world, &VisualWorld::SetBoxStyle);
-    ok &= BindMemberVoid(env, "Visual_SetBoxGradients", world, &VisualWorld::SetBoxGradients);
-    ok &= BindMemberVoid(env, "Visual_SetBoxBrushOpacity", world, &VisualWorld::SetBoxBrushOpacity);
+    ok &= BindNodeSetter<&VisualWorld::SetBoxGradients>(env, "Visual_SetBoxGradients");
+    ok &= BindNodeSetter<&VisualWorld::SetBoxBrushOpacity>(env, "Visual_SetBoxBrushOpacity");
     ok &= BindMemberVoid(env, "Visual_SetBoxShadow", world, &VisualWorld::SetBoxShadow);
-    ok &= BindMemberVoid(env, "Visual_SetBoxColors", world, &VisualWorld::SetBoxColors);
-    ok &= BindMemberVoid(env, "Visual_SetBorderThickness", world, &VisualWorld::SetBorderThickness);
+    ok &= BindNodeSetter<&VisualWorld::SetBoxColors>(env, "Visual_SetBoxColors");
+    ok &= BindNodeSetter<&VisualWorld::SetBorderThickness>(env, "Visual_SetBorderThickness");
     ok &= BindMemberVoid(env, "Visual_SetCornerRadius", world, &VisualWorld::SetCornerRadius);
     ok &= BindMemberVoid(env, "Visual_SetTransformOrigin", world, &VisualWorld::SetTransformOrigin);
-    ok &= BindMemberVoid(env, "Visual_SetNodeVisualFlags", world, &VisualWorld::SetNodeVisualFlags);
+    ok &= BindNodeSetter<&VisualWorld::SetNodeVisualFlags>(env, "Visual_SetNodeVisualFlags");
     ok &= BindMemberVal(env, "Visual_GetNodeFloat", world, &VisualWorld::GetNodeGeometryFloat);
 
     ok &= BindTyped(env, "Visual_RegisterLinearGradient",
@@ -562,7 +587,7 @@ bool RegisterVisualHostBindings(
     ok &= BindMemberVoid(env, "Visual_SetText", world, &VisualWorld::SetText);
     ok &= BindMemberVoid(env, "Visual_SetTextMetrics", world, &VisualWorld::SetTextMetrics);
     ok &= BindMemberVoid(env, "Visual_SetTextStyle", world, &VisualWorld::SetTextStyle);
-    ok &= BindMemberVoid(env, "Visual_SetTextBrushOpacity", world, &VisualWorld::SetTextBrushOpacity);
+    ok &= BindNodeSetter<&VisualWorld::SetTextBrushOpacity>(env, "Visual_SetTextBrushOpacity");
     ok &= BindMemberVoid(env, "Visual_ClearTextSpans", world, &VisualWorld::ClearTextSpans);
     ok &= BindMemberVoid(env, "Visual_AddTextSpan", world, &VisualWorld::AddTextSpan);
     ok &= BindMemberVoid(env, "Visual_SetTextSelection", world, &VisualWorld::SetTextSelection);

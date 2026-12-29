@@ -43,7 +43,7 @@ public static class AeroPropId {
 
     public static int Resolve(string name) {
         if (name == null || name.Length == 0) { return 0; }
-        EnsureInit();
+        if (_byName == null) { EnsureInit(); }
         if (_byName.ContainsKey(name)) { return _byName[name]; }
         return 0;
     }

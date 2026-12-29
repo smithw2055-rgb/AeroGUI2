@@ -282,12 +282,14 @@ public static class InputDispatcher {
                 cur.RaiseMouseMove(moveArgs);
                 cur = cur.Parent;
             }
-            bool handledMove = moveArgs.Handled;
             if (usedShared) {
                 moveArgs.ResetRoutedSource(null);
                 _inMoveDispatch = false;
             }
-            return handledMove;
+            // The native router bubbles a false return to the next visual.
+            // We already walked the parent chain, even when no listener set
+            // Handled. A missing script target still falls through above.
+            return true;
         }
 
         if (kind == 2) {

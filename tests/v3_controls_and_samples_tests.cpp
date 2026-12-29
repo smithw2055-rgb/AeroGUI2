@@ -111,7 +111,7 @@ void TestButtonReleaseOwnership() {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="ButtonOwnership.MainWindow" Width="480" Height="300">
-    <StackPanel>
+    <StackPanel x:Name="RouteParent">
         <Border x:Name="Surface" Background="#FF112233" Height="50"/>
         <Button x:Name="Target" Height="45" Content="Release" Click="Hit"/>
         <ToggleButton x:Name="Toggle" Height="45" Content="Toggle" Click="Hit"/>
@@ -123,7 +123,31 @@ module ButtonOwnership;
 import Aero.UI;
 public partial class MainWindow : Window {
     private int _hits = 0;
-    public MainWindow() { this.InitializeComponent(); }
+    private int _moves = 0;
+    private bool _stopMove = false;
+    public MainWindow() {
+        this.InitializeComponent();
+        UIElement child = Surface;
+        UIElement parent = RouteParent;
+        child.MouseMove += (object sender, MouseEventArgs e) => {
+            _moves = _moves + 1;
+            if (_stopMove) { e.Handled = true; }
+        };
+        parent.MouseMove += (object sender, MouseEventArgs e) => { _moves = _moves + 10; };
+    }
+    public int Moves() { return _moves; }
+    public void StopMove() { _stopMove = true; }
+    public int CheckTrigger() {
+        Trigger t = new Trigger("IsMouseOver", "True");
+        if (!t.IsMatched(Surface)) { return 1; }
+        t.SetValue(false);
+        if (t.IsMatched(Surface)) { return 2; }
+        t.Property = "IsPressed";
+        if (!t.IsMatched(Surface)) { return 3; }
+        t.SetValue(1);
+        if (t.IsMatched(Surface)) { return 4; }
+        return 0;
+    }
     public void Hit(object s, RoutedEventArgs e) { this._hits = this._hits + 1; }
     public int Hits() { return this._hits; }
     public void CancelCapture() { this.Target.ReleaseMouseCapture(); }
@@ -155,6 +179,17 @@ public partial class MainWindow : Window {
         Require(invoke("Hits").tryGetInt64(value), "Missing ButtonOwnership.Hits");
         return value;
     };
+    float sx = 0, sy = 0;
+    if (!RequireNodeCenter(host, "Surface", sx, sy)) return;
+    host.InjectPointerMove(sx, sy);
+    frame();
+    std::int64_t value = -1;
+    Require(invoke("Moves").tryGetInt64(value) && value == 11, "MouseMove must bubble exactly once");
+    Require(invoke("CheckTrigger").tryGetInt64(value) && value == 0, "Stale boolean trigger");
+    invoke("StopMove");
+    host.InjectPointerMove(sx + 1.f, sy);
+    frame();
+    Require(invoke("Moves").tryGetInt64(value) && value == 12, "Handled MouseMove bubbled to parent");
     auto edge = [&](const char* name, bool down) {
         float x = 0, y = 0;
         if (!RequireNodeCenter(host, name, x, y)) return;
@@ -1460,6 +1495,16 @@ public partial class MainWindow : Window {
     public void TriggerEnableAAlso() {
         Vm.FlagA = true;
     }
+
+    public void ChangeUnrelatedLayout() {
+        FgBtn.Width = 125.0f;
+    }
+
+    public void ReplaceTriggerModel() {
+        Phase1Vm replacement = new Phase1Vm();
+        replacement.FlagB = false;
+        TrigBorder.DataContext = replacement;
+    }
 }
 
 public static Window CreateMainWindow() {
@@ -1550,6 +1595,15 @@ public static Window CreateMainWindow() {
     const std::string bStillTrig = callStr("GetTrigColorTag");
     Require(bStillTrig == "BLUE",
         "Higher-precedence active DataTrigger B should remain BLUE when earlier DataTrigger A activates, got=" + bStillTrig);
+
+    // Warm the model-only snapshot, then change layout and replace the source.
+    host.StepFrame(0.016f, false);
+    callVoid("ChangeUnrelatedLayout");
+    host.StepFrame(0.016f, false);
+    Require(callStr("GetTrigColorTag") == "BLUE", "Layout changed model trigger precedence");
+    callVoid("ReplaceTriggerModel");
+    host.StepFrame(0.016f, false);
+    Require(callStr("GetTrigColorTag") == "GOLD", "DataTrigger reused a stale DataContext snapshot");
 
     // Verify BehaviorDataTrigger parallel cache arrays stay aligned after disposing first child target
     callVoid("DisposeBehChild1");

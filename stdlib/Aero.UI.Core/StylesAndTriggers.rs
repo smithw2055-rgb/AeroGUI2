@@ -654,6 +654,8 @@ public class TriggerBase : DependencyObject {
 
 public class Trigger : TriggerBase {
     private DependencyObject _valueBox;
+    private DependencyObject _lastBoolBox;
+    private bool _expectedBool;
     private int _propId = -2;
     private string _propIdName = "";
     public string Property { get; set; } = "";
@@ -766,6 +768,26 @@ public class Trigger : TriggerBase {
         if (_propId == -2 || _propIdName != Property) {
             _propIdName = Property;
             _propId = AeroPropId.Resolve(Property);
+        }
+        // These property IDs always produce a BoxedBool. Match BoxEquals'
+        // conversion rules, but read the live state without boxing it on
+        // every preview, focus, hover and press transition.
+        if (_propId >= 20 && _propId <= 27) {
+            if (_valueBox == null) { return false; }
+            if (_lastBoolBox != _valueBox) {
+                _expectedBool = DependencyObject.UnboxBool(_valueBox, false);
+                _lastBoolBox = _valueBox;
+            }
+            switch (_propId) {
+                case 20: return src.IsEnabled == _expectedBool;
+                case 21: return src.IsMouseOver == _expectedBool;
+                case 22: return src.IsPressed == _expectedBool;
+                case 23: return src.IsFocused == _expectedBool;
+                case 24: return src.IsKeyboardFocusWithin == _expectedBool;
+                case 25: return src.IsHitTestVisible == _expectedBool;
+                case 26: return src.Focusable == _expectedBool;
+                case 27: return src.ClipToBounds == _expectedBool;
+            }
         }
         DependencyObject actual = _propId > 0 ? src.GetPropertyById(_propId, Property) : src.GetPropertyValue(Property);
         return BoxEqualsForProperty(Property, actual, _valueBox);
@@ -941,6 +963,8 @@ public class DataTrigger : TriggerBase {
     private static int _reactiveCompactDisposeEpoch = -1;
     private static bool _reactiveHookInstalled = false;
     private static bool _reactiveAllFastEpochReady = false;
+    private static bool _reactiveModelOnly = false;
+    private static int _reactiveStructureEp = -1;
     private static int _reactiveFastNativeVmEp = -1;
     private static int _reactiveFastManagedVmEp = -1;
     private static int _reactiveFastUiPropEp = -1;
@@ -1259,8 +1283,9 @@ public class DataTrigger : TriggerBase {
         if (BindingEngine._inFlushPass && _reactiveAllFastEpochReady &&
             _reactiveFastNativeVmEp == BindingEngine._curNativeVmEpoch &&
             _reactiveFastManagedVmEp == BindingEngine._curManagedVmEpoch &&
-            _reactiveFastUiPropEp == UIElement._globalPropEpoch &&
-            _reactiveFastLayoutEp == BindingEngine._curLayoutSizeEpoch &&
+            _reactiveStructureEp == BindingEngine.StructureEpoch &&
+            (_reactiveModelOnly || (_reactiveFastUiPropEp == UIElement._globalPropEpoch &&
+                                    _reactiveFastLayoutEp == BindingEngine._curLayoutSizeEpoch)) &&
             _reactiveFastDcEp == UIElement._dataContextEpoch &&
             _reactiveFastTreeEp == UIElement._treeParentEpoch &&
             _reactiveFastVisEp == UIElement._visibilityEpoch &&
@@ -1321,11 +1346,15 @@ public class DataTrigger : TriggerBase {
         int prevClobber = _lastSeenClobberEpoch;
         bool anyTransition = false;
         bool allFastVer = true;
+        // Only a complete pass over observable model sources may ignore
+        // unrelated visual and layout changes. Keep structural invalidation.
+        bool modelOnly = true;
+        int snapStructure = BindingEngine.StructureEpoch;
         bool anyDynamicActive = false;
         for (int i = 0; i < n; i += 1) {
             DataTrigger dt = _reactiveTriggers[i];
             UIElement t = _reactiveTargets[i];
-            if (t.IsInsideClosedPopup()) { continue; }
+            if (t.IsInsideClosedPopup()) { modelOnly = false; continue; }
             if (dt.CanUseFastDcCache()) {
                 DependencyObject dcBox = t.EffectiveDataContextBox();
                 object dc = DependencyObject.Unbox(dcBox);
@@ -1340,6 +1369,7 @@ public class DataTrigger : TriggerBase {
                 } else if (ParseUtil.IsNativeReady()) {
                     dm = Reflect_GetDirtyMask(dc);
                 }
+                if (dc == null || dc is UIElement || dm < 0) { modelOnly = false; }
                 if (dm >= 0 && _reactiveLastVer[i] == dm && _reactiveLastDc[i] == dcBox) {
                     if (!_reactiveLastMatch[i] && dt.WasActiveFor(t)) {
                         anyTransition = true;
@@ -1356,6 +1386,7 @@ public class DataTrigger : TriggerBase {
                     dt.DeactivateTarget(t, null, true);
                 }
             } else if (dt.CanUseFastElemCache()) {
+                modelOnly = false;
                 UIElement srcEl = dt.ResolveFastElemSource(t, i);
                 DependencyObject srcBox = (DependencyObject)srcEl;
                 int ep = (srcEl != null && BindingEntry.CanUseFastElementPropEpoch(srcEl, dt.BindingPath))
@@ -1430,6 +1461,8 @@ public class DataTrigger : TriggerBase {
             snapVisEp == UIElement._visibilityEpoch &&
             snapDispEp == UIElement._disposeEpoch &&
             _sharedPropClobberedEpoch == prevClobber) {
+            _reactiveModelOnly = modelOnly;
+            _reactiveStructureEp = snapStructure;
             _reactiveAllFastEpochReady = true;
             _reactiveFastNativeVmEp = snapNativeVmEp;
             _reactiveFastManagedVmEp = snapManagedVmEp;

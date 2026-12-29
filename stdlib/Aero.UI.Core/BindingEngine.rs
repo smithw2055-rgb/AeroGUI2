@@ -238,7 +238,7 @@ internal class BindingEntry : DependencyObject {
         if (cat == 0) {
             return false;
         }
-        if (prop == "Background" || prop == "BorderBrush" || prop == "BorderThickness" ||
+        if (prop == "IsMouseOver" || prop == "Background" || prop == "BorderBrush" || prop == "BorderThickness" ||
             prop == "CornerRadius" || prop == "Padding" || prop == "Margin" ||
             prop == "Foreground" || prop == "FontFamily" || prop == "FontSize" ||
             prop == "FontWeight" || prop == "FontStyle" ||
@@ -252,7 +252,7 @@ internal class BindingEntry : DependencyObject {
             prop == "IsEnabled" || prop == "IsHitTestVisible" ||
             prop == "Focusable" || prop == "IsTabStop" || prop == "TabIndex" ||
             prop == "IsFocused" || prop == "IsKeyboardFocused" || prop == "IsKeyboardFocusWithin" ||
-            prop == "IsMouseOver" || prop == "IsPressed" ||
+            prop == "IsPressed" ||
             prop == "Content" || prop == "Header" || prop == "Tag" ||
             prop == "AlternationIndex" || prop == "ItemsControl.AlternationIndex" ||
             prop == "ZIndex" || prop == "ClipToBounds" ||
@@ -1571,6 +1571,7 @@ public static class BindingEngine {
     }
     private static int _lastCompactDisposeEpoch = -1;
     private static int _structEpoch = 1;
+    internal static int StructureEpoch { get { return _structEpoch; } }
     private static bool _hasFlushSnapshot = false;
     private static int _snapStructEpoch = -1;
     private static int _snapNativeVmEp = -1;
@@ -2486,9 +2487,9 @@ public static class BindingEngine {
                 bool pushConverged = false;
                 bool prevInPush = _inPushWave;
                 _inPushWave = true;
+                // The initial drain only queues work. Each completed wave
+                // refreshes these epochs before testing convergence.
                 for (int wave = 0; wave < 4; wave += 1) {
-                    RefreshLayoutEpoch();
-                    RefreshVmEpochs();
                     _flushPassDirty = false;
                     _dirtyWaveGen = _dirtyWaveGen >= 1000000000 ? 1 : (_dirtyWaveGen + 1);
                     int evalStamp = _dirtyWaveGen;
@@ -2537,8 +2538,6 @@ public static class BindingEngine {
                 }
                 _inPushWave = prevInPush;
                 if (pushConverged) {
-                    RefreshLayoutEpoch();
-                    RefreshVmEpochs();
                     _snapNativeVmEp = _curNativeVmEpoch;
                     _snapUiPropEp = UIElement._globalPropEpoch;
                     _snapLayoutEp = _curLayoutSizeEpoch;
