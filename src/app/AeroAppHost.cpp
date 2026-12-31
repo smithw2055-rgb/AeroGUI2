@@ -1,6 +1,5 @@
 #include "aero/core/StartupTrace.hpp"
 #include "aero/app/AeroAppHost.hpp"
-#include "aero/visual/UnifiedMotionRuntime.hpp"
 #include "aero/app/AppBootstrap.hpp"
 
 #include <algorithm>
@@ -12,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <sstream>
 #include <thread>
 #include <unordered_set>
@@ -676,6 +676,16 @@ void AeroAppHost::WireKernelBridges() {
         windowHost_.WakeEventLoop();
     });
 
+    world_.SetExtensionWakeCallback(
+        [](void* ud) noexcept {
+            if (auto* self = static_cast<AeroAppHost*>(ud)) {
+                self->desktopHost_.SetActiveAnimations(true);
+                self->desktopHost_.TriggerWake();
+                self->windowHost_.WakeEventLoop();
+            }
+        },
+        this);
+
     platformHooks_.requestWake = [this]() {
         scriptWakeRequested_ = true;
         pendingScriptSync_ = true;
@@ -759,6 +769,8 @@ bool AeroAppHost::InitializeRuntime() {
     winCfg.dpiScale = config_.dpiScale;
     winCfg.allowHeadlessFallback = (winCfg.requestedBackend == RequestedBackend::Auto);
     winCfg.forceHeadless = config_.headless;
+    winCfg.externalNativeDevice = config_.externalNativeDevice;
+    winCfg.externalNativeContext = config_.externalNativeContext;
 
     if (!windowHost_.Initialize(winCfg)) {
         lastError_ = windowHost_.LastDiagnostics().empty()
@@ -2494,23 +2506,27 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
         ranFlushThisFrame = true;
     }
 
-    // 6. VisualAnimationEngine + UnifiedMotionRuntime tick + async UI tasks
+    // 6. VisualAnimationEngine + Visual Extensions + async UI tasks
     const std::size_t uiTasksStepped = domains_.stepAllUiTasks(interpreter_.get(), aotContext_.get());
-    bool motionStillActive = false;
-    bool motionStepped = false;
-    if (auto* motionRt = world_.MotionRuntimeIfCreated()) {
-        if (motionRt->HasActiveMotion()) {
-            motionStepped = motionRt->StepDeterministic(dt, nullptr);
-            if (motionStepped) {
-                (void)world_.MarkMotionNodesVisualDirty();
-            }
-            if (world_.PumpMotionEvents() > 0u) {
-                pendingScriptSync_ = true;
-            }
-            desktopHost_.NotifyDirtyObjects();
+    bool extStillActive = false;
+    bool extStepped = false;
+    for (const auto& ext : world_.Extensions()) {
+        if (!ext) {
+            continue;
         }
-        motionRt->FlushDeferredDestroys();
-        motionStillActive = motionRt->HasActiveMotion();
+        bool extReqSync = false;
+        if (ext->Step(world_, dt, extReqSync)) {
+            extStepped = true;
+        }
+        if (extReqSync) {
+            pendingScriptSync_ = true;
+        }
+        if (ext->HasActiveWork(world_)) {
+            extStillActive = true;
+        }
+    }
+    if (extStepped) {
+        desktopHost_.NotifyDirtyObjects();
     }
     if (animEngine_.HasActiveAnimations()) {
         if (animEngine_.Tick(dt, world_)) {
@@ -2524,7 +2540,7 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
             FlushBindings();
             ranFlushThisFrame = true;
         }
-        const bool stillActive = animEngine_.HasActiveAnimations() || motionStillActive;
+        const bool stillActive = animEngine_.HasActiveAnimations() || extStillActive;
         desktopHost_.SetActiveAnimations(stillActive);
         if (!stillActive) {
             pendingScriptSync_ = true;
@@ -2537,7 +2553,7 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
             desktopHost_.NotifyDirtyLayout();
         }
     } else {
-        desktopHost_.SetActiveAnimations(motionStillActive);
+        desktopHost_.SetActiveAnimations(extStillActive);
         if (uiTasksStepped > 0u || pendingScriptSync_ || scriptWakeRequested_) {
             logTrace("FlushBindings");
             FlushBindings();
@@ -2602,7 +2618,7 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
     const bool drawUpdated = DispatchPendingCanvasDraws();
 
     // 9. PagedRenderTree sync + GPU/Software frame presentation
-    const bool needSync = forceRenderSync || motionStepped || drawUpdated || viewportChanged || hadDirtyBeforeLayout ||
+    const bool needSync = forceRenderSync || extStepped || drawUpdated || viewportChanged || hadDirtyBeforeLayout ||
                           world_.HasAnyDirty() ||
                           (renderTree_.NodeCount() == 0u && world_.Root().IsValid());
     const bool willTickWindowHost = hasLiveWindow &&
@@ -2642,7 +2658,7 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
             desktopHost_.TickUi(0.0f, UiPhase_RenderRecord);
         }
     } else {
-        desktopHost_.SetStateFlags(animEngine_.HasActiveAnimations() || motionStillActive, false, false, false);
+        desktopHost_.SetStateFlags(animEngine_.HasActiveAnimations() || extStillActive, false, false, false);
     }
 
     if (willTickWindowHost) {
@@ -2671,6 +2687,47 @@ void AeroAppHost::StepFrameInternal(float dtSeconds, bool forceRenderSync, bool 
 
 void AeroAppHost::Tick(float dtSeconds) {
     StepFrame(dtSeconds, false);
+}
+
+bool AeroAppHost::RenderIntegratedGpu(
+    std::uint32_t width,
+    std::uint32_t height,
+    void*& outColorSrv) {
+    outColorSrv = nullptr;
+    if (width == 0u || height == 0u) {
+        return false;
+    }
+    if (!initialized_ && !InitializeRuntime()) {
+        return false;
+    }
+    if (!windowHost_.IsInitialized() || !windowHost_.RenderContext() ||
+        windowHost_.RenderContext()->Kind() != BackendKind::D3D11) {
+        return false;
+    }
+    if (config_.viewportWidth != width || config_.viewportHeight != height) {
+        InjectResize(width, height);
+    }
+    const bool mustForce = (renderTree_.NodeCount() == 0u) ||
+        (windowHost_.Telemetry().framesRendered == 0u) ||
+        (windowHost_.Width() != width || windowHost_.Height() != height);
+    StepFrame(0.0f, mustForce);
+    if (windowHost_.Width() != width || windowHost_.Height() != height) {
+        return false;
+    }
+    if (view_) {
+        view_->Resize(width, height, 1.0f);
+        view_->ForceSync();
+    }
+    (void)windowHost_.TickAndPresentFrame(0.0f, true, UiPhase_RenderRecord);
+    std::uint32_t srvW = 0u, srvH = 0u;
+    outColorSrv = windowHost_.NativeColorSrv(srvW, srvH);
+    return outColorSrv != nullptr && srvW == width && srvH == height;
+}
+
+void* AeroAppHost::IntegratedGpuColorSrv(
+    std::uint32_t& outWidth,
+    std::uint32_t& outHeight) const noexcept {
+    return windowHost_.NativeColorSrv(outWidth, outHeight);
 }
 
 bool AeroAppHost::RenderHeadlessRgba(
@@ -2987,12 +3044,17 @@ std::uint64_t AeroAppHost::RunWindowedLoop(std::uint64_t maxFrames) {
                 scheduledWaitMs = static_cast<std::int32_t>(std::clamp<long long>(remMs, 1, 60000));
             }
         }
-        const bool motionActiveForIdle =
-            world_.MotionRuntimeIfCreated() != nullptr && world_.MotionRuntimeIfCreated()->HasActiveMotion();
+        bool extActiveForIdle = false;
+        for (const auto& ext : world_.Extensions()) {
+            if (ext && ext->HasActiveWork(world_)) {
+                extActiveForIdle = true;
+                break;
+            }
+        }
         const bool idleAllowed =
             desktopHost_.CanSleepIdle() && !static_cast<bool>(simTickCallback_) &&
             !wakeBeforePump && !renderWakeBeforePump &&
-            !scheduledWakeDue && !animEngine_.HasActiveAnimations() && !motionActiveForIdle;
+            !scheduledWakeDue && !animEngine_.HasActiveAnimations() && !extActiveForIdle;
         if (idleAllowed) {
             hasLastActiveTick = false;
             if (!scheduledWakeAt_.has_value()) {
@@ -3205,6 +3267,17 @@ void AeroAppHost::ServiceIdleUiGc() {
 }
 
 void AeroAppHost::RunUiHeapGcMaintenance(std::int32_t idleBudgetMs, bool sweepDeadObjectBoxes) {
+    // Spread ordinary cycles across frames, while preserving the full time
+    // budget during teardown, nursery pressure or high memory use.
+    const auto frameWork = [](const rs_rt::ManagedHeap& heap, bool urgent) {
+        const auto stats = heap.statistics();
+        if (urgent || stats.liveBytes >= 64u * 1024u * 1024u)
+            return std::numeric_limits<std::size_t>::max();
+        // Mark follows object graphs. Sweeping a slot is usually cheaper.
+        return heap.phase() == rs_rt::GcPhase::Sweep
+            ? std::max<std::size_t>(384u, stats.liveObjects / 6u)
+            : std::max<std::size_t>(48u, stats.liveObjects / 12u);
+    };
     if (config_.deferInteractiveUiPoolSweep) {
         const rs_rt::ScopedDeferOpportunisticPoolSweep poolPolicy(true);
         auto& heap = domains_.uiHeap();
@@ -3237,8 +3310,9 @@ void AeroAppHost::RunUiHeapGcMaintenance(std::int32_t idleBudgetMs, bool sweepDe
         if (largeTeardown) idleUiTrimPending_ = true;
         const bool forceCollection = highWater || largeTeardown;
         if (!heap.collectionRequested() && heap.phase() == rs_rt::GcPhase::Idle && !forceCollection) return;
-        const auto gcStats = heap.collectIncrementalWithBudget(
-            emptyHostRoots, std::chrono::milliseconds(budgetMs), 8u, forceCollection);
+        const auto gcStats = heap.collectIncrementalWithLimits(
+            emptyHostRoots, std::chrono::milliseconds(budgetMs),
+            frameWork(heap, forceCollection || nurseryPressure), 8u, forceCollection);
         if (gcStats.cycleCompleted) {
             lastGcDestroyedNodes_ = destroyed;
             if (sweepDeadObjectBoxes) (void)world_.SweepDeadObjectBoxes();
@@ -3268,9 +3342,11 @@ void AeroAppHost::RunUiHeapGcMaintenance(std::int32_t idleBudgetMs, bool sweepDe
         domains_.uiHeap().phase() != rs_rt::GcPhase::Idle ||
         majorTeardown) {
         const std::int32_t effBudgetMs = (majorTeardown && idleBudgetMs < 16) ? 16 : idleBudgetMs;
-        const auto gcStats = domains_.uiHeap().collectIncrementalWithBudget(
-            rs_rt::RootSet{},
+        static thread_local rs_rt::RootSet emptyHostRoots;
+        const auto gcStats = domains_.uiHeap().collectIncrementalWithLimits(
+            emptyHostRoots,
             std::chrono::milliseconds(effBudgetMs),
+            frameWork(domains_.uiHeap(), majorTeardown || domains_.uiHeap().nurserySize() >= 4096u),
             32u,
             majorTeardown);
         if (gcStats.cycleCompleted) {

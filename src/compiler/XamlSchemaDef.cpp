@@ -747,7 +747,7 @@ int MapXamlEasingKind(std::string_view name) noexcept {
     if (aero::str::StartsWith(name, "Back")) return 8;
     if (aero::str::StartsWith(name, "Bounce")) return 9;
     if (aero::str::StartsWith(name, "Elastic")) return 10;
-    if (aero::str::StartsWith(name, "Power")) return 2;
+    if (aero::str::StartsWith(name, "Power")) return 12;
     return 0;
 }
 
@@ -911,7 +911,7 @@ bool IsXamlEventAttribute(std::string_view prop) {
         "MouseLeftButtonDown", "MouseLeftButtonUp", "MouseRightButtonDown",
         "MouseRightButtonUp", "MouseMiddleButtonDown", "MouseMiddleButtonUp",
         "MouseMove", "RequestNavigate", "Expanded",
-        "Collapsed", "Opened", "Closed", "DragDelta", "PasswordChanged", "MotionEvent"
+        "Collapsed", "Opened", "Closed", "DragDelta", "PasswordChanged"
     };
     return kEvents.count(prop) > 0;
 }
@@ -990,7 +990,7 @@ bool IsXamlPanelType(std::string_view typeName) {
     static const std::unordered_set<std::string_view> kPanels = {
         "Panel", "Grid", "StackPanel", "VirtualizingStackPanel", "VirtualizingUniformGrid",
         "VirtualizingWrapGrid", "TabPanel", "ToolBarPanel", "DockPanel", "WrapPanel",
-        "ToolBarOverflowPanel", "UniformGrid", "Canvas", "MotionStage"
+        "ToolBarOverflowPanel", "UniformGrid", "Canvas"
     };
     if (kPanels.count(typeName) > 0) return true;
     if (gActiveSemanticSchema != nullptr) {
@@ -1108,8 +1108,7 @@ bool IsXamlKnownUIElementType(std::string_view typeName) {
         "UIElement", "FrameworkElement", "Decorator", "Border", "BoxShadow",
         "Viewbox", "LayoutScaler", "TextBlock", "Image", "ContentPresenter",
         "ScrollContentPresenter", "Track", "TickBar", "Popup", "CustomDrawElement",
-        "GridViewHeaderRowPresenter", "GridViewRowPresenter",
-        "MotionView", "MotionInput", "MotionSlot"
+        "GridViewHeaderRowPresenter", "GridViewRowPresenter"
     };
     if (kOtherUi.count(typeName) > 0) return true;
     if (gActiveSemanticSchema != nullptr) {
@@ -1206,11 +1205,11 @@ bool IsXamlDirectUIPropertyFor(std::string_view targetType, std::string_view pro
     }
     if (prop == "Stretch") {
         return targetType == "Viewbox" || targetType == "LayoutScaler" ||
-               targetType == "Image" || targetType == "MotionView" || IsXamlShapeType(targetType);
+               targetType == "Image" || IsXamlShapeType(targetType);
     }
     if (prop == "StretchDirection") {
         return targetType == "Viewbox" || targetType == "LayoutScaler" ||
-               targetType == "Image" || targetType == "MotionView";
+               targetType == "Image";
     }
     if (prop == "Text" || prop == "TextWrapping" || prop == "TextAlignment" || prop == "MaxLines") {
         return targetType == "TextBlock" || targetType == "TextBox";
@@ -1227,17 +1226,7 @@ bool IsXamlDirectUIPropertyFor(std::string_view targetType, std::string_view pro
     }
     if (prop == "Password" || prop == "PasswordChar") return targetType == "PasswordBox";
     if (prop == "Source") {
-        return targetType == "Image" || targetType == "MotionView";
-    }
-    if (prop == "Artboard" || prop == "StateMachine" || prop == "IsPaused" || prop == "Speed") {
-        return targetType == "MotionView";
-    }
-    if (prop == "TargetNode" || prop == "FollowRotation" || prop == "FollowScale" ||
-        prop == "OffsetX" || prop == "OffsetY") {
-        return targetType == "MotionSlot";
-    }
-    if (prop == "CameraX" || prop == "CameraY" || prop == "CameraZoom" || prop == "CameraRotation") {
-        return targetType == "MotionStage";
+        return targetType == "Image";
     }
     if (prop == "Data") return targetType == "Path";
     if (prop == "Fill") {

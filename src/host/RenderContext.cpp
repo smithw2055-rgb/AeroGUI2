@@ -587,8 +587,11 @@ public:
 
         device_ = std::make_shared<D3D11RenderDevice>();
         D3D11RenderDeviceConfig d3dCfg{};
-        d3dCfg.saveAndRestoreState = false;
-        d3dCfg.singleThreadedDevice = true;
+        integratedExternalDevice_ = (config.externalNativeDevice != nullptr || config.externalNativeContext != nullptr);
+        d3dCfg.externalDevice = static_cast<ID3D11Device*>(config.externalNativeDevice);
+        d3dCfg.externalContext = static_cast<ID3D11DeviceContext*>(config.externalNativeContext);
+        d3dCfg.saveAndRestoreState = integratedExternalDevice_;
+        d3dCfg.singleThreadedDevice = !integratedExternalDevice_;
         if (const char* dbgEnv = std::getenv("AERO_D3D11_DEBUG")) {
             d3dCfg.enableDebugLayer = (dbgEnv[0] == '1');
         }
@@ -664,7 +667,9 @@ public:
         initialized_ = true;
         diagnostics_ = isWindowed_
             ? "D3D11RenderContext (DXGI_SWAP_EFFECT_FLIP_DISCARD + D3D11RenderDevice) initialized."
-            : "D3D11RenderContext (Headless RT + D3D11RenderDevice) initialized.";
+            : (integratedExternalDevice_
+                ? "D3D11RenderContext (Integrated Host D3D11 Device + Offscreen RT) initialized."
+                : "D3D11RenderContext (Headless RT + D3D11RenderDevice) initialized.");
         if (outDiag) *outDiag = diagnostics_;
         return true;
     }
@@ -836,6 +841,23 @@ public:
         return true;
     }
 
+    void* NativeColorSrv(std::uint32_t& outWidth, std::uint32_t& outHeight) const noexcept override {
+        if (!initialized_ || !device_ || isWindowed_ || !offscreenBackbufferRt_.IsValid()) {
+            outWidth = 0u;
+            outHeight = 0u;
+            return nullptr;
+        }
+        ID3D11ShaderResourceView* srv = device_->RenderTargetD3D11Srv(offscreenBackbufferRt_);
+        if (!srv) {
+            outWidth = 0u;
+            outHeight = 0u;
+            return nullptr;
+        }
+        outWidth = width_;
+        outHeight = height_;
+        return static_cast<void*>(srv);
+    }
+
     std::uint32_t Width() const noexcept override { return width_; }
     std::uint32_t Height() const noexcept override { return height_; }
     std::uint32_t FrameInFlightIndex() const noexcept override { return frameSlot_; }
@@ -933,6 +955,7 @@ private:
     IDXGISwapChain1* swapChain_ = nullptr;
     ID3D11Texture2D* backbufferTex_ = nullptr;
     ID3D11Texture2D* lastPresentedTex_ = nullptr;
+    bool integratedExternalDevice_ = false;
     ID3D11RenderTargetView* backbufferRtv_ = nullptr;
     RenderTargetHandle externalBackbufferRt_{};
     RenderTargetHandle offscreenBackbufferRt_{};

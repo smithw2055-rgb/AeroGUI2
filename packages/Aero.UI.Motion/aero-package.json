@@ -1,0 +1,7 @@
+{
+  "name": "Aero.UI.Motion",
+  "version": "3.0.0",
+  "description": "AeroGUI official motion animation extension: MotionView, MotionStage, MotionInput, MotionSlot, RiveControl, RiveInput, colliders, and events",
+  "sources": ["src"],
+  "resources": "Resources"
+}

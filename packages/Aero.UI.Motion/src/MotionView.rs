@@ -1,5 +1,7 @@
-module Aero.UI;
+module Aero.UI.Motion;
+import Aero.UI;
 import Aero.Native;
+import Aero.UI.Motion.Native;
 
 // ============================================================================
 // Unified AeroMotion Frontend Controls:
@@ -215,11 +217,18 @@ public class MotionView : FrameworkElement {
     private MotionInput[] _inputs;
     private MotionSlot[] _slots;
 
-    public MotionView() : base(VisualKind.MotionScene) {
+    public MotionView() : base(VisualKind.Box) {
         _inputs = new MotionInput[0];
         _slots = new MotionSlot[0];
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Motion_AttachScene(__nativeHandle);
+        }
         SyncInteractiveFlags();
         RegisterMotionView(this);
+    }
+
+    protected override bool IsSelfHitTestSolid() {
+        return true;
     }
 
     private static void EnsureMotionHooks() {
@@ -242,7 +251,7 @@ public class MotionView : FrameworkElement {
         if (_activeViews == null || _activeViews.Length == 0) { return; }
         for (int i = _activeViews.Length - 1; i >= 0; i -= 1) {
             MotionView mv = _activeViews[i];
-            if (mv == null || mv._isDisposedTree || !ParseUtil.IsValidHandle(mv.__nativeHandle)) {
+            if (mv == null || mv.IsDisposed || !ParseUtil.IsValidHandle(mv.__nativeHandle)) {
                 _activeViews.RemoveAt(i);
             }
         }
@@ -254,7 +263,7 @@ public class MotionView : FrameworkElement {
         for (int i = 0; i < count; i += 1) {
             object ownerObj = Visual_GetMotionEventOwner(i);
             MotionView mv = ownerObj as MotionView;
-            if (mv == null || mv._isDisposedTree) { continue; }
+            if (mv == null || mv.IsDisposed) { continue; }
             var args = new MotionEventArgs(
                 Visual_GetMotionEventId(i),
                 Visual_GetMotionEventName(i),
@@ -270,7 +279,7 @@ public class MotionView : FrameworkElement {
         if (_activeViews == null || _activeViews.Length == 0) { return; }
         for (int i = 0; i < _activeViews.Length; i += 1) {
             MotionView mv = _activeViews[i];
-            if (mv == null || mv._isDisposedTree || !mv._sourceLoaded || mv._isPaused) { continue; }
+            if (mv == null || mv.IsDisposed || !mv._sourceLoaded || mv._isPaused) { continue; }
             if (mv._slots != null && mv._slots.Length > 0) {
                 mv.SyncSlots();
             }
@@ -412,10 +421,59 @@ public class MotionView : FrameworkElement {
         }
     }
 
+    public void SetNodeRotation(string nodeName, float rotDeg) {
+        if (nodeName == null || nodeName.Length == 0) { return; }
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Visual_SetMotionNodeRotation(__nativeHandle, nodeName, rotDeg);
+        }
+    }
+
+    public void SetNodeScale(string nodeName, float sx, float sy) {
+        if (nodeName == null || nodeName.Length == 0) { return; }
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Visual_SetMotionNodeScale(__nativeHandle, nodeName, sx, sy);
+        }
+    }
+
+    public void SetNodeOpacity(string nodeName, float opacity) {
+        if (nodeName == null || nodeName.Length == 0) { return; }
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Visual_SetMotionNodeOpacity(__nativeHandle, nodeName, opacity);
+        }
+    }
+
     public void ClearNodeTarget(string nodeName) {
         if (nodeName == null || nodeName.Length == 0) { return; }
         if (ParseUtil.IsValidHandle(__nativeHandle)) {
             Visual_ClearMotionNodeTarget(__nativeHandle, nodeName);
+        }
+    }
+
+    public void ClearNodeRotation(string nodeName) {
+        if (nodeName == null || nodeName.Length == 0) { return; }
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Visual_ClearMotionNodeRotation(__nativeHandle, nodeName);
+        }
+    }
+
+    public void ClearNodeScale(string nodeName) {
+        if (nodeName == null || nodeName.Length == 0) { return; }
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Visual_ClearMotionNodeScale(__nativeHandle, nodeName);
+        }
+    }
+
+    public void ClearNodeOpacity(string nodeName) {
+        if (nodeName == null || nodeName.Length == 0) { return; }
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Visual_ClearMotionNodeOpacity(__nativeHandle, nodeName);
+        }
+    }
+
+    public void ClearNodeOverrides(string nodeName) {
+        if (nodeName == null || nodeName.Length == 0) { return; }
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Visual_ClearMotionNodeOverrides(__nativeHandle, nodeName);
         }
     }
 
@@ -533,7 +591,10 @@ public class MotionStage : Panel {
     private float _cameraZoom = 1.0f;
     private float _cameraRotation = 0.0f;
 
-    public MotionStage() : base(VisualKind.MotionStage) {
+    public MotionStage() : base() {
+        if (ParseUtil.IsValidHandle(__nativeHandle)) {
+            Motion_AttachStage(__nativeHandle);
+        }
         SetNativeLayoutMode(LayoutMode.Canvas, 0.0f, 0.0f, 0, 0);
         ClipToBounds = true;
     }

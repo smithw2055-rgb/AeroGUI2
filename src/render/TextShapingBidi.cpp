@@ -457,8 +457,17 @@ TextLayoutResult FontAtlas::MeasureRichLayoutSpan(
     };
 
     std::vector<const RegisteredFontEntry*> scratchRunChain;
+    FontAtlasGlyph preResolvedDotMeta{};
+    bool hasPreResolvedDotMeta = false;
+    bool anyArabic = false;
     std::uint32_t rawCodePointIdx = 0u;
-    for (std::size_t runIdx = 0u; runIdx < runCount; ++runIdx) {
+    for (int decodeAttempt = 0; decodeAttempt < 2; ++decodeAttempt) {
+        const std::uint64_t attemptEvictionGen = evictionGeneration_.load(std::memory_order_relaxed);
+        decoded.clear();
+        hasPreResolvedDotMeta = false;
+        anyArabic = false;
+        rawCodePointIdx = 0u;
+        for (std::size_t runIdx = 0u; runIdx < runCount; ++runIdx) {
         const RichTextRunInput& run = runsData[runIdx];
         if (run.text.empty()) {
             continue;
@@ -557,7 +566,7 @@ TextLayoutResult FontAtlas::MeasureRichLayoutSpan(
     }
 
     // Arabic contextual joining + GSUB / Presentation Forms-B shaping across decoded tokens
-    bool anyArabic = false;
+    anyArabic = false;
     for (const TokenGlyph& tg : decoded) {
         if (!tg.explicitNewline && tg.cp >= 0x0600u && tg.cp <= 0x06FFu) {
             anyArabic = true;
@@ -672,6 +681,16 @@ TextLayoutResult FontAtlas::MeasureRichLayoutSpan(
             compacted.push_back(decoded[i]);
         }
         decoded = std::move(compacted);
+    }
+
+    if (trimMode != TextTrimming::None) {
+        preResolvedDotMeta = EnsureGlyphFromChainLocked(defaultChain, static_cast<std::uint32_t>('.'), nullptr);
+        hasPreResolvedDotMeta = true;
+    }
+
+    if (evictionGeneration_.load(std::memory_order_relaxed) == attemptEvictionGen) {
+        break;
+    }
     }
 
     lock.unlock();
@@ -994,8 +1013,8 @@ TextLayoutResult FontAtlas::MeasureRichLayoutSpan(
         }
 
         if (anyLineNeedsTrim) {
-            FontAtlasGlyph defaultDotMeta{};
-            {
+            FontAtlasGlyph defaultDotMeta = preResolvedDotMeta;
+            if (!hasPreResolvedDotMeta) {
                 std::lock_guard<std::mutex> trimLock(mutex_);
                 std::vector<const RegisteredFontEntry*> dotChain;
                 ResolveFontChainLocked(defaultFontFamily, baseWeight, defaultItalic, dotChain);

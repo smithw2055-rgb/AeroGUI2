@@ -958,7 +958,8 @@ void CollectCatalogXamlEntries(
 
 void StripAeroNativeMirBodies(std::vector<rs_mir::Module>& modules) {
     for (auto& mod : modules) {
-        if (mod.name == "Aero.Native") {
+        if (mod.name == "Aero.Native" ||
+            (aero::str::StartsWith(mod.name, "Aero.") && aero::str::EndsWith(mod.name, ".Native"))) {
             mod.functions.erase(
                 std::remove_if(
                     mod.functions.begin(),

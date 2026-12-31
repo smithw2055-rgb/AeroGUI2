@@ -4,7 +4,7 @@
 #include "aero/render/VectorEmitter.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/SoftwareRasterizer.hpp"
-#include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/motion/MotionVisualExtension.hpp"
 #include "aero/visual/VisualInputRouter.hpp"
 #include "aero/visual/VisualRenderAdapter.hpp"
 #include "aero/visual/VisualTree.hpp"
@@ -385,18 +385,20 @@ void TestVectorEmitterDynamicMeshAndVisualWorldIntegration() {
 
     // 3. Verify VisualWorld::MotionScene node auto-releases MotionInstance on DestroyNode
     VisualWorld world;
-    const VisualNodeId nodeId = world.CreateNode(VisualKind::MotionScene);
+    const VisualNodeId nodeId = CreateMotionSceneNode(world);
     auto doc = BuildCombatTestDoc(10.0f, 110.0f);
-    const MotionInstanceHandle mh = world.MotionRuntime().CreateInstance(doc, 0u, 0u);
+    auto& rt = MotionRuntime(world);
+    const MotionInstanceHandle mh = rt.CreateInstance(doc, 0u, 0u);
     if (VisualNode* vn = world.GetNode(nodeId)) {
-        vn->motionInstanceIndex = mh.index;
-        vn->motionInstanceGen = mh.generation;
+        vn->extensionRole = kMotionRoleScene;
+        vn->extensionInstanceIndex = mh.index;
+        vn->extensionInstanceGen = mh.generation;
     }
-    Check(world.MotionRuntime().IsAlive(mh), "MotionInstance attached to VisualKind::MotionScene node is alive");
+    Check(rt.IsAlive(mh), "MotionInstance attached to MotionScene node is alive");
     world.DestroyNode(nodeId);
-    Check(!world.MotionRuntime().IsAlive(mh), "Destroying MotionScene VisualNode auto-destroys MotionInstance");
-    world.MotionRuntime().FlushDeferredDestroys();
-    Check(world.MotionRuntime().LiveInstanceCount() == 0u, "Deferred destroy reclaimed MotionInstance cleanly");
+    Check(!rt.IsAlive(mh), "Destroying MotionScene VisualNode auto-destroys MotionInstance");
+    rt.FlushDeferredDestroys();
+    Check(rt.LiveInstanceCount() == 0u, "Deferred destroy reclaimed MotionInstance cleanly");
 }
 
 void TestMotionSceneRenderAndBoneSlotTracking() {
@@ -497,20 +499,20 @@ void TestMotionSceneRenderAndBoneSlotTracking() {
     VisualWorld world;
     const VisualNodeId rootId = world.CreateNode(VisualKind::Box);
     world.SetRoot(rootId);
-    const VisualNodeId mvId = world.CreateNode(VisualKind::MotionScene);
+    const VisualNodeId mvId = CreateMotionSceneNode(world);
     world.AddChild(rootId, mvId);
-    Check(world.SetMotionDocument(mvId, owner), "VisualWorld::SetMotionDocument succeeds");
-    Check(world.PlayMotionClip(mvId, 0u, 0.0f), "VisualWorld::PlayMotionClip succeeds");
+    Check(SetMotionDocument(world, mvId, owner), "SetMotionDocument succeeds");
+    Check(PlayMotionClip(world, mvId, 0u, 0.0f), "PlayMotionClip succeeds");
 
     float natW = 0.0f, natH = 0.0f;
-    Check(world.GetMotionNaturalSize(mvId, natW, natH) && natW == 400.0f && natH == 300.0f,
-          "VisualWorld::GetMotionNaturalSize returns Artboard dimensions");
+    Check(GetMotionNaturalSize(world, mvId, natW, natH) && natW == 400.0f && natH == 300.0f,
+          "GetMotionNaturalSize returns Artboard dimensions");
 
     world.UpdateLayout(400.0f, 300.0f);
-    Check(world.MotionRuntime().StepDeterministic(0.5f), "MotionRuntime advances clip by 0.5s");
+    Check(MotionRuntime(world).StepDeterministic(0.5f), "MotionRuntime advances clip by 0.5s");
 
     float hx = 0.0f, hy = 0.0f, hrot = 0.0f, hsx = 1.0f, hsy = 1.0f;
-    Check(world.GetMotionNodeTransform(mvId, "Hand_R", hx, hy, hrot, hsx, hsy),
+    Check(GetMotionNodeTransform(world, mvId, "Hand_R", hx, hy, hrot, hsx, hsy),
           "GetMotionNodeTransform resolves child bone Hand_R");
     Check(std::fabs(hx - 125.0f) < 1.0f && std::fabs(hy - 70.0f) < 1.0f,
           "Hand_R inherits animated parent HeroRoot.X=100 + local 25 = 125");
@@ -532,15 +534,15 @@ void TestMotionSceneRenderAndBoneSlotTracking() {
     const std::filesystem::path amobFile =
         std::filesystem::path(AERO_SAMPLES_DIR) / "Rive" / "Data" / "logo.amob";
     if (std::filesystem::exists(amobFile)) {
-        const VisualNodeId amobNode = world.CreateNode(VisualKind::MotionScene);
+        const VisualNodeId amobNode = CreateMotionSceneNode(world);
         world.AddChild(rootId, amobNode);
-        Check(world.SetMotionSource(amobNode, amobFile.string()),
-              "VisualWorld::SetMotionSource decodes & attaches precompiled .amob file");
+        Check(SetMotionSource(world, amobNode, amobFile.string()),
+              "SetMotionSource decodes & attaches precompiled .amob file");
         world.UpdateLayout(400.0f, 300.0f);
         PagedRenderTree amobTree;
         amobTree.SetUseGpuVectorStencil(true);
         const std::size_t amobNodes = adapter.BuildPagedRenderTree(world, nullptr, amobTree);
-        Check(amobNodes > 0u, "VisualKind::MotionScene renders precompiled .amob file into PagedRenderTree");
+        Check(amobNodes > 0u, "MotionScene renders precompiled .amob file into PagedRenderTree");
     }
 }
 
@@ -683,7 +685,7 @@ void TestMilestone2EventsCollidersAndMotionStage() {
     // 3. Assemble MotionStage with parallax background + Attacker + Defender
     VisualWorld world;
     const float kNan = std::numeric_limits<float>::quiet_NaN();
-    const VisualNodeId stageId = world.CreateNode(VisualKind::MotionStage);
+    const VisualNodeId stageId = CreateMotionStageNode(world);
     world.SetRoot(stageId);
     world.SetLayoutMode(stageId, LayoutMode::Canvas, 0.0f, 0.0f, 0, 0);
 
@@ -692,49 +694,50 @@ void TestMilestone2EventsCollidersAndMotionStage() {
     world.SetCanvasOffsets(bgId, 0.0f, 0.0f, kNan, kNan);
     world.SetSize(bgId, 800.0f, 600.0f);
     world.SetBoxColors(bgId, 0xFF1A2230u, 0u);
-    Check(world.SetStageLayerParallax(bgId, 0.5f, 0.5f), "SetStageLayerParallax succeeds");
-    const auto bgPar = world.GetStageLayerParallax(bgId);
+    MotionVisualExtension* ext = EnsureMotionExtension(world);
+    Check(ext != nullptr && ext->SetStageLayerParallax(world, bgId, 0.5f, 0.5f), "SetStageLayerParallax succeeds");
+    const auto bgPar = ext->GetStageLayerParallax(bgId);
     Check(std::fabs(bgPar.first - 0.5f) < 1e-4f && std::fabs(bgPar.second - 0.5f) < 1e-4f,
           "GetStageLayerParallax returns (0.5, 0.5)");
 
-    const VisualNodeId attackerId = world.CreateNode(VisualKind::MotionScene);
+    const VisualNodeId attackerId = CreateMotionSceneNode(world);
     world.AddChild(stageId, attackerId);
     world.SetCanvasOffsets(attackerId, 0.0f, 0.0f, kNan, kNan);
     world.SetSize(attackerId, 200.0f, 200.0f);
-    Check(world.SetMotionDocument(attackerId, attackerDoc), "Attach Attacker MotionDocument");
-    world.SetMotionStretch(attackerId, Stretch::None, StretchDirection::Both, 0xFFFFFFFFu); // 1:1 world units
-    Check(world.PlayMotionClip(attackerId, 0u, 0.0f), "Start Attacker Slash clip");
+    Check(SetMotionDocument(world, attackerId, attackerDoc), "Attach Attacker MotionDocument");
+    SetMotionStretch(world, attackerId, Stretch::None, StretchDirection::Both, 0xFFFFFFFFu); // 1:1 world units
+    Check(PlayMotionClip(world, attackerId, 0u, 0.0f), "Start Attacker Slash clip");
 
-    const VisualNodeId defenderId = world.CreateNode(VisualKind::MotionScene);
+    const VisualNodeId defenderId = CreateMotionSceneNode(world);
     world.AddChild(stageId, defenderId);
     world.SetCanvasOffsets(defenderId, 130.0f, 0.0f, kNan, kNan);
     world.SetSize(defenderId, 200.0f, 200.0f);
-    Check(world.SetMotionDocument(defenderId, defenderDoc), "Attach Defender MotionDocument");
-    world.SetMotionStretch(defenderId, Stretch::None, StretchDirection::Both, 0xFFFFFFFFu);
+    Check(SetMotionDocument(world, defenderId, defenderDoc), "Attach Defender MotionDocument");
+    SetMotionStretch(world, defenderId, Stretch::None, StretchDirection::Both, 0xFFFFFFFFu);
 
     // Register C++ synchronous event listener too
     std::vector<VisualMotionEvent> callbackEvents;
-    world.SetMotionEventCallback([&](const VisualMotionEvent& e) {
+    SetMotionEventCallback(world, [&](const VisualMotionEvent& e) {
         callbackEvents.push_back(e);
     });
 
     // Initial layout with default camera (identity at viewport 800x600, camera=(400,300) centered)
-    world.SetStageCamera(stageId, 400.0f, 300.0f, 1.0f, 0.0f);
+    SetStageCamera(world, stageId, 400.0f, 300.0f, 1.0f, 0.0f);
     world.UpdateLayout(800.0f, 600.0f);
 
     // At t=0.0s, SwordArm is at x=20 while Defender Body is at world x=150 -> NO overlap
     std::vector<VisualMotionOverlapHit> hits;
-    Check(world.QueryMotionOverlaps(stageId, 0x0001u, 0u, 1u, hits) == 0u,
+    Check(QueryMotionOverlaps(world, stageId, 0x0001u, 0u, 1u, hits) == 0u,
           "No Hitbox/Hurtbox overlap at t=0.0s before slash reaches defender");
 
     // Step to t=0.20s -> Evt_SlashImpact (at 0.15s) fires synchronously on this exact step!
-    Check(world.MotionRuntime().StepDeterministic(0.20f), "StepDeterministic 0.20s");
-    const std::size_t pumped = world.PumpMotionEvents();
+    Check(MotionRuntime(world).StepDeterministic(0.20f), "StepDeterministic 0.20s");
+    const std::size_t pumped = PumpMotionEvents(world);
     Check(pumped == 1u && callbackEvents.size() == 1u,
           "PumpMotionEvents drained Evt_SlashImpact synchronously on firing frame");
-    const std::size_t consumed = world.BeginConsumeMotionEvents();
+    const std::size_t consumed = ext->BeginConsumeMotionEvents();
     Check(consumed == 1u, "BeginConsumeMotionEvents exposes 1 pending event for script");
-    if (const VisualMotionEvent* ev = world.GetConsumedMotionEvent(0u)) {
+    if (const VisualMotionEvent* ev = ext->GetConsumedMotionEvent(0u)) {
         Check(ev->nodeId == attackerId && ev->eventId == 77 && ev->name == "Evt_SlashImpact" &&
                   ev->intArg == 150 && std::fabs(ev->floatArg - 1.75f) < 1e-4f &&
                   ev->stringArg == "crit_slash",
@@ -742,11 +745,11 @@ void TestMilestone2EventsCollidersAndMotionStage() {
     } else {
         Check(false, "GetConsumedMotionEvent(0) returned non-null");
     }
-    Check(world.BeginConsumeMotionEvents() == 0u, "Second BeginConsumeMotionEvents is empty (no double dispatch)");
+    Check(ext->BeginConsumeMotionEvents() == 0u, "Second BeginConsumeMotionEvents is empty (no double dispatch)");
 
     // Step another 0.15s (t=0.35s) -> SwordArm.X = 20 + 120*(0.35/0.40) = 125; halfW=24 reaches 149 vs Body center 150 r=18 -> HIT!
-    Check(world.MotionRuntime().StepDeterministic(0.15f), "StepDeterministic to t=0.35s");
-    const std::size_t hitCount = world.QueryMotionOverlaps(stageId, 0x0001u, 0u, 1u, hits);
+    Check(MotionRuntime(world).StepDeterministic(0.15f), "StepDeterministic to t=0.35s");
+    const std::size_t hitCount = QueryMotionOverlaps(world, stageId, 0x0001u, 0u, 1u, hits);
     Check(hitCount == 1u, "Bone-synced OBB Hitbox overlaps Defender Circle Hurtbox at t=0.35s");
     if (hitCount == 1u) {
         Check(hits[0].nodeA == attackerId && hits[0].nodeB == defenderId &&
@@ -754,34 +757,34 @@ void TestMilestone2EventsCollidersAndMotionStage() {
                   hits[0].penetration > 0.0f,
               "Overlap hit reports exact nodes, collider names, and positive penetration");
     }
-    const std::size_t cachedCount = world.QueryMotionOverlapsCached(stageId, 0x0001u, 0u, 1u);
-    Check(cachedCount == 1u && world.GetCachedMotionOverlap(0u) != nullptr &&
-              world.GetCachedMotionOverlap(0u)->nameA == "SwordHitbox",
+    const std::size_t cachedCount = ext->QueryMotionOverlapsCached(world, stageId, 0x0001u, 0u, 1u);
+    Check(cachedCount == 1u && ext->GetCachedMotionOverlap(0u) != nullptr &&
+              ext->GetCachedMotionOverlap(0u)->nameA == "SwordHitbox",
           "QueryMotionOverlapsCached matches FFI query contract");
 
     // Point-hit tests (Circle Hurtbox & Capsule Trigger)
     std::string ptCollider;
-    Check(world.QueryMotionPointHit(defenderId, Point{150.0f, 100.0f}, 0x0001u, ptCollider) &&
+    Check(QueryMotionPointHit(world, defenderId, Point{150.0f, 100.0f}, 0x0001u, ptCollider) &&
               ptCollider == "BodyHurtbox",
           "QueryMotionPointHit hits Circle BodyHurtbox at defender world center");
-    Check(world.QueryMotionPointHit(defenderId, Point{150.0f, 148.0f}, 0x0002u, ptCollider) &&
+    Check(QueryMotionPointHit(world, defenderId, Point{150.0f, 148.0f}, 0x0002u, ptCollider) &&
               ptCollider == "AuraTrigger",
           "QueryMotionPointHit hits Capsule AuraTrigger on layer 0x0002");
-    Check(!world.QueryMotionPointHit(defenderId, Point{500.0f, 500.0f}, 0xFFFFu, ptCollider),
+    Check(!QueryMotionPointHit(world, defenderId, Point{500.0f, 500.0f}, 0xFFFFu, ptCollider),
           "QueryMotionPointHit returns false for point outside colliders");
 
     // 4. Verify MotionStage Camera pan/zoom/rotation + ScreenToWorld / WorldToScreen + Parallax transform
-    Check(world.SetStageCamera(stageId, 100.0f, 50.0f, 2.0f, 30.0f),
+    Check(SetStageCamera(world, stageId, 100.0f, 50.0f, 2.0f, 30.0f),
           "SetStageCamera(100, 50, zoom=2, rot=30deg) succeeds");
     world.UpdateLayout(800.0f, 600.0f);
 
-    const Point camScreen = world.StageWorldToScreen(stageId, Point{100.0f, 50.0f});
+    const Point camScreen = StageWorldToScreen(world, stageId, Point{100.0f, 50.0f});
     Check(std::fabs(camScreen.x - 400.0f) < 1e-2f && std::fabs(camScreen.y - 300.0f) < 1e-2f,
           "MotionStage camera target (100,50) maps exactly to stage viewport center (400,300)");
 
     const Point testWorld{225.0f, 115.0f};
-    const Point testScreen = world.StageWorldToScreen(stageId, testWorld);
-    const Point roundTripWorld = world.StageScreenToWorld(stageId, testScreen);
+    const Point testScreen = StageWorldToScreen(world, stageId, testWorld);
+    const Point roundTripWorld = StageScreenToWorld(world, stageId, testScreen);
     Check(std::fabs(roundTripWorld.x - testWorld.x) < 1e-2f &&
               std::fabs(roundTripWorld.y - testWorld.y) < 1e-2f,
           "StageWorldToScreen -> StageScreenToWorld round-trip preserves coordinates under zoom+rotation");
@@ -794,7 +797,7 @@ void TestMilestone2EventsCollidersAndMotionStage() {
 
     // Verify overlaps still work accurately under non-identity MotionStage camera (zoom=2, rot=30deg)!
     hits.clear();
-    Check(world.QueryMotionOverlaps(stageId, 0x0001u, 0u, 1u, hits) == 1u,
+    Check(QueryMotionOverlaps(world, stageId, 0x0001u, 0u, 1u, hits) == 1u,
           "Bone-synced OBB/Circle narrow-phase remains invariant under MotionStage zoom + rotation");
 
     // Verify VisualRenderAdapter renders the MotionStage + MotionScene actors cleanly
@@ -1002,35 +1005,35 @@ void TestMilestone4IkAimConstraintsAndSkinnedMesh() {
     VisualWorld world;
     const VisualNodeId rootId = world.CreateNode(VisualKind::Box);
     world.SetRoot(rootId);
-    const VisualNodeId rigId = world.CreateNode(VisualKind::MotionScene);
+    const VisualNodeId rigId = CreateMotionSceneNode(world);
     world.AddChild(rootId, rigId);
-    Check(world.SetMotionDocument(rigId, buildRig(false)), "Attach IK+SkinnedMesh MotionDocument");
-    world.SetMotionStretch(rigId, Stretch::None, StretchDirection::Both, 0xFFFFFFFFu);
+    Check(SetMotionDocument(world, rigId, buildRig(false)), "Attach IK+SkinnedMesh MotionDocument");
+    SetMotionStretch(world, rigId, Stretch::None, StretchDirection::Both, 0xFFFFFFFFu);
     world.UpdateLayout(400.0f, 400.0f);
 
     float tx = 0.0f, ty = 0.0f, trot = 0.0f, tsx = 1.0f, tsy = 1.0f;
-    Check(world.GetMotionNodeTransform(rigId, "HandTip", tx, ty, trot, tsx, tsy),
+    Check(GetMotionNodeTransform(world, rigId, "HandTip", tx, ty, trot, tsx, tsy),
           "Resolve HandTip world transform after initial 2-Bone IK solve");
     Check(std::fabs(tx - 100.0f) < 0.1f && std::fabs(ty - 100.0f) < 0.1f,
           "2-Bone IK places HandTip accurately at IkTarget (100, 100)");
 
     float ex = 0.0f, ey = 0.0f, erot = 0.0f;
-    Check(world.GetMotionNodeTransform(rigId, "Forearm", ex, ey, erot, tsx, tsy),
+    Check(GetMotionNodeTransform(world, rigId, "Forearm", ex, ey, erot, tsx, tsy),
           "Resolve Forearm elbow position");
     Check(std::fabs(ex - 100.0f) < 0.1f && std::fabs(ey - 0.0f) < 0.1f,
           "Normal-bend elbow sits at (100, 0)");
 
     // Verify Distance constraint pulled LeashNode from (200,0) -> (50,0)
     float lx = 0.0f, ly = 0.0f, lrot = 0.0f;
-    Check(world.GetMotionNodeTransform(rigId, "LeashNode", lx, ly, lrot, tsx, tsy) &&
+    Check(GetMotionNodeTransform(world, rigId, "LeashNode", lx, ly, lrot, tsx, tsy) &&
               std::fabs(lx - 50.0f) < 0.1f && std::fabs(ly) < 0.1f,
           "Distance constraint clamped LeashNode to maxVal=50");
 
     // Verify 4-bone LBS SkinnedMesh deformation at IK pose (Upper=0, Forearm=+90deg at (100,0))
     const VisualNode* rigVn = world.GetNode(rigId);
-    const MotionInstanceHandle rigHandle{rigVn->motionInstanceIndex, rigVn->motionInstanceGen};
+    const MotionInstanceHandle rigHandle{rigVn->extensionInstanceIndex, rigVn->extensionInstanceGen};
     std::vector<float> skinXY;
-    Check(world.MotionRuntime().EvaluateSkinnedMeshVertices(rigHandle, 0u, skinXY) && skinXY.size() == 8u,
+    Check(MotionRuntime(world).EvaluateSkinnedMeshVertices(rigHandle, 0u, skinXY) && skinXY.size() == 8u,
           "EvaluateSkinnedMeshVertices computed 4 deformed vertices");
     Check(std::fabs(skinXY[0] - 0.0f) < 0.1f && std::fabs(skinXY[1] - 0.0f) < 0.1f,
           "LBS v0 (100% UpperArm) stays at (0, 0)");
@@ -1042,23 +1045,23 @@ void TestMilestone4IkAimConstraintsAndSkinnedMesh() {
           "LBS v3 (100% Forearm +20Y) rotates +90deg around elbow to (80, 100)");
 
     // Procedural target override -> moves IK target to (0, 140) and checks HandTip + LookAt + Clamped LookAt
-    Check(world.SetMotionNodeTarget(rigId, "IkTarget", 0.0f, 140.0f),
-          "VisualWorld::SetMotionNodeTarget moves IkTarget to (0, 140)");
-    Check(world.GetMotionNodeTransform(rigId, "HandTip", tx, ty, trot, tsx, tsy) &&
+    Check(SetMotionNodeTarget(world, rigId, "IkTarget", 0.0f, 140.0f),
+          "SetMotionNodeTarget moves IkTarget to (0, 140)");
+    Check(GetMotionNodeTransform(world, rigId, "HandTip", tx, ty, trot, tsx, tsy) &&
               std::fabs(tx - 0.0f) < 0.2f && std::fabs(ty - 140.0f) < 0.2f,
           "Procedural SetMotionNodeTarget drives 2-Bone IK HandTip to (0, 140)");
 
     float aimX = 0.0f, aimY = 0.0f, aimRot = 0.0f, clampedRot = 0.0f;
-    Check(world.GetMotionNodeTransform(rigId, "HeadAim", aimX, aimY, aimRot, tsx, tsy) &&
+    Check(GetMotionNodeTransform(world, rigId, "HeadAim", aimX, aimY, aimRot, tsx, tsy) &&
               std::fabs(aimRot - 1.5707963f) < 1e-2f,
           "LookAt Aim constraint points HeadAim straight down (+pi/2 rad) toward (0, 140)");
-    Check(world.GetMotionNodeTransform(rigId, "HeadAimClamped", aimX, aimY, clampedRot, tsx, tsy) &&
+    Check(GetMotionNodeTransform(world, rigId, "HeadAimClamped", aimX, aimY, clampedRot, tsx, tsy) &&
               std::fabs(clampedRot - 0.5f) < 1e-2f,
           "LookAt Aim constraint clamps HeadAimClamped cleanly to maxVal=+0.5 rad");
 
     // Out-of-reach clamping: IkTarget at (500, 0) -> HandTip extends cleanly to (200, 0)
-    Check(world.SetMotionNodeTarget(rigId, "IkTarget", 500.0f, 0.0f), "Move IkTarget beyond max reach");
-    Check(world.GetMotionNodeTransform(rigId, "HandTip", tx, ty, trot, tsx, tsy) &&
+    Check(SetMotionNodeTarget(world, rigId, "IkTarget", 500.0f, 0.0f), "Move IkTarget beyond max reach");
+    Check(GetMotionNodeTransform(world, rigId, "HandTip", tx, ty, trot, tsx, tsy) &&
               std::fabs(tx - 200.0f) < 0.2f && std::fabs(ty) < 0.2f,
           "2-Bone IK clamps beyond-reach target cleanly at max extension (200, 0)");
 
@@ -1077,13 +1080,13 @@ void TestMilestone4IkAimConstraintsAndSkinnedMesh() {
           "VisualRenderAdapter emits both SkinnedMesh and SkinnedPath in SW mode");
 
     // 2. Test invertBend flag (elbow flips to (0, 100) while HandTip still hits (100, 100))
-    const VisualNodeId invId = world.CreateNode(VisualKind::MotionScene);
+    const VisualNodeId invId = CreateMotionSceneNode(world);
     world.AddChild(rootId, invId);
-    Check(world.SetMotionDocument(invId, buildRig(true)), "Attach invertBend IK rig");
-    Check(world.GetMotionNodeTransform(invId, "HandTip", tx, ty, trot, tsx, tsy) &&
+    Check(SetMotionDocument(world, invId, buildRig(true)), "Attach invertBend IK rig");
+    Check(GetMotionNodeTransform(world, invId, "HandTip", tx, ty, trot, tsx, tsy) &&
               std::fabs(tx - 100.0f) < 0.1f && std::fabs(ty - 100.0f) < 0.1f,
           "invertBend 2-Bone IK still hits IkTarget (100, 100)");
-    Check(world.GetMotionNodeTransform(invId, "Forearm", ex, ey, erot, tsx, tsy) &&
+    Check(GetMotionNodeTransform(world, invId, "Forearm", ex, ey, erot, tsx, tsy) &&
               std::fabs(ex - 0.0f) < 0.1f && std::fabs(ey - 100.0f) < 0.1f,
           "invertBend flips Forearm elbow cleanly to opposite side (0, 100)");
 }
@@ -1231,10 +1234,10 @@ static void TestPackedMotionImageMesh() {
     if (!doc->Valid()) return;
 
     VisualWorld world;
-    const auto node=world.CreateNode(VisualKind::MotionScene);
+    const auto node=CreateMotionSceneNode(world);
     world.SetRoot(node);
     world.SetSize(node,64.0f,64.0f);
-    Check(world.SetMotionDocument(node,doc,"Target"), "Attach only target artboard");
+    Check(SetMotionDocument(world,node,doc,"Target"), "Attach only target artboard");
     world.UpdateLayout(64.0f,64.0f);
     VisualRenderAdapter adapter;
     PagedRenderTree tree;
@@ -1281,10 +1284,10 @@ static void TestThinMotionViewCoverage() {
     if (!doc->Valid()) return;
     UIResourceStore store;
     VisualWorld world;
-    const auto node=world.CreateNode(VisualKind::MotionScene);
+    const auto node=CreateMotionSceneNode(world);
     world.SetRoot(node);
     world.SetSize(node,64.f,64.f);
-    Check(world.SetMotionDocument(node,doc),"Attach fractional MotionView tick");
+    Check(SetMotionDocument(world,node,doc),"Attach fractional MotionView tick");
     world.UpdateLayout(64.f,64.f);
     VisualRenderAdapter adapter;
     PagedRenderTree tree;
@@ -1344,10 +1347,10 @@ static void TestMotionFillCoverage() {
     if (!doc->Valid()) return;
     UIResourceStore store;
     VisualWorld world;
-    const auto node=world.CreateNode(VisualKind::MotionScene);
+    const auto node=CreateMotionSceneNode(world);
     world.SetRoot(node);
     world.SetSize(node,64.f,64.f);
-    Check(world.SetMotionDocument(node,doc),"Attach gradient coverage test");
+    Check(SetMotionDocument(world,node,doc),"Attach gradient coverage test");
     world.UpdateLayout(64.f,64.f);
     VisualRenderAdapter adapter;
     PagedRenderTree tree;
@@ -1408,10 +1411,10 @@ static void TestLargeSlantedMotionEdge() {
     if (!doc->Valid()) return;
     UIResourceStore store;
     VisualWorld world;
-    const auto node=world.CreateNode(VisualKind::MotionScene);
+    const auto node=CreateMotionSceneNode(world);
     world.SetRoot(node);
     world.SetSize(node,64.f,420.f);
-    Check(world.SetMotionDocument(node,doc),"Attach gradient coverage test");
+    Check(SetMotionDocument(world,node,doc),"Attach gradient coverage test");
     world.UpdateLayout(64.f,420.f);
     VisualRenderAdapter adapter;
     PagedRenderTree tree;
@@ -1599,10 +1602,10 @@ static void TestClippedShapeRendersWithoutGpuStencil() {
 
     UIResourceStore store;
     VisualWorld world;
-    const auto node = world.CreateNode(VisualKind::MotionScene);
+    const auto node = CreateMotionSceneNode(world);
     world.SetRoot(node);
     world.SetSize(node, 64.0f, 64.0f);
-    Check(world.SetMotionDocument(node, doc), "Attach clipped shape document");
+    Check(SetMotionDocument(world, node, doc), "Attach clipped shape document");
     world.UpdateLayout(64.0f, 64.0f);
 
     VisualRenderAdapter adapter;
@@ -1776,12 +1779,12 @@ static void TestInputRouterSanitizesDestroyedMotionNode() {
 
     VisualWorld world;
     const auto root = world.CreateNode(VisualKind::Box);
-    const auto motionNode = world.CreateNode(VisualKind::MotionScene);
+    const auto motionNode = CreateMotionSceneNode(world);
     world.SetRoot(root);
     world.AddChild(root, motionNode);
     world.SetSize(root, 64.0f, 64.0f);
     world.SetSize(motionNode, 64.0f, 64.0f);
-    Check(world.SetMotionDocument(motionNode, doc), "Attach motion scene to router test");
+    Check(SetMotionDocument(world, motionNode, doc), "Attach motion scene to router test");
     world.UpdateLayout(64.0f, 64.0f);
 
     VisualInputRouter router(&world);
@@ -1824,7 +1827,167 @@ static void TestTextPathDecoderRejectsCorruptPathsRange() {
           "DecodeAmobZeroCopy rejects textPath whose guide pathsRange exceeds paths section");
 }
 
+static void TestMotionExtensionFixesAndNodeOverrides() {
+    using namespace aero;
+    using namespace aero::motion;
+
+    // 1. Build a minimal 1-node artboard with known rest pose
+    MotionDocumentBuilder b;
+    MotionArtboardDef ab{};
+    ab.name = b.InternString("OverrideBoard");
+    ab.width = 200.0f;
+    ab.height = 200.0f;
+    ab.nodesRange = {0u, 1u};
+    b.artboards.push_back(ab);
+
+    MotionNodeDef nd{};
+    nd.name = b.InternString("Dial");
+    nd.kind = MotionNodeKind::Group;
+    nd.x = 10.0f;
+    nd.y = 20.0f;
+    nd.rotationRad = 0.0f;
+    nd.scaleX = 1.0f;
+    nd.scaleY = 1.0f;
+    nd.opacity = 1.0f;
+    b.nodes.push_back(nd);
+
+    auto doc = std::make_shared<MotionDocumentOwner>();
+    Check(b.BuildOwner(*doc), "Build OverrideBoard doc");
+
+    VisualWorld world;
+    const VisualNodeId mvId = CreateMotionSceneNode(world);
+    Check(SetMotionDocument(world, mvId, doc), "SetMotionDocument on OverrideBoard");
+
+    // NaN / Inf rejection
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    const float infVal = std::numeric_limits<float>::infinity();
+    Check(!SetMotionNodeTarget(world, mvId, "Dial", nanVal, 5.0f), "SetMotionNodeTarget rejects NaN");
+    Check(!SetMotionNodeRotation(world, mvId, "Dial", infVal), "SetMotionNodeRotation rejects Inf");
+    Check(!SetMotionNodeScale(world, mvId, "Dial", 1.0f, nanVal), "SetMotionNodeScale rejects NaN");
+    Check(!SetMotionNodeOpacity(world, mvId, "Dial", nanVal), "SetMotionNodeOpacity rejects NaN");
+
+    // Set all 4 overrides independently
+    Check(SetMotionNodeTarget(world, mvId, "Dial", 50.0f, 60.0f), "SetMotionNodeTarget succeeds");
+    Check(SetMotionNodeRotation(world, mvId, "Dial", 90.0f), "SetMotionNodeRotation succeeds");
+    Check(SetMotionNodeScale(world, mvId, "Dial", 2.0f, 3.0f), "SetMotionNodeScale succeeds");
+    Check(SetMotionNodeOpacity(world, mvId, "Dial", 0.25f), "SetMotionNodeOpacity succeeds");
+
+    float x = 0.0f, y = 0.0f, rot = 0.0f, sx = 0.0f, sy = 0.0f;
+    Check(GetMotionNodeTransform(world, mvId, "Dial", x, y, rot, sx, sy), "GetMotionNodeTransform succeeds");
+    Check(std::fabs(x - 50.0f) < 1e-3f && std::fabs(y - 60.0f) < 1e-3f, "Position override applied");
+    Check(std::fabs(rot - 1.5707963f) < 1e-3f, "Rotation override applied");
+    Check(std::fabs(sx - 2.0f) < 1e-3f && std::fabs(sy - 3.0f) < 1e-3f, "Scale override applied");
+    const auto* rt = MotionRuntimeIfCreated(world);
+    const VisualNode* mvNode = world.GetNode(mvId);
+    Check(rt && mvNode, "Runtime and node valid");
+    const MotionInstanceHandle mh{mvNode->extensionInstanceIndex, mvNode->extensionInstanceGen};
+    Check(std::fabs(rt->GetEvaluatedNodes(mh)[0].opacity - 0.25f) < 1e-3f, "Opacity override applied");
+
+    // ClearMotionNodeTarget must ONLY clear position, preserving rotation/scale/opacity
+    Check(ClearMotionNodeTarget(world, mvId, "Dial"), "ClearMotionNodeTarget succeeds");
+    Check(GetMotionNodeTransform(world, mvId, "Dial", x, y, rot, sx, sy), "GetMotionNodeTransform after ClearTarget");
+    Check(std::fabs(x - 10.0f) < 1e-3f && std::fabs(y - 20.0f) < 1e-3f, "Position restored to rest pose");
+    Check(std::fabs(rot - 1.5707963f) < 1e-3f, "Rotation preserved after ClearMotionNodeTarget");
+    Check(std::fabs(sx - 2.0f) < 1e-3f && std::fabs(sy - 3.0f) < 1e-3f, "Scale preserved after ClearMotionNodeTarget");
+    Check(std::fabs(rt->GetEvaluatedNodes(mh)[0].opacity - 0.25f) < 1e-3f, "Opacity preserved after ClearMotionNodeTarget");
+
+    // Clear rotation & scale independently
+    Check(ClearMotionNodeRotation(world, mvId, "Dial"), "ClearMotionNodeRotation succeeds");
+    Check(GetMotionNodeTransform(world, mvId, "Dial", x, y, rot, sx, sy), "GetMotionNodeTransform after ClearRotation");
+    Check(std::fabs(rot) < 1e-3f && std::fabs(sx - 2.0f) < 1e-3f, "Rotation restored while scale preserved");
+
+    Check(ClearMotionNodeScale(world, mvId, "Dial"), "ClearMotionNodeScale succeeds");
+    Check(ClearMotionNodeOpacity(world, mvId, "Dial"), "ClearMotionNodeOpacity succeeds");
+    Check(GetMotionNodeTransform(world, mvId, "Dial", x, y, rot, sx, sy), "GetMotionNodeTransform after ClearScale/Opacity");
+    Check(std::fabs(sx - 1.0f) < 1e-3f && std::fabs(sy - 1.0f) < 1e-3f, "Scale restored to rest pose");
+    Check(std::fabs(rt->GetEvaluatedNodes(mh)[0].opacity - 1.0f) < 1e-3f, "Opacity restored to rest pose");
+
+    // ClearMotionNodeOverrides clears all 4 at once
+    Check(SetMotionNodeTarget(world, mvId, "Dial", 77.0f, 88.0f), "Re-set target");
+    Check(SetMotionNodeRotation(world, mvId, "Dial", 45.0f), "Re-set rotation");
+    Check(SetMotionNodeScale(world, mvId, "Dial", 1.5f, 1.5f), "Re-set scale");
+    Check(SetMotionNodeOpacity(world, mvId, "Dial", 0.5f), "Re-set opacity");
+    Check(ClearMotionNodeOverrides(world, mvId, "Dial"), "ClearMotionNodeOverrides succeeds");
+    Check(GetMotionNodeTransform(world, mvId, "Dial", x, y, rot, sx, sy), "GetMotionNodeTransform after ClearOverrides");
+    Check(std::fabs(x - 10.0f) < 1e-3f && std::fabs(y - 20.0f) < 1e-3f &&
+          std::fabs(rot) < 1e-3f && std::fabs(sx - 1.0f) < 1e-3f && std::fabs(sy - 1.0f) < 1e-3f &&
+          std::fabs(rt->GetEvaluatedNodes(mh)[0].opacity - 1.0f) < 1e-3f,
+          "ClearMotionNodeOverrides restores all channels");
+
+    // 2. Step(world, 0.0f) must still process active dirty motion
+    MotionVisualExtension* ext = GetMotionExtension(world);
+    Check(ext != nullptr, "MotionVisualExtension present");
+    Check(SetMotionNodeRotation(world, mvId, "Dial", 30.0f), "Dirty motion via rotation override");
+    bool reqSync = false;
+    Check(ext->Step(world, 0.0f, reqSync), "MotionVisualExtension::Step(0.0f) processes active dirty motion");
+
+    // 3. Multi-extension isolation: same numeric extensionRole (1u) with different ownerTag
+    struct DummyExtension final : public IVisualExtension {
+        bool sawIntactOnDestroy = false;
+        [[nodiscard]] std::string_view ExtensionId() const noexcept override { return "test.dummy"; }
+        void OnNodeDestroyed(VisualWorld&, VisualNode& node) noexcept override {
+            if (node.extensionOwnerTag == OwnerTag() &&
+                node.extensionRole == kMotionRoleScene &&
+                node.extensionInstanceIndex == 42u &&
+                node.extensionInstanceGen == 7u) {
+                sawIntactOnDestroy = true;
+            }
+        }
+    };
+    auto* dummyExt = static_cast<DummyExtension*>(world.AddExtension(std::make_unique<DummyExtension>()));
+    Check(dummyExt != nullptr && dummyExt->OwnerTag() != ext->OwnerTag(), "Distinct extension OwnerTag assigned");
+    const VisualNodeId dummyNodeId = world.CreateNode(VisualKind::Box);
+    if (VisualNode* dn = world.GetNode(dummyNodeId)) {
+        dn->extensionOwnerTag = dummyExt->OwnerTag();
+        dn->extensionRole = kMotionRoleScene; // Same numeric value as MotionScene!
+        dn->extensionInstanceIndex = 42u;
+        dn->extensionInstanceGen = 7u;
+        Check(!ext->HandlesMeasure(world, *dn), "MotionVisualExtension ignores foreign extension node in HandlesMeasure");
+        Check(!ext->HandlesRender(world, *dn), "MotionVisualExtension ignores foreign extension node in HandlesRender");
+        Check(!ext->HandlesHitTest(world, *dn), "MotionVisualExtension ignores foreign extension node in HandlesHitTest");
+    }
+    world.DestroyNode(dummyNodeId);
+    Check(dummyExt->sawIntactOnDestroy,
+          "MotionVisualExtension::OnNodeDestroyed does not clobber foreign extension fields before sibling runs");
+
+    // 4. Stale VisualNodeId generation safety
+    const VisualNodeId staleId = CreateMotionSceneNode(world);
+    Check(SetMotionStretch(world, staleId, Stretch::Fill, StretchDirection::DownOnly, 0xFF112233u), "SetMotionStretch on staleId");
+    Check(SetStageLayerParallax(world, staleId, 0.25f, 0.5f), "SetStageLayerParallax on staleId");
+    world.DestroyNode(staleId);
+    const VisualNodeId reusedId = CreateMotionSceneNode(world);
+    Check(reusedId.index == staleId.index && reusedId.generation != staleId.generation, "Slot reused with new generation");
+    Check(SetMotionStretch(world, reusedId, Stretch::None, StretchDirection::UpOnly, 0xFF445566u), "SetMotionStretch on reusedId");
+    Check(SetStageLayerParallax(world, reusedId, 0.75f, 0.9f), "SetStageLayerParallax on reusedId");
+    Check(GetMotionBinding(world, staleId) == nullptr, "GetMotionBinding rejects stale generation");
+    const auto staleParallax = ext->GetStageLayerParallax(staleId);
+    Check(std::fabs(staleParallax.first - 1.0f) < 1e-4f && std::fabs(staleParallax.second - 1.0f) < 1e-4f,
+          "GetStageLayerParallax rejects stale generation");
+
+    // 5. Lazy EnsureMotionExtension receives wake callback forwarded by VisualWorld
+    UnregisterMotionExtension();
+    {
+        VisualWorld lazyWorld;
+        int wakeHits = 0;
+        lazyWorld.SetExtensionWakeCallback(
+            [](void* ud) noexcept {
+                if (auto* cnt = static_cast<int*>(ud)) {
+                    ++(*cnt);
+                }
+            },
+            &wakeHits);
+        const VisualNodeId lazyMv = CreateMotionSceneNode(lazyWorld);
+        Check(SetMotionDocument(lazyWorld, lazyMv, doc), "Lazy SetMotionDocument succeeds");
+        const int beforeHits = wakeHits;
+        Check(SetMotionNodeTarget(lazyWorld, lazyMv, "Dial", 12.0f, 34.0f), "Lazy override triggers wake");
+        Check(wakeHits > beforeHits, "Lazy EnsureMotionExtension inherits VisualWorld wake callback");
+    }
+    RegisterMotionExtension();
+}
+
 int main() {
+    aero::motion::RegisterMotionExtension();
+    TestMotionExtensionFixesAndNodeOverrides();
     TestStateMachineVertexDeltaDoesNotAccumulate();
     TestClippedShapeRendersWithoutGpuStencil();
     TestRemappedNestedArtboardWithActiveGrandchild();

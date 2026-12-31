@@ -1,4 +1,4 @@
-#include "aero/visual/MotionVectorHitTest.hpp"
+#include "aero/motion/MotionVectorHitTest.hpp"
 #include "aero/motion/MotionTextLayout.hpp"
 #include "aero/motion/MotionVertexAnimation.hpp"
 #include "aero/visual/VisualTree.hpp"

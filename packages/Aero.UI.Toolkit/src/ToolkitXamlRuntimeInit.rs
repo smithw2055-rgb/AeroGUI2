@@ -44,18 +44,6 @@ public static class ToolkitXamlRuntimeInit {
                 }
                 return true;
             }
-            if (propName == "RiveControl.Source" || propName.EndsWith(":RiveControl.Source")) {
-                RiveControl.SetSource(el, DependencyObject.UnboxString(valBox, ""));
-                return true;
-            }
-            return false;
-        });
-
-        XamlRuntimeExtensionRegistry.RegisterChildAttachHandler((UIElement parent, DependencyObject childObj) => {
-            if (parent is RiveControl && childObj is RiveInput) {
-                (parent as RiveControl).AddInput(childObj as RiveInput);
-                return true;
-            }
             return false;
         });
 
@@ -86,15 +74,6 @@ public static class ToolkitXamlRuntimeInit {
                         if (dObj is NavDestination) {
                             Navigation.RegisterDestination(el, dObj as NavDestination);
                         }
-                        ch = cb.SubtreeEnd(sid, ch);
-                    }
-                    return true;
-                }
-                if (shortProp == "Inputs" && el is RiveControl) {
-                    int ch = propPc + 1;
-                    while (ch < endPc) {
-                        DependencyObject rCh = cb.BuildObject(sid, ch, el);
-                        if (rCh is RiveInput) { (el as RiveControl).AddInput(rCh as RiveInput); }
                         ch = cb.SubtreeEnd(sid, ch);
                     }
                     return true;

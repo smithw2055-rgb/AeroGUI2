@@ -158,7 +158,8 @@ public:
         std::uint32_t reuseSlotId,
         std::uint32_t width,
         std::uint32_t height,
-        std::vector<std::uint8_t>&& rgbaPixels);
+        std::vector<std::uint8_t>&& rgbaPixels,
+        std::vector<std::uint8_t>* outRecycledBuffer = nullptr);
     std::uint32_t RegisterOrUpdateAlpha8TextureSlot(
         std::uint32_t reuseSlotId,
         std::uint32_t width,

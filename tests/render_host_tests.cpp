@@ -23,6 +23,7 @@
 #include "aero/render/GpuBackend.hpp"
 #include "aero/render/ImageAtlas.hpp"
 #include "aero/render/PagedRenderTree.hpp"
+#include "aero/render/RenderFramePacket.hpp"
 #include "aero/render/SkylinePacker.hpp"
 #include "aero/render/ZeroCopyGpuStream.hpp"
 #include "aero/visual/DrawingCommandBuffer.hpp"
@@ -2119,6 +2120,196 @@ bool TestPhase1SimdBlendSpansAndParallelDirtyTiles() {
     return true;
 }
 
+std::string EncodeUtf8CodePoints(std::uint32_t firstCp, std::uint32_t count) {
+    std::string out;
+    out.reserve(count * 3u);
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        const std::uint32_t cp = firstCp + i;
+        out.push_back(static_cast<char>(0xE0u | ((cp >> 12u) & 0x0Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+    return out;
+}
+
+bool TestFontAtlasEvictionRetryAndUploadSync() {
+    // 1. Mid-string eviction inside FontAtlas::MeasureLayout must retry cleanly with zero stale UVs
+    {
+        aero::FontAtlas smallAtlas(512u);
+        const std::uint64_t initialGen = smallAtlas.EvictionGeneration();
+        // Pre-fill until right below eviction capacity (512x256 top half minus built-in ASCII)
+        std::uint32_t prefillCp = 0x4E00u;
+        while (smallAtlas.EvictionGeneration() == initialGen && prefillCp < 0x5200u) {
+            (void)smallAtlas.EnsureGlyph("", prefillCp++);
+        }
+        // Reset cleanly once, then pre-fill (count - 12) glyphs so the next 36-char string evicts mid-layout
+        const std::uint32_t capacityEstimate = (prefillCp > 0x4E10u) ? (prefillCp - 0x4E00u - 12u) : 100u;
+        smallAtlas.ClearCustomFonts();
+        const std::uint64_t genBeforeString = smallAtlas.EvictionGeneration();
+        for (std::uint32_t i = 0u; i < capacityEstimate; ++i) {
+            (void)smallAtlas.EnsureGlyph("", 0x4E00u + i);
+        }
+        AERO_CHECK(smallAtlas.EvictionGeneration() == genBeforeString);
+
+        const std::string spanText = EncodeUtf8CodePoints(0x6000u, 36u);
+        const aero::TextLayoutResult layout = smallAtlas.MeasureLayout(spanText, "", 16.0f);
+        AERO_CHECK(smallAtlas.EvictionGeneration() > genBeforeString);
+        AERO_CHECK(layout.glyphs.size() == 36u);
+
+        const std::uint64_t genAfterString = smallAtlas.EvictionGeneration();
+        for (const aero::PositionedGlyph& pg : layout.glyphs) {
+            const aero::FontAtlasGlyph live = smallAtlas.EnsureGlyph("", pg.codePoint);
+            AERO_CHECK(smallAtlas.EvictionGeneration() == genAfterString);
+            AERO_CHECK(std::fabs(pg.u0 - live.u0) <= 1e-6f);
+            AERO_CHECK(std::fabs(pg.v0 - live.v0) <= 1e-6f);
+            AERO_CHECK(std::fabs(pg.u1 - live.u1) <= 1e-6f);
+            AERO_CHECK(std::fabs(pg.v1 - live.v1) <= 1e-6f);
+        }
+    }
+
+    // 2. Mid-frame eviction across multiple TextBlocks in VisualWorld + SyncPagedRenderTree + RenderFramePacket upload
+    {
+        auto store = std::make_shared<aero::UIResourceStore>();
+        aero::FontAtlas& atlas = store->Fonts();
+
+        // Measure dynamic eviction threshold for 1024x512 atlas, then pre-fill near full
+        const std::uint64_t probeGen = atlas.EvictionGeneration();
+        std::uint32_t probeCp = 0x4E00u;
+        while (atlas.EvictionGeneration() == probeGen && probeCp < 0x5800u) {
+            (void)atlas.EnsureGlyph("", probeCp++);
+        }
+        AERO_CHECK(atlas.EvictionGeneration() > probeGen);
+        const std::uint32_t fullCap = probeCp - 0x4E00u;
+        AERO_CHECK(fullCap > 80u);
+
+        atlas.ClearCustomFonts();
+        const std::uint64_t preFrameGen = atlas.EvictionGeneration();
+        for (std::uint32_t i = 0u; i + 40u < fullCap; ++i) {
+            (void)atlas.EnsureGlyph("", 0x4E00u + i);
+        }
+        AERO_CHECK(atlas.EvictionGeneration() == preFrameGen);
+
+        aero::VisualWorld world;
+        world.SetResourceStore(store.get());
+        const aero::VisualNodeId root = world.CreateNode(aero::VisualKind::Box);
+        world.SetRoot(root);
+        world.SetSize(root, 640.0f, 360.0f);
+
+        const aero::VisualNodeId textA = world.CreateNode(aero::VisualKind::Text);
+        world.AddChild(root, textA);
+        world.SetAlignment(textA, aero::HorizontalAlignment::Left, aero::VerticalAlignment::Top);
+        world.SetMargin(textA, 8.0f, 8.0f, 0.0f, 0.0f);
+        world.SetText(
+            textA,
+            EncodeUtf8CodePoints(0x6100u, 20u),
+            "",
+            16.0f,
+            0xFFFFFFFFu,
+            aero::TextWrapping::NoWrap,
+            aero::TextAlignment::Left,
+            aero::TextTrimming::None);
+
+        const aero::VisualNodeId textB = world.CreateNode(aero::VisualKind::Text);
+        world.AddChild(root, textB);
+        world.SetAlignment(textB, aero::HorizontalAlignment::Left, aero::VerticalAlignment::Top);
+        world.SetMargin(textB, 8.0f, 48.0f, 0.0f, 0.0f);
+        world.SetText(
+            textB,
+            EncodeUtf8CodePoints(0x6200u, 60u),
+            "",
+            16.0f,
+            0xFFFFFFFFu,
+            aero::TextWrapping::NoWrap,
+            aero::TextAlignment::Left,
+            aero::TextTrimming::None);
+
+        world.UpdateLayout(640.0f, 360.0f);
+        aero::VisualRenderAdapter adapter;
+        aero::PagedRenderTree tree;
+        tree.SetResourceStore(store.get());
+        AERO_CHECK(adapter.SyncPagedRenderTree(world, nullptr, tree, store.get()) >= 2u);
+
+        const std::uint64_t postFrameGen = atlas.EvictionGeneration();
+        AERO_CHECK(postFrameGen > preFrameGen);
+        AERO_CHECK(tree.SyncedFontEvictionGeneration() == postFrameGen);
+
+        // Verify every emitted SdfTextGlyph quad in the render tree matches a live post-eviction glyph UV
+        std::vector<aero::FontAtlasGlyph> liveGlyphs;
+        liveGlyphs.reserve(80u);
+        for (std::uint32_t i = 0u; i < 20u; ++i) {
+            liveGlyphs.push_back(atlas.EnsureGlyph("", 0x6100u + i));
+        }
+        for (std::uint32_t i = 0u; i < 60u; ++i) {
+            liveGlyphs.push_back(atlas.EnsureGlyph("", 0x6200u + i));
+        }
+        AERO_CHECK(atlas.EvictionGeneration() == postFrameGen);
+
+        std::size_t verifiedQuads = 0u;
+        for (const aero::CommandPage& page : tree.Pages()) {
+            const std::size_t vCount = page.header.vertexCount;
+            for (std::size_t v = 0u; v + 3u < vCount; v += 4u) {
+                const aero::AeroVertex& v0 = page.vertices[v + 0u];
+                const aero::AeroVertex& v2 = page.vertices[v + 2u];
+                if (v0.primType != static_cast<std::uint16_t>(aero::AeroPrimType::SdfTextGlyph)) {
+                    continue;
+                }
+                bool matchedLive = false;
+                for (const aero::FontAtlasGlyph& lg : liveGlyphs) {
+                    if (std::fabs(v0.u - lg.u0) <= 1e-6f &&
+                        std::fabs(v0.v - lg.v0) <= 1e-6f &&
+                        std::fabs(v2.u - lg.u1) <= 1e-6f &&
+                        std::fabs(v2.v - lg.v1) <= 1e-6f) {
+                        matchedLive = true;
+                        break;
+                    }
+                }
+                AERO_CHECK(matchedLive);
+                ++verifiedQuads;
+            }
+        }
+        AERO_CHECK(verifiedQuads == 80u);
+
+        // 3. Verify RenderFramePacket emits full 512-row glyph band upload and syncs tracker revision after eviction
+        aero::AtlasSyncTracker tracker{};
+        aero::RenderFramePacketBuildDesc pdesc{};
+        pdesc.frameSequence = 1u;
+        pdesc.viewportWidth = 640u;
+        pdesc.viewportHeight = 360u;
+        auto pkt1 = aero::RenderFramePacketBuilder::Build(tree, pdesc, &tracker);
+        AERO_CHECK(pkt1 != nullptr);
+        AERO_CHECK(tracker.unifiedInitialized);
+        AERO_CHECK(tracker.fontRevision == atlas.Revision());
+
+        // Trigger external eviction without dirtying VisualWorld -> Fast Path 1 must invalidate and re-emit!
+        std::uint32_t evictCp = 0x7000u;
+        while (atlas.EvictionGeneration() == postFrameGen && evictCp < 0x7800u) {
+            (void)atlas.EnsureGlyph("", evictCp++);
+        }
+        const std::uint64_t extEvictGen = atlas.EvictionGeneration();
+        AERO_CHECK(extEvictGen > postFrameGen);
+        AERO_CHECK(!world.HasAnyDirty());
+        AERO_CHECK(adapter.SyncPagedRenderTree(world, nullptr, tree, store.get()) >= 2u);
+        AERO_CHECK(tree.SyncedFontEvictionGeneration() == atlas.EvictionGeneration());
+
+        pdesc.frameSequence = 2u;
+        auto pkt2 = aero::RenderFramePacketBuilder::Build(tree, pdesc, &tracker);
+        AERO_CHECK(pkt2 != nullptr);
+        AERO_CHECK(tracker.fontRevision == atlas.Revision());
+        bool sawFullGlyphBandUpload = false;
+        for (const aero::AtlasDeltaUpload& up : pkt2->atlasUploads) {
+            if (up.target == aero::AtlasUploadTarget::UnifiedUiAtlas &&
+                up.region.y == 0u &&
+                up.region.height == 512u) {
+                sawFullGlyphBandUpload = true;
+                break;
+            }
+        }
+        AERO_CHECK(sawFullGlyphBandUpload);
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -2149,6 +2340,7 @@ int main() {
         {"NumericPlasmaAndRiveAtlasPaths", &TestNumericPlasmaAndRiveAtlasPaths},
         {"Phase4MultiPageAtlasScissorElisionAndDirtyRects", &TestPhase4MultiPageAtlasScissorElisionAndDirtyRects},
         {"Phase1SimdBlendSpansAndParallelDirtyTiles", &TestPhase1SimdBlendSpansAndParallelDirtyTiles},
+        {"FontAtlasEvictionRetryAndUploadSync", &TestFontAtlasEvictionRetryAndUploadSync},
     };
 
     int passed = 0;

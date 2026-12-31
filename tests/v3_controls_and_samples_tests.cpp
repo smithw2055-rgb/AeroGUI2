@@ -2,6 +2,10 @@
 #include "common/AeroTestHarness.hpp"
 #include "aero/compiler/AeroCompilerV3.hpp"
 #include "aero/core/RsAliases.hpp"
+#if defined(AERO_HAS_MOTION_EXTENSION)
+#include "aero/motion/MotionBinaryCodec.hpp"
+#include "aero/motion/MotionVisualExtension.hpp"
+#endif
 
 namespace {
 
@@ -832,6 +836,7 @@ void TestRegressionsFixed(aero::rs_comp::CompilerSession& session) {
     const std::string aotRs = R"RS(
 module RegTestDemo;
 import Aero.UI;
+import Aero.UI.Motion;
 import Aero.UI.Toolkit;
 
 public class RegVm {
@@ -881,6 +886,7 @@ public partial class MainWindow : Window {
 
         string rtXml = "<StackPanel xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
             "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' " +
+            "xmlns:motion='clr-namespace:Aero.UI.Motion;assembly=Aero.UI.Motion' " +
             "xmlns:tk='clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit' " +
             "xmlns:noesis='clr-namespace:NoesisGUIExtensions;assembly=Noesis.GUI.Extensions'>" +
             "<TextBlock x:Name='RtNoSpace'><Run Text='Alpha'/><Run Text='Beta'/></TextBlock>" +
@@ -889,7 +895,7 @@ public partial class MainWindow : Window {
             "<Path x:Name='RtPlasma' Width='80' Height='40' Data='M 0,0 L 80,40'>" +
             "<Path.Fill><ImageBrush TileMode='Tile' Viewport='0,0,80,40'><noesis:Brush.Shader><noesis:PlasmaBrush Seed='42' Color='#FFFF2200'/></noesis:Brush.Shader></ImageBrush></Path.Fill>" +
             "</Path>" +
-            "<tk:RiveControl x:Name='RtRive' Source='rive://logo.riv'><tk:RiveInput InputName='Progress' InputValue='42'/></tk:RiveControl>" +
+            "<motion:RiveControl x:Name='RtRive' Source='rive://logo.riv'><motion:RiveInput InputName='Progress' InputValue='42'/></motion:RiveControl>" +
             "<Border x:Name='RtTrigBorder' Opacity='1.0' Tag='collapse'>" +
             "<Border.Style><Style TargetType='Border'><Style.Triggers>" +
             "<Trigger Property='FrameworkElement.Tag' Value='collapse'><Setter Property='UIElement.Opacity' Value='0.25'/></Trigger>" +
@@ -2477,6 +2483,161 @@ public partial class CatRuntimeMain : UserControl {
     }
 }
 
+#if defined(AERO_HAS_MOTION_EXTENSION)
+void TestMotionViewHitRouting() {
+    using namespace aero::motion;
+    std::cout << "[Test] Backgroundless XAML MotionView hit routing...\n";
+
+    // Two placements share one child artboard; only the left half of each
+    // listener's rectangle survives its geometric mask.
+    MotionDocumentBuilder b;
+    b.artboards.resize(2);
+    auto& root = b.artboards[0];
+    root.width = 128; root.height = 64;
+    root.nodesRange = {0u, 2u};
+    root.renderOrderRange = {0u, 2u};
+    auto& child = b.artboards[1];
+    child.width = child.height = 64;
+    child.nodesRange = {2u, 2u};
+    child.renderOrderRange = {2u, 1u};
+    child.stateMachinesRange = {0u, 1u};
+    child.defaultStateMachineIdx = 0u;
+    b.u32Indices = {0u, 1u, 3u};
+    b.nodes.resize(4);
+    for (auto i : {0u, 1u}) {
+        b.nodes[i].kind = MotionNodeKind::NestedArtboard;
+        b.nodes[i].targetArtboardIdx = 1u;
+        b.nodes[i].x = i * 64.0f;
+    }
+    for (auto i : {0u, 1u}) {
+        MotionPathDef rect{};
+        rect.kind = MotionPathKind::Rectangle;
+        rect.width = i == 0u ? 32.0f : 64.0f;
+        rect.height = 64.0f;
+        b.paths.push_back(rect);
+        auto& shape = b.nodes[2u + i];
+        shape.kind = MotionNodeKind::Shape;
+        shape.x = rect.width * 0.5f;
+        shape.y = 32.0f;
+        shape.pathsRange = {i, 1u};
+    }
+    b.clipRefs.push_back(MotionClipRefDef{2u});
+    b.nodes[3].clipsRange = {0u, 1u};
+    b.nodes[3].paintsRange = {0u, 1u};
+    b.paints.emplace_back().style = MotionPaintStyle::Solid;
+    b.stateMachines.emplace_back().inputsRange = {0u, 2u};
+    for (const char* name : {"Hovered", "Pressed"}) {
+        auto& input = b.smInputs.emplace_back();
+        input.name = b.InternString(name);
+        input.kind = MotionSmInputKind::Bool;
+    }
+    for (std::uint8_t event = 0; event < 4; ++event) {
+        auto& listener = b.listeners.emplace_back();
+        listener.targetNodeIdx = 3u;
+        listener.inputIdx = event / 2u;
+        listener.eventType = event; // enter/exit toggle Hovered, down/up toggle Pressed
+        listener.actionType = 1u;
+        listener.value = event % 2u == 0u ? 1.0f : 0.0f;
+    }
+
+    const auto dir = std::filesystem::path(AERO_TEST_TEMP_DIR) / "MotionViewHit";
+    std::string err;
+    std::vector<std::uint8_t> bytes;
+    if (!b.BuildAmobBytes(bytes, &err) || !aero::test::WriteFileText(dir / "Nested.amob",
+            {reinterpret_cast<const char*>(bytes.data()), bytes.size()})) {
+        Require(false, "Write nested listener AMOB: " + err);
+        return;
+    }
+    aero::AeroV3CompileInput in;
+    in.stdlibRootDir = AERO_STDLIB_DIR;
+    in.includeStdlib = true;
+    in.treeShakeStdlib = false;
+    in.xamlPath = (dir / "MainWindow.xaml").string();
+    in.xamlContent = R"XML(
+<Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:m="clr-namespace:Aero.UI.Motion;assembly=Aero.UI.Motion"
+      x:Class="MotionViewHit.MainWindow" Width="128" Height="64">
+  <Grid x:Name="Underlay" Background="#FF102030">
+    <m:MotionView x:Name="Scene" Source="Nested.amob" Width="128" Height="64"/>
+    <Border x:Name="Outline" BorderThickness="2" BorderBrush="#FFDD2200"/>
+  </Grid>
+</Page>)XML";
+    in.scriptSources.push_back({(dir / "MainWindow.rs").string(), R"RS(
+module MotionViewHit;
+import Aero.UI;
+import Aero.UI.Motion;
+public partial class MainWindow : Page {
+    public MainWindow() { this.InitializeComponent(); }
+}
+)RS"});
+    aero::AeroAppHostConfig cfg;
+    cfg.viewportWidth = 128;
+    cfg.viewportHeight = 64;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.assetSearchDirs.push_back(dir.string());
+    aero::AeroAppHost host(cfg);
+    if (!host.CompileAndLoad(in, &err)) {
+        Require(false, "Compile MotionViewHit XAML: " + err);
+        return;
+    }
+    host.StepFrame(.016f, true);
+    const auto view = host.FindVisualByOwnerName("Scene");
+    const auto outline = host.FindVisualByOwnerName("Outline");
+    const auto underlay = host.FindVisualByOwnerName("Underlay");
+    const auto* scene = host.World().GetNode(view);
+    const auto* runtime = MotionRuntimeIfCreated(host.World());
+    if (!scene || !runtime || !outline.IsValid() || !underlay.IsValid()) {
+        Require(false, "Resolve MotionView and ordinary XAML boxes");
+        return;
+    }
+    const MotionInstanceHandle handle{scene->extensionInstanceIndex, scene->extensionInstanceGen};
+    const auto left = runtime->GetNestedArtboardInstance(handle, 0u);
+    const auto right = runtime->GetNestedArtboardInstance(handle, 1u);
+    if (!left.runtime || !right.runtime) {
+        Require(false, "Load both nested XAML MotionView instances");
+        return;
+    }
+    const auto hit = [&](float x) { return host.InputRouter().HitTest({x, 32.0f}); };
+    Require(hit(1) == outline, "Ordinary Box border remains hittable");
+    Require(hit(16) == view, "Ordinary Box interior passes through to the MotionView");
+    Require(hit(48) == underlay, "Masked MotionView interior passes through to the Grid");
+    const auto state = [](const auto& instance, bool hover, bool press) {
+        return instance.runtime->GetInputFloat(instance.handle, 0u, -1.0f) == (hover ? 1.0f : 0.0f) &&
+               instance.runtime->GetInputFloat(instance.handle, 1u, -1.0f) == (press ? 1.0f : 0.0f);
+    };
+    const auto move = [&](float x) {
+        host.InjectPointerMove(x, 32.0f);
+        host.StepFrame(.016f, true);
+    };
+    const auto button = [&](float x, bool down) {
+        host.InjectPointerButton(x, 32.0f, aero::PointerButton::Left, down);
+        host.StepFrame(.016f, true);
+    };
+    move(16);
+    Require(state(left, true, false) && state(right, false, false), "Hover only the left placement");
+    button(16, true);
+    Require(state(left, true, true) && state(right, false, false), "Press only the left placement");
+    button(16, false);
+    Require(state(left, true, false), "Release preserves hover");
+    move(48);
+    button(48, true);
+    Require(state(left, false, false) && state(right, false, false), "Masked press is ignored");
+    button(48, false);
+    move(80);
+    Require(state(left, false, false) && state(right, true, false), "Hover only the right placement");
+
+    host.World().SetInteractiveFlags(view, true, false, false);
+    Require(hit(16) == underlay, "IsHitTestVisible=false precedes extension hit geometry");
+    host.World().SetInteractiveFlags(view, false, true, false);
+    Require(hit(16) == underlay, "Disabled MotionView passes through");
+    host.World().SetInteractiveFlags(view, true, true, false);
+    host.World().SetVisibility(view, aero::Visibility::Hidden);
+    Require(hit(16) == underlay, "Hidden MotionView passes through");
+}
+#endif
+
 void TestSampleMotionGameDemoEndToEnd() {
     namespace fs = std::filesystem;
     const fs::path dataDir = fs::path(AERO_SAMPLES_DIR) / "MotionGameDemo" / "Data";
@@ -2557,6 +2718,9 @@ void TestSampleMotionGameDemoEndToEnd() {
 } // namespace
 
 int main() {
+#if defined(AERO_HAS_MOTION_EXTENSION)
+    aero::motion::RegisterMotionExtension();
+#endif
     aero::rs_comp::CompilerSession sharedSession;
     TestDeferredUiGcAfterTeardown();
     TestButtonReleaseOwnership();
@@ -2573,7 +2737,10 @@ int main() {
     TestPhase0MemoryAndBindingShortCircuit(sharedSession);
     TestPhase1PushBindingPropIdMathAndPlasma(sharedSession);
     TestPhase4VirtualizationAndCompiledCatalog(sharedSession);
+#if defined(AERO_HAS_MOTION_EXTENSION)
+    TestMotionViewHitRouting();
     TestSampleMotionGameDemoEndToEnd();
+#endif
 
     if (gFailureCount > 0) {
         std::cerr << gFailureCount << " v3_controls_and_samples_tests assertion(s) failed.\n";

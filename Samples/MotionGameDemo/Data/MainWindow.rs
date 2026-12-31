@@ -2,6 +2,7 @@ module MotionGameDemo;
 
 import Aero.Native;
 import Aero.UI;
+import Aero.UI.Motion;
 import RealScript.Math;
 
 [Observable]

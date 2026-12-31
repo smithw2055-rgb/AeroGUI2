@@ -11,6 +11,9 @@
 
 #include "aero/app/AeroAppHost.hpp"
 #include "aero/host/IRenderContext.hpp"
+#if defined(AERO_HAS_MOTION_EXTENSION)
+#include "aero/motion/MotionVisualExtension.hpp"
+#endif
 
 namespace {
 
@@ -76,6 +79,9 @@ int aero_wasm_load_sample(
     const char* canvasSelector) {
     aero_wasm_unload();
     gLastError.clear();
+#if defined(AERO_HAS_MOTION_EXTENSION)
+    aero::motion::RegisterMotionExtension();
+#endif
 
     if (!arbcData || arbcSize == 0u) {
         gLastError = "aero_wasm_load_sample: empty ARBC payload.";

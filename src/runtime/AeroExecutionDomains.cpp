@@ -2812,9 +2812,11 @@ ExecutionResult ExecutionDomainContext::invokeMethod(
     if (!options.debugger && domain == DomainKind::UiPresentation) {
         options.debugger = std::atomic_load_explicit(&uiDebugger_, std::memory_order_acquire);
     }
-    ExecutionResult jitExec{};
-    if (!options.debugger && tryInvokeDesktopJit(domain, functionId, arguments, argumentCount, jitExec)) {
-        return jitExec;
+    if (!options.debugger && hasDesktopJitInvoker()) {
+        ExecutionResult jitExec{};
+        if (tryInvokeDesktopJit(domain, functionId, arguments, argumentCount, jitExec)) {
+            return jitExec;
+        }
     }
 
     if (interpreter) {
@@ -2822,11 +2824,8 @@ ExecutionResult ExecutionDomainContext::invokeMethod(
             options.limits.instructionBudget = 128'000'000u;
             options.limits.gcWorkBudget = 0u;
         }
-        std::vector<Value> argVec;
-        if (arguments && argumentCount > 0u) {
-            argVec.assign(arguments, arguments + argumentCount);
-        }
-        return interpreter->invoke(functionId, argVec, std::move(options));
+        return interpreter->invokeSpan(
+            functionId, ValueSpan{arguments, arguments ? argumentCount : 0u}, options);
     }
 
     ExecutionResult missing{};

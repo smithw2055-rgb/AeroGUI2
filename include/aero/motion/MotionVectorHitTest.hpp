@@ -1,6 +1,6 @@
 #pragma once
 
-#include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/motion/UnifiedMotionRuntime.hpp"
 #include <array>
 
 namespace aero {

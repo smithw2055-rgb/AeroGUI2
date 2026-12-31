@@ -2084,7 +2084,15 @@ public partial class CleanView : UserControl {
                 std::cerr << "  extSweep diag: " << d << "\n";
             }
         }
-        Require(extRes.succeeded && extRes.programImage != nullptr && extRes.referencedAssemblyNames.size() == 2u,
+        auto hasRefAsm = [&](std::string_view name) {
+            return std::find(extRes.referencedAssemblyNames.begin(),
+                             extRes.referencedAssemblyNames.end(),
+                             name) != extRes.referencedAssemblyNames.end();
+        };
+        Require(extRes.succeeded && extRes.programImage != nullptr &&
+                extRes.referencedAssemblyNames.size() == 2u &&
+                hasRefAsm("Aero.UI.Toolkit") &&
+                hasRefAsm("Aero.Samples.CustomControls"),
             "Auto-discovered package compile with tk:MediaElement and cc:RadialTicks failed");
     }
 

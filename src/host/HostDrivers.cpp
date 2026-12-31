@@ -203,9 +203,16 @@ HostDriverBase::UiPhaseRunResult HostDriverBase::RunUiPhases(
         (!config.requireLayoutPhaseForRenderSync || (activePhaseMask & UiPhase_Layout) != 0u)) {
         const bool dirtyObjects = config.ioHasDirtyObjects && *config.ioHasDirtyObjects;
         const bool dirtyLayout = config.ioHasDirtyLayout && *config.ioHasDirtyLayout;
+        const std::uint64_t curFontEvictionGen = (resourceStore_ != nullptr)
+            ? ((resourceStore_->TryFonts() != nullptr)
+                ? resourceStore_->TryFonts()->EvictionGeneration()
+                : resourceStore_->Fonts().EvictionGeneration())
+            : FontAtlas::Instance().EvictionGeneration();
+        const bool fontAtlasEvicted = (renderTree_->SyncedFontEvictionGeneration() != curFontEvictionGen);
         const bool needSync =
             !config.gatePhasesByDirtyFlags ||
             renderSyncDirty_ ||
+            fontAtlasEvicted ||
             world_->HasAnyDirty() ||
             dirtyObjects ||
             dirtyLayout;

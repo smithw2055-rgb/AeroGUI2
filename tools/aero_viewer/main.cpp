@@ -12,7 +12,10 @@
 #include <vector>
 
 #include "aero/app/AeroAppHost.hpp"
+#if defined(AERO_HAS_MOTION_EXTENSION)
 #include "aero/motion/MotionBinaryCodec.hpp"
+#include "aero/motion/MotionVisualExtension.hpp"
+#endif
 #include "aero/render/FontAtlas.hpp"
 #include "aero/render/ImageAtlas.hpp"
 #include "aero/render/UIResourceStore.hpp"
@@ -24,7 +27,9 @@
 #include "aero/runtime/AeroExecutionDomains.hpp"
 
 namespace {
+#if defined(AERO_HAS_MOTION_EXTENSION)
 #include "MotionBundle.inl"
+#endif
 
 void PrintUsage() {
     std::printf(
@@ -208,6 +213,9 @@ int PrintSamplesCatalog(const std::filesystem::path& dllPath) {
 
 int main(int argc, char** argv) {
     const auto tProcStart = std::chrono::steady_clock::now();
+#if defined(AERO_HAS_MOTION_EXTENSION)
+    aero::motion::RegisterMotionExtension();
+#endif
 
     std::string sampleDir;
     std::string motionBundlePath;
@@ -499,6 +507,7 @@ int main(int argc, char** argv) {
 
     if (profileStartup) aero::app::BeginStartupProfile(tProcStart);
 
+#if defined(AERO_HAS_MOTION_EXTENSION)
     PublishedMotionBundle motionBundle;
     if (!motionBundlePath.empty()) {
         if (listSamplesOnly || !sampleDir.empty() || !samplesDllPath.empty() || !xamlPath.empty() || !scriptPaths.empty() ||
@@ -510,6 +519,12 @@ int main(int argc, char** argv) {
             std::cerr<<"Motion bundle validation failed: "<<problem<<"\n";return 1;
         }
     }
+#else
+    if (!motionBundlePath.empty()) {
+        std::cerr << "--motion-bundle requires AeroGUI built with AERO_BUILD_MOTION_EXTENSION=ON.\n";
+        return 1;
+    }
+#endif
     if (samplesDllPath.empty() && (listSamplesOnly || (!sampleNameInDll.empty() && sampleDir.empty()))) {
         samplesDllPath = ResolveDefaultSamplesDllPath(argc > 0 ? argv[0] : nullptr);
     }
@@ -597,21 +612,25 @@ int main(int argc, char** argv) {
             }
         }
 
+#if defined(AERO_HAS_MOTION_EXTENSION)
         if (!motionBundlePath.empty()) {
             compileInput.resourceSearchRoot=motionBundle.root.generic_u8string();
             compileInput.xamlPath=(motionBundle.root/"PublishedMotionWindow.xaml").generic_u8string();
             compileInput.xamlContent=
                 "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
-                "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" x:Class=\"PublishedMotion.MainWindow\" "
+                "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" "
+                "xmlns:motion=\"clr-namespace:Aero.UI.Motion;assembly=Aero.UI.Motion\" "
+                "x:Class=\"PublishedMotion.MainWindow\" "
                 "Background=\"#FF111827\" Width=\""+std::to_string(width)+"\" Height=\""+std::to_string(height)+"\">"
-                "<MotionView x:Name=\"Animation\" Source=\""+MotionBundleXml(motionBundle.entry)+"\" Width=\""+
+                "<motion:MotionView x:Name=\"Animation\" Source=\""+MotionBundleXml(motionBundle.entry)+"\" Width=\""+
                 std::to_string(width)+"\" Height=\""+std::to_string(height)+"\"/></Window>";
             aero::SourceFile script{};
             script.path=(motionBundle.root/"PublishedMotionWindow.rs").generic_u8string();
-            script.content="module PublishedMotion; import Aero.UI; public partial class MainWindow : Window { "
+            script.content="module PublishedMotion; import Aero.UI; import Aero.UI.Motion; public partial class MainWindow : Window { "
                 "public MainWindow() { this.InitializeComponent(); } }";
             compileInput.scriptSources.push_back(std::move(script));
         }
+#endif
         compileInput.includeStdlib = true;
         compileInput.useStdlibDll = useStdlibDll;
         compileInput.stdlibDllPath = stdlibDllPath;
@@ -722,11 +741,17 @@ int main(int argc, char** argv) {
             hostCfg.entryClassName = entryName;
             hostCfg.entryFunctionName = entryName;
         }
+#if defined(AERO_HAS_MOTION_EXTENSION)
         if (!motionBundlePath.empty()) {
             AppendUniqueDir(hostCfg.assetSearchDirs, motionBundle.root);
         } else if (!compileInput.resourceSearchRoot.empty()) {
             AppendUniqueDir(hostCfg.assetSearchDirs, std::filesystem::path(compileInput.resourceSearchRoot));
         }
+#else
+        if (!compileInput.resourceSearchRoot.empty()) {
+            AppendUniqueDir(hostCfg.assetSearchDirs, std::filesystem::path(compileInput.resourceSearchRoot));
+        }
+#endif
 
         hostPtr = std::make_unique<aero::AeroAppHost>(hostCfg);
         for (const auto& pp : resourcePackPaths) {
@@ -742,6 +767,7 @@ int main(int argc, char** argv) {
             }
         }
 
+#if defined(AERO_HAS_MOTION_EXTENSION)
         if (!motionBundlePath.empty()) {
             if (!hostPtr->InitializeRuntime()) {std::cerr<<hostPtr->LastError()<<"\n";return 1;}
             for (const auto& item:motionBundle.assets) {
@@ -764,6 +790,7 @@ int main(int argc, char** argv) {
                 else for (const auto& alias:item.second.families) if (!load(alias)) return 1;
             }
         }
+#endif
         std::string compileErr;
         if (!hostPtr->CompileAndLoad(compileInput, &compileErr)) {
             std::cerr << compileErr << "\n";
@@ -870,13 +897,18 @@ int main(int argc, char** argv) {
             }
             for (const auto& action:probeActions) {
                 if (action.kind==ProbeKind::MotionBool || action.kind==ProbeKind::MotionNumber) {
+#if defined(AERO_HAS_MOTION_EXTENSION)
                     const auto view=host.FindVisualByOwnerName(action.view);
                     const bool ok=view.IsValid() && (action.kind==ProbeKind::MotionBool ?
-                        host.World().SetMotionBool(view,action.input,action.value!=0.f) :
-                        host.World().SetMotionNumber(view,action.input,action.value));
+                        aero::motion::SetMotionBool(host.World(),view,action.input,action.value!=0.f) :
+                        aero::motion::SetMotionNumber(host.World(),view,action.input,action.value));
                     if (!ok) {std::cerr<<"Could not set MotionView input "<<action.view<<'.'<<action.input<<".\n";return 1;}
                     host.StepFrame(stepDt,true);
                     continue;
+#else
+                    std::cerr<<"Motion probes require AeroGUI built with AERO_BUILD_MOTION_EXTENSION=ON.\n";
+                    return 1;
+#endif
                 }
                 if (action.x>=width || action.y>=height) {
                     std::cerr<<"Probe action is outside the viewport.\n";

@@ -478,6 +478,8 @@ bool NativeWindowHost::InitializePlatformWindowAndBackend(const NativeWindowConf
     ctxCfg.preferSoftwareOnAuto = !config.preferHardwareGpu ||
         (config.forceHeadless && config.requestedBackend == RequestedBackend::Auto);
     ctxCfg.allowSoftwareFallbackOnAuto = config.allowHeadlessFallback;
+    ctxCfg.externalNativeDevice = config.externalNativeDevice;
+    ctxCfg.externalNativeContext = config.externalNativeContext;
 
     std::string ctxDiag;
     renderContext_ = RenderContextFactory::CreateRenderContext(ctxCfg, &ctxDiag);
@@ -1009,6 +1011,15 @@ bool NativeWindowHost::CaptureFramebufferRgba8(
         return gpuBackend_->ReadbackFramebufferRgba8(outRgba8, outWidth, outHeight);
     }
     return false;
+}
+
+void* NativeWindowHost::NativeColorSrv(std::uint32_t& outWidth, std::uint32_t& outHeight) const noexcept {
+    if (renderContext_) {
+        return renderContext_->NativeColorSrv(outWidth, outHeight);
+    }
+    outWidth = 0u;
+    outHeight = 0u;
+    return nullptr;
 }
 
 bool NativeWindowHost::SaveScreenshotPpm(std::string_view filePath) const {

@@ -5,7 +5,6 @@
 #include "aero/render/PagedRenderTree.hpp"
 #include "aero/visual/DrawingCommandBuffer.hpp"
 #include "aero/visual/VisualTree.hpp"
-#include "aero/visual/UnifiedMotionRuntime.hpp"
 
 namespace aero {
 
@@ -29,16 +28,6 @@ public:
         PagedRenderTree& outTree,
         UIResourceStore* resourceStore = nullptr) const;
 
-    // Vector-only layer for world-space composition. An invalid node index emits
-    // the entire artboard; a local node preserves interleaving with external sprites.
-    static std::size_t BuildMotionVectorLayer(
-        const motion::MotionDocumentView& doc, std::uint32_t artboard,
-        motion::ConstSpan<motion::MotionEvaluatedNodePose> poses,
-        const std::vector<motion::MotionMat2D>& worldMats,
-        float elapsedTimeSec, std::uint32_t width, std::uint32_t height,
-        std::uint32_t localNode, PagedRenderTree& tree, UIResourceStore* resources);
-
-private:
     static void AttachNodeGradientBrush(
         PagedRenderTree& tree,
         std::uint32_t nid,
@@ -53,6 +42,7 @@ private:
         bool has3D,
         BlendingMode blend) noexcept;
 
+private:
     static std::size_t EmitLineSegment(
         PagedRenderTree& tree,
         Point a,
@@ -182,26 +172,6 @@ private:
         bool has3D,
         BlendingMode blend);
 
-    static std::size_t EmitMotionArtboard(
-        PagedRenderTree& tree, const motion::MotionDocumentView* doc, std::uint32_t abIdx,
-        motion::ConstSpan<motion::MotionEvaluatedNodePose> instancePoses,
-        const std::vector<motion::MotionMat2D>* worldMats, float elapsedTimeSec,
-        std::uint64_t docIdentity, const VisualNode& node, const Matrix2D& artboardWorld2D,
-        const Matrix4x4& world3D, bool has3D, BlendingMode blend, Color tintMod, Rect worldClip,
-        bool vectorOnly, std::uint32_t localNode,
-        const motion::UnifiedMotionRuntime* runtime = nullptr, motion::MotionInstanceHandle instance = {});
-
-    static std::size_t EmitMotionSceneVisual(
-        PagedRenderTree& tree,
-        const VisualWorld& world,
-        const VisualNode& node,
-        const Rect& rect,
-        float effOpacity,
-        const Matrix2D& world2D,
-        const Matrix4x4& world3D,
-        bool has3D,
-        BlendingMode blend);
-
     static std::size_t EmitDropShadowLeafSilhouette(
         PagedRenderTree& outTree,
         const VisualNode& node,
@@ -215,7 +185,8 @@ private:
         float dx,
         float dy,
         float blurR,
-        bool wrapWithBlurSpan);
+        bool wrapWithBlurSpan,
+        bool hasExtRender = false);
 
     static std::size_t EmitDropShadowSubtreeRecursive(
         const VisualWorld& world,

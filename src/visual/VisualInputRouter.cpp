@@ -8,7 +8,6 @@
 
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/ImageAtlas.hpp"
-#include "aero/visual/UnifiedMotionRuntime.hpp"
 
 namespace aero {
 
@@ -329,6 +328,15 @@ namespace {
     }
 
     if (inside && node->layout.isHitTestVisible) {
+        // An extension that owns the hit geometry decides both hits and misses.
+        // A backgroundless Box may only be its host, not its painted surface.
+        if (node->extensionRole != 0u) {
+            for (const auto& ext : world.Extensions()) {
+                if (ext && ext->HandlesHitTest(world, *node)) {
+                    return ext->HitTestNode(world, *node, viewportPoint, localPt) ? id : VisualNodeId{};
+                }
+            }
+        }
         if (node->kind == VisualKind::Box && node->layout.hitTestBorderOnly) {
             const Thickness& bt = node->box.borderThickness;
             const float w = node->layout.layoutRect.width;
@@ -339,51 +347,6 @@ namespace {
                 (bt.top > 0.0f && localPt.y < bt.top) ||
                 (bt.bottom > 0.0f && localPt.y > h - bt.bottom);
             if (!onBorderBand) {
-                return VisualNodeId{};
-            }
-        }
-        if (node->kind == VisualKind::MotionScene) {
-            const motion::UnifiedMotionRuntime* rt = world.MotionRuntimeIfCreated();
-            if (!rt || node->motionInstanceIndex == 0xFFFFFFFFu || node->motionInstanceGen == 0u) {
-                return VisualNodeId{};
-            }
-            const motion::MotionInstanceHandle mh{node->motionInstanceIndex, node->motionInstanceGen};
-            const motion::MotionDocumentView* doc = rt->GetDocumentView(mh);
-            const std::uint32_t abIdx = rt->GetArtboardIndex(mh);
-            if (!doc || abIdx >= doc->artboards.size()) {
-                return VisualNodeId{};
-            }
-            const motion::MotionArtboardDef& ab = doc->artboards[abIdx];
-            if (ab.width <= 0.0f || ab.height <= 0.0f) {
-                return VisualNodeId{};
-            }
-            const VisualMotionBinding* bind = world.GetMotionBinding(node->id);
-            const Stretch stretch = bind ? bind->stretch : Stretch::Uniform;
-            const StretchDirection stretchDir = bind ? bind->stretchDir : StretchDirection::Both;
-            const Rect localBox{0.0f, 0.0f, node->layout.layoutRect.width, node->layout.layoutRect.height};
-            const ImageStretchPlacement place = ComputeImageStretchPlacement(
-                localBox, ab.width, ab.height, stretch, stretchDir);
-            if (!place.valid ||
-                localPt.x < place.destRect.x ||
-                localPt.y < place.destRect.y ||
-                localPt.x > place.destRect.x + place.destRect.width ||
-                localPt.y > place.destRect.y + place.destRect.height ||
-                place.destRect.width <= 1e-4f ||
-                place.destRect.height <= 1e-4f) {
-                return VisualNodeId{};
-            }
-            const float spanU = std::max(1e-5f, place.u1 - place.u0);
-            const float spanV = std::max(1e-5f, place.v1 - place.v0);
-            const float virtualW = place.destRect.width / spanU;
-            const float virtualH = place.destRect.height / spanV;
-            const float vx = place.destRect.x - place.u0 * virtualW;
-            const float vy = place.destRect.y - place.v0 * virtualH;
-            const float ax = (localPt.x - vx) * (ab.width / std::max(1e-4f, virtualW));
-            const float ay = (localPt.y - vy) * (ab.height / std::max(1e-4f, virtualH));
-            // The coarse artboard test preserves generic MotionScene hit behavior,
-            // but a live nested listener may be outside every root artboard shape.
-            if (!rt->HitTestArtboardPoint(mh, ax, ay) &&
-                world.PickMotionListenerTarget(id, viewportPoint) == motion::kMotionInvalidIndex) {
                 return VisualNodeId{};
             }
         }
@@ -669,16 +632,42 @@ void VisualInputRouter::SanitizeSlot(PointerSlot& slot) noexcept {
         if (slot.capturedNode.IsValid() && !world_->IsAlive(slot.capturedNode)) {
             slot.capturedNode = VisualNodeId{};
         }
-        if (slot.hoveredMotion.IsValid() && !world_->IsAlive(slot.hoveredMotion)) {
-            slot.hoveredMotion = VisualNodeId{};
-            slot.hoveredMotionShape = 0xFFFFFFFFu;
-        }
-        if (slot.pressedMotion.IsValid() && !world_->IsAlive(slot.pressedMotion)) {
-            slot.pressedMotion = VisualNodeId{};
-            slot.pressedMotionShape = 0xFFFFFFFFu;
+    }
+}
+
+namespace {
+
+void RouteExtensionsPointer(
+    VisualWorld* world,
+    VisualNodeId hitNode,
+    Point position,
+    std::uint8_t eventType,
+    std::uint32_t pointerId) {
+    if (!world) {
+        return;
+    }
+    for (const auto& ext : world->Extensions()) {
+        if (ext) {
+            ext->OnPointerRoute(*world, hitNode, position, eventType, pointerId);
         }
     }
 }
+
+[[nodiscard]] bool HasExtensionPressedCapture(
+    const VisualWorld* world,
+    std::uint32_t pointerId) noexcept {
+    if (!world) {
+        return false;
+    }
+    for (const auto& ext : world->Extensions()) {
+        if (ext && ext->HasPressedCapture(*world, pointerId)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
 
 CursorKind VisualInputRouter::ResolveCursorForNode(VisualNodeId id) const noexcept {
     if (!world_ || !id.IsValid()) {
@@ -687,49 +676,6 @@ CursorKind VisualInputRouter::ResolveCursorForNode(VisualNodeId id) const noexce
     return world_->EffectiveCursor(id);
 }
 
-void VisualInputRouter::RouteMotionPointer(PointerSlot& slot, VisualNodeId owner, Point position, std::uint8_t event) {
-    if (!world_) return;
-    std::uint32_t shape=0xFFFFFFFFu;
-    for (std::size_t hops=0;owner.IsValid() && hops<=world_->LiveNodeCount();++hops) {
-        const auto* node=world_->GetNode(owner);
-        if (!node) break;
-        if (node->motionInstanceIndex!=0xFFFFFFFFu) {
-            shape=world_->PickMotionListenerTarget(owner,position);
-            break;
-        }
-        owner=node->parent;
-    }
-    if (shape==0xFFFFFFFFu) owner={};
-    if (owner!=slot.hoveredMotion || shape!=slot.hoveredMotionShape) {
-        world_->DispatchMotionListener(slot.hoveredMotion,slot.hoveredMotionShape,1u);
-        slot.hoveredMotion=owner;
-        slot.hoveredMotionShape=shape;
-        world_->DispatchMotionListener(owner,shape,0u);
-    }
-    if (event==4u) world_->DispatchMotionListener(owner,shape,4u);
-    if (event==2u) {
-        // Pair press/release on the same placement even if hover moves away.
-        if (slot.pressedMotion.IsValid())
-            world_->DispatchMotionListener(slot.pressedMotion,slot.pressedMotionShape,3u);
-        slot.pressedMotion=owner;
-        slot.pressedMotionShape=shape;
-        world_->DispatchMotionListener(owner,shape,2u);
-    }
-    if (event==3u) {
-        const auto pressed=slot.pressedMotion;
-        const auto pressedShape=slot.pressedMotionShape;
-        slot.pressedMotion={}; slot.pressedMotionShape=0xFFFFFFFFu;
-        if (pressed.IsValid()) {
-            world_->DispatchMotionListener(pressed,pressedShape,3u);
-            if (owner==pressed && shape==pressedShape)
-                world_->DispatchMotionListener(pressed,pressedShape,5u);
-        }
-        if (slot.pointerId!=0u) {
-            world_->DispatchMotionListener(owner,shape,1u);
-            slot.hoveredMotion={}; slot.hoveredMotionShape=0xFFFFFFFFu;
-        }
-    }
-}
 InputDispatchResult VisualInputRouter::DispatchPointerMove(
     Point position,
     std::uint8_t modifiers,
@@ -742,7 +688,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerMove(
     slot->lastPos = position;
     SanitizeSlot(*slot);
     const VisualNodeId rawHit = HitTest(position);
-    RouteMotionPointer(*slot, rawHit, position, 4u);
+    RouteExtensionsPointer(world_, rawHit, position, 4u, pointerId);
     SyncHoverTransition(
         world_,
         scriptDispatcher_,
@@ -764,7 +710,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerMove(
             world_, scriptDispatcher_, target, VisualCallback_PointerMove, ev, true);
         return InputDispatchResult{true, ResolveCursorForNode(target)};
     }
-    if (!slot->isDown && !slot->pressedMotion.IsValid() &&
+    if (!slot->isDown && !HasExtensionPressedCapture(world_, pointerId) &&
         !slot->capturedNode.IsValid() && !slot->hoveredNode.IsValid()) {
         slot->active = false;
     }
@@ -785,7 +731,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerDown(
     slot->isDown = true;
     SanitizeSlot(*slot);
     const VisualNodeId rawHit = HitTest(position);
-    RouteMotionPointer(*slot, rawHit, position, button == PointerButton::Left ? 2u : 0u);
+    RouteExtensionsPointer(world_, rawHit, position, button == PointerButton::Left ? 2u : 0u, pointerId);
     SyncHoverTransition(
         world_,
         scriptDispatcher_,
@@ -812,7 +758,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerDown(
         if (!handled) {
             slot->isDown = false;
             SanitizeSlot(*slot);
-            if (!slot->pressedMotion.IsValid() && !slot->capturedNode.IsValid() && !slot->hoveredNode.IsValid()) {
+            if (!HasExtensionPressedCapture(world_, pointerId) && !slot->capturedNode.IsValid() && !slot->hoveredNode.IsValid()) {
                 slot->active = false;
             }
         }
@@ -862,7 +808,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerUp(
     slot->isDown = false;
     SanitizeSlot(*slot);
     const VisualNodeId rawHit = HitTest(position);
-    RouteMotionPointer(*slot, rawHit, position, button == PointerButton::Left ? 3u : 0u);
+    RouteExtensionsPointer(world_, rawHit, position, button == PointerButton::Left ? 3u : 0u, pointerId);
     SyncHoverTransition(
         world_,
         scriptDispatcher_,
@@ -891,7 +837,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerUp(
             world_, scriptDispatcher_, target, VisualCallback_PointerUp, ev, true);
     }
     SanitizeSlot(*slot);
-    if (pointerId != 0u && !slot->pressedMotion.IsValid()) {
+    if (pointerId != 0u && !HasExtensionPressedCapture(world_, pointerId)) {
         if (slot->capturedNode.IsValid()) {
             ReleasePointerCaptureFor(pointerId, slot->capturedNode);
         }
@@ -903,7 +849,7 @@ InputDispatchResult VisualInputRouter::DispatchPointerUp(
     } else if (!slot->capturedNode.IsValid()) {
         SyncHoverTransition(
             world_, scriptDispatcher_, slot->hoveredNode, VisualNodeId{}, HitTest(position), position, modifiers, pointerId);
-        if (!slot->hoveredNode.IsValid() && !slot->pressedMotion.IsValid()) {
+        if (!slot->hoveredNode.IsValid() && !HasExtensionPressedCapture(world_, pointerId)) {
             slot->active = false;
         }
     }
@@ -1184,10 +1130,11 @@ void VisualInputRouter::CancelPointerInteraction() noexcept {
                 world_, scriptDispatcher_, slot.hoveredNode, VisualCallback_PointerLeave, leaveEv, false);
         }
         if (world_) {
-            world_->DispatchMotionListener(slot.hoveredMotion,slot.hoveredMotionShape,1u);
-            // Loss of capture releases the authored press but is never a click.
-            if (slot.pressedMotion.IsValid())
-                world_->DispatchMotionListener(slot.pressedMotion,slot.pressedMotionShape,3u);
+            for (const auto& ext : world_->Extensions()) {
+                if (ext) {
+                    ext->OnPointerCancel(*world_, slot.pointerId);
+                }
+            }
         }
         slot = PointerSlot{};
     }

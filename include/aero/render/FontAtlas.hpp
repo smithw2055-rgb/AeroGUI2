@@ -448,6 +448,9 @@ public:
     [[nodiscard]] std::uint16_t AtlasWidth() const noexcept { return atlasWidth_; }
     [[nodiscard]] std::uint16_t AtlasHeight() const noexcept { return atlasHeight_; }
     [[nodiscard]] std::uint64_t Revision() const noexcept { return revision_.load(std::memory_order_acquire); }
+    [[nodiscard]] std::uint64_t EvictionGeneration() const noexcept {
+        return evictionGeneration_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] const std::vector<std::uint8_t>& SdfR8Pixels() const noexcept { return sdfPixels_; }
 
     // Thread-safe snapshot expansion of the top SDF glyph band [0 .. min(maxRows, glyphRegionHeight_)] into RGBA8
@@ -530,6 +533,7 @@ private:
     [[nodiscard]] FontAtlasGlyph EnsureGlyphLocked(
         const RegisteredFontEntry* fontEntry,
         std::uint32_t codePoint);
+    void ResetDynamicAtlasLocked();
 
     bool LoadTrueTypeFontFromMemoryImpl(
         const std::uint8_t* data,
@@ -565,6 +569,7 @@ private:
     mutable std::uint64_t dirtyBaseRevision_ = 0u;
     std::uint64_t instanceId_ = 0u;
     mutable std::atomic<std::uint64_t> revision_{1u};
+    mutable std::atomic<std::uint64_t> evictionGeneration_{1u};
 
     std::uint32_t nextFontId_ = 1u;
     std::string defaultFamilyKey_;

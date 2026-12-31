@@ -1,0 +1,7 @@
+{
+  "name": "Aero.UI.Media",
+  "version": "3.0.0",
+  "description": "AeroGUI Windows Media Foundation extension package: MediaElement (.webm/.mp4/.wmv video & audio playback)",
+  "sources": ["src"],
+  "resources": "Resources"
+}

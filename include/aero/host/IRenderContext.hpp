@@ -41,6 +41,10 @@ struct RenderContextConfig {
     bool enableVsync = true;
     bool preferSoftwareOnAuto = false;
     bool allowSoftwareFallbackOnAuto = true;
+    // Optional borrowed native GPU objects (e.g. ID3D11Device* / ID3D11DeviceContext*)
+    // for same-device zero-copy game-engine integration (no second device, no shared-texture copy).
+    void* externalNativeDevice = nullptr;
+    void* externalNativeContext = nullptr;
 };
 
 class IRenderContext {
@@ -64,6 +68,16 @@ public:
         std::vector<std::uint8_t>& outRgba8,
         std::uint32_t& outWidth,
         std::uint32_t& outHeight) const = 0;
+
+    // Direct borrowed native GPU shader-resource view (e.g. ID3D11ShaderResourceView*)
+    // valid on the same device when integrated with a host game engine.
+    [[nodiscard]] virtual void* NativeColorSrv(
+        std::uint32_t& outWidth,
+        std::uint32_t& outHeight) const noexcept {
+        outWidth = 0u;
+        outHeight = 0u;
+        return nullptr;
+    }
 
     virtual void SetRetainPresentedBackbuffer(bool enabled) noexcept { (void)enabled; }
 

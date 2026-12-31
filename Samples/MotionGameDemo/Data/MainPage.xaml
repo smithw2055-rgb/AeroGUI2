@@ -2,11 +2,12 @@
   x:Class="MotionGameDemo.MainWindow"
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:motion="clr-namespace:Aero.UI.Motion;assembly=Aero.UI.Motion"
   Background="#FF080D1A">
 
   <Grid HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
     <!-- Unified 2D Vector Game Stage (Camera Pan/Zoom/Shake + Multi-Layer Parallax) -->
-    <MotionStage x:Name="GameStage"
+    <motion:MotionStage x:Name="GameStage"
                  CameraX="560"
                  CameraY="320"
                  CameraZoom="1.0"
@@ -70,7 +71,7 @@
       </Canvas>
 
       <!-- Hero Knight Actor (.amob zero-copy binary + StateMachine + Bone-Synced Hitbox + MotionSlot) -->
-      <MotionView x:Name="HeroView"
+      <motion:MotionView x:Name="HeroView"
                   Source="hero_knight.amob"
                   Stretch="None"
                   Width="240"
@@ -78,32 +79,32 @@
                   Canvas.Left="340"
                   Canvas.Top="245"
                   RenderTransformOrigin="0.5,0.5">
-        <MotionInput x:Name="HeroSpeedInput" InputName="MoveSpeed" InputValue="0"/>
-        <MotionSlot x:Name="HeroBladeBadge" TargetNode="Hand_R" OffsetX="-18" OffsetY="-42" FollowRotation="False" FollowScale="False">
+        <motion:MotionInput x:Name="HeroSpeedInput" InputName="MoveSpeed" InputValue="0"/>
+        <motion:MotionSlot x:Name="HeroBladeBadge" TargetNode="Hand_R" OffsetX="-18" OffsetY="-42" FollowRotation="False" FollowScale="False">
           <Border Padding="5,2" CornerRadius="6" Background="#CC0EA5E9" BorderBrush="#FFE0F2FE" BorderThickness="1">
             <TextBlock Text="{Binding BladeTag}" Foreground="White" FontSize="10" FontWeight="Bold"/>
           </Border>
-        </MotionSlot>
-      </MotionView>
+        </motion:MotionSlot>
+      </motion:MotionView>
 
       <!-- Crimson Slime Boss Actor (.amob zero-copy binary + Circle Hurtbox + CrownSlot HUD) -->
-      <MotionView x:Name="BossView"
+      <motion:MotionView x:Name="BossView"
                   Source="slime_boss.amob"
                   Stretch="None"
                   Width="240"
                   Height="240"
                   Canvas.Left="620"
                   Canvas.Top="245">
-        <MotionSlot x:Name="BossCrownHud" TargetNode="CrownSlot" OffsetX="-52" OffsetY="-26" FollowRotation="False" FollowScale="False">
+        <motion:MotionSlot x:Name="BossCrownHud" TargetNode="CrownSlot" OffsetX="-52" OffsetY="-26" FollowRotation="False" FollowScale="False">
           <Border Width="104" Padding="5,3" CornerRadius="6" Background="#CC0F172A" BorderBrush="#FFF43F5E" BorderThickness="1">
             <StackPanel Orientation="Vertical" Spacing="2">
               <TextBlock Text="SLIME CORE" Foreground="#FFFDA4AF" FontSize="9" FontWeight="Bold" HorizontalAlignment="Center"/>
               <ProgressBar Minimum="0" Maximum="100" Value="{Binding BossHp}" Height="6" Background="#FF1E293B" Foreground="#FFF43F5E"/>
             </StackPanel>
           </Border>
-        </MotionSlot>
-      </MotionView>
-    </MotionStage>
+        </motion:MotionSlot>
+      </motion:MotionView>
+    </motion:MotionStage>
 
     <!-- ================================================================== -->
     <!-- Unified AeroGUI2 HUD Overlay (Data-Bound to RealScript Game Loop)  -->

@@ -739,7 +739,8 @@ std::uint32_t ImageAtlas::RegisterOrUpdateRgbaTextureSlot(
     std::uint32_t reuseSlotId,
     std::uint32_t width,
     std::uint32_t height,
-    std::vector<std::uint8_t>&& rgbaPixels) {
+    std::vector<std::uint8_t>&& rgbaPixels,
+    std::vector<std::uint8_t>* outRecycledBuffer) {
     if (width == 0u || height == 0u ||
         rgbaPixels.size() != static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u) {
         return 0u;
@@ -758,9 +759,14 @@ std::uint32_t ImageAtlas::RegisterOrUpdateRgbaTextureSlot(
     } else {
         texId = AllocateStandaloneTextureIdLocked();
     }
+    TextureSlotBuffer& slot = textureSlots_[texId];
+    if (outRecycledBuffer && outRecycledBuffer->empty() &&
+        slot.pixelSnapshot && slot.pixelSnapshot.use_count() == 1) {
+        auto* prevVec = const_cast<std::vector<std::uint8_t>*>(slot.pixelSnapshot.get());
+        *outRecycledBuffer = std::move(*prevVec);
+    }
     auto nextSnap = std::make_shared<const std::vector<std::uint8_t>>(std::move(rgbaPixels));
     const std::uint64_t pendingRev = revision_.load(std::memory_order_relaxed) + 1u;
-    TextureSlotBuffer& slot = textureSlots_[texId];
     slot.textureId = texId;
     slot.width = width;
     slot.height = height;

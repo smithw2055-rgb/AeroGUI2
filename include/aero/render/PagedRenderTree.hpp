@@ -706,6 +706,12 @@ public:
     [[nodiscard]] std::uint64_t SyncedDrawBufferVersion() const noexcept {
         return syncedDrawBufferVersion_;
     }
+    void SetSyncedFontEvictionGeneration(std::uint64_t gen) noexcept {
+        syncedFontEvictionGen_ = gen;
+    }
+    [[nodiscard]] std::uint64_t SyncedFontEvictionGeneration() const noexcept {
+        return syncedFontEvictionGen_;
+    }
     bool UpdateNodeTransform2D(
         std::uint32_t nodeId,
         float m00,
@@ -766,6 +772,13 @@ public:
         return blurLayerSpans_;
     }
 
+    [[nodiscard]] bool ActiveClipEnabled() const noexcept { return activeClipEnabled_; }
+    [[nodiscard]] const Rect& ActiveClipRect() const noexcept { return activeClipRect_; }
+    void SetActiveClipState(bool enabled, const Rect& rect) noexcept {
+        activeClipEnabled_ = enabled;
+        activeClipRect_ = rect;
+    }
+
     void AllocateIndexedDynamicMesh(
         const AeroVertex* verts,
         std::size_t vertCount,
@@ -821,6 +834,22 @@ public:
         std::string_view fontFamily,
         std::uint32_t codePoint,
         float fontSize = 14.0f) const noexcept;
+    std::uint16_t EmitPreparedTextLayoutNodes(
+        float x,
+        float y,
+        float fontSize,
+        TextLayoutResult layout,
+        const Color& color,
+        float opacity,
+        const RenderTraversalState& curState,
+        const void* owner,
+        TextAlignment textAlign = TextAlignment::Left,
+        float alignBoxWidth = 0.0f,
+        const std::vector<RichGlyphStyle>* optRichStyles = nullptr,
+        const GradientBrushDesc* optFgGrad = nullptr,
+        float gradBoxHeight = 0.0f,
+        bool ignoreCustomGlyphColors = false,
+        bool reserveDynamicSlack = false);
 
 private:
     void InitPreCachedDigitGlyphs() const;
@@ -859,22 +888,6 @@ private:
         float gradBoxWidth = 0.0f,
         float gradBoxHeight = 0.0f,
         bool ignoreCustomGlyphColors = false) noexcept;
-    std::uint16_t EmitPreparedTextLayoutNodes(
-        float x,
-        float y,
-        float fontSize,
-        TextLayoutResult layout,
-        const Color& color,
-        float opacity,
-        const RenderTraversalState& curState,
-        const void* owner,
-        TextAlignment textAlign = TextAlignment::Left,
-        float alignBoxWidth = 0.0f,
-        const std::vector<RichGlyphStyle>* optRichStyles = nullptr,
-        const GradientBrushDesc* optFgGrad = nullptr,
-        float gradBoxHeight = 0.0f,
-        bool ignoreCustomGlyphColors = false,
-        bool reserveDynamicSlack = false);
     std::uint16_t EmitTextRunNodes(
         float x,
         float y,
@@ -937,6 +950,7 @@ private:
     bool useGpuVectorStencil_ = true;
     std::unordered_map<std::uint32_t, StandaloneTextRunRecord> standaloneTextRuns_;
     mutable std::atomic<bool> preCachedGlyphsReady_{false};
+    mutable std::atomic<std::uint64_t> preCachedGlyphsEvictionGen_{0u};
     mutable std::mutex preCachedGlyphsMutex_;
     mutable std::array<GlyphUvRect, 128> preCachedGlyphs_{};
     float rootDpiScale_ = 1.0f;
@@ -944,6 +958,7 @@ private:
     std::uint64_t syncedWorldId_ = 0u;
     std::uint64_t syncedStructureVersion_ = 0u;
     std::uint64_t syncedDrawBufferVersion_ = 0u;
+    std::uint64_t syncedFontEvictionGen_ = 0u;
     std::uint64_t mtsdfAtlasRevision_ = 0u;
     std::uint32_t mtsdfPopulatedRows_ = 0u;
     std::uint32_t mtsdfShelfX_ = 0u;

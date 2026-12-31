@@ -52,6 +52,8 @@ struct NativeWindowConfig {
     std::uint32_t defaultAtlasSize = 256u;
     float animationFrameIntervalMs = 16.0f;
     RequestedBackend requestedBackend = RequestedBackend::Auto;
+    void* externalNativeDevice = nullptr;
+    void* externalNativeContext = nullptr;
 };
 
 struct NativeWindowTelemetry {
@@ -189,6 +191,7 @@ public:
         std::vector<std::uint8_t>& outRgba8,
         std::uint32_t& outWidth,
         std::uint32_t& outHeight) const;
+    [[nodiscard]] void* NativeColorSrv(std::uint32_t& outWidth, std::uint32_t& outHeight) const noexcept;
     bool SaveScreenshotPpm(std::string_view filePath) const;
     bool SaveScreenshotBmp(std::string_view filePath) const;
 

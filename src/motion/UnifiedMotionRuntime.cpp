@@ -1,4 +1,4 @@
-#include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/motion/UnifiedMotionRuntime.hpp"
 #include "aero/motion/MotionHostBinding.hpp"
 #include "aero/visual/VisualAnimationEngine.hpp"
 
@@ -1000,6 +1000,9 @@ bool UnifiedMotionRuntime::SetNodePositionOverride(
     std::uint32_t localNodeIdx,
     float x,
     float y) {
+    if (!std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+    }
     InstanceSlot* slot = ResolveSlot(handle);
     if (!slot || !slot->doc || !slot->doc->Valid() || localNodeIdx >= slot->evaluatedNodes.size()) {
         return false;
@@ -1033,6 +1036,124 @@ bool UnifiedMotionRuntime::SetNodePositionOverrideByName(
     return SetNodePositionOverride(handle, localIdx, x, y);
 }
 
+bool UnifiedMotionRuntime::SetNodeRotationOverride(
+    MotionInstanceHandle handle,
+    std::uint32_t localNodeIdx,
+    float rotRad) {
+    if (!std::isfinite(rotRad)) {
+        return false;
+    }
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc || !slot->doc->Valid() || localNodeIdx >= slot->evaluatedNodes.size()) {
+        return false;
+    }
+    if (slot->nodePosOverrides.size() < slot->evaluatedNodes.size()) {
+        slot->nodePosOverrides.resize(slot->evaluatedNodes.size());
+    }
+    auto& ov = slot->nodePosOverrides[localNodeIdx];
+    const bool changed = !ov.hasRotation || std::fabs(ov.rotationRad - rotRad) > 1e-5f;
+    ov.rotationRad = rotRad;
+    ov.hasRotation = true;
+    if (changed) {
+        ApplyNodeOverridesAndSolveConstraints(*slot);
+        slot->inputsDirty = true;
+        slot->idleState = MotionIdleState::Active;
+        WakeHost();
+    }
+    return true;
+}
+
+bool UnifiedMotionRuntime::SetNodeRotationOverrideByName(
+    MotionInstanceHandle handle,
+    std::string_view nodeName,
+    float rotRad) {
+    std::uint32_t localIdx = kMotionInvalidIndex;
+    if (!GetNodeIndexByName(handle, nodeName, localIdx)) {
+        return false;
+    }
+    return SetNodeRotationOverride(handle, localIdx, rotRad);
+}
+
+bool UnifiedMotionRuntime::SetNodeScaleOverride(
+    MotionInstanceHandle handle,
+    std::uint32_t localNodeIdx,
+    float sx,
+    float sy) {
+    if (!std::isfinite(sx) || !std::isfinite(sy)) {
+        return false;
+    }
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc || !slot->doc->Valid() || localNodeIdx >= slot->evaluatedNodes.size()) {
+        return false;
+    }
+    if (slot->nodePosOverrides.size() < slot->evaluatedNodes.size()) {
+        slot->nodePosOverrides.resize(slot->evaluatedNodes.size());
+    }
+    auto& ov = slot->nodePosOverrides[localNodeIdx];
+    const bool changed = !ov.hasScale || std::fabs(ov.scaleX - sx) > 1e-5f || std::fabs(ov.scaleY - sy) > 1e-5f;
+    ov.scaleX = sx;
+    ov.scaleY = sy;
+    ov.hasScale = true;
+    if (changed) {
+        ApplyNodeOverridesAndSolveConstraints(*slot);
+        slot->inputsDirty = true;
+        slot->idleState = MotionIdleState::Active;
+        WakeHost();
+    }
+    return true;
+}
+
+bool UnifiedMotionRuntime::SetNodeScaleOverrideByName(
+    MotionInstanceHandle handle,
+    std::string_view nodeName,
+    float sx,
+    float sy) {
+    std::uint32_t localIdx = kMotionInvalidIndex;
+    if (!GetNodeIndexByName(handle, nodeName, localIdx)) {
+        return false;
+    }
+    return SetNodeScaleOverride(handle, localIdx, sx, sy);
+}
+
+bool UnifiedMotionRuntime::SetNodeOpacityOverride(
+    MotionInstanceHandle handle,
+    std::uint32_t localNodeIdx,
+    float opacity) {
+    if (!std::isfinite(opacity)) {
+        return false;
+    }
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || !slot->doc || !slot->doc->Valid() || localNodeIdx >= slot->evaluatedNodes.size()) {
+        return false;
+    }
+    if (slot->nodePosOverrides.size() < slot->evaluatedNodes.size()) {
+        slot->nodePosOverrides.resize(slot->evaluatedNodes.size());
+    }
+    const float clamped = std::clamp(opacity, 0.0f, 1.0f);
+    auto& ov = slot->nodePosOverrides[localNodeIdx];
+    const bool changed = !ov.hasOpacity || std::fabs(ov.opacity - clamped) > 1e-5f;
+    ov.opacity = clamped;
+    ov.hasOpacity = true;
+    if (changed) {
+        ApplyNodeOverridesAndSolveConstraints(*slot);
+        slot->inputsDirty = true;
+        slot->idleState = MotionIdleState::Active;
+        WakeHost();
+    }
+    return true;
+}
+
+bool UnifiedMotionRuntime::SetNodeOpacityOverrideByName(
+    MotionInstanceHandle handle,
+    std::string_view nodeName,
+    float opacity) {
+    std::uint32_t localIdx = kMotionInvalidIndex;
+    if (!GetNodeIndexByName(handle, nodeName, localIdx)) {
+        return false;
+    }
+    return SetNodeOpacityOverride(handle, localIdx, opacity);
+}
+
 bool UnifiedMotionRuntime::ClearNodePositionOverride(
     MotionInstanceHandle handle,
     std::uint32_t localNodeIdx) {
@@ -1040,8 +1161,14 @@ bool UnifiedMotionRuntime::ClearNodePositionOverride(
     if (!slot || localNodeIdx >= slot->nodePosOverrides.size()) {
         return false;
     }
-    if (slot->nodePosOverrides[localNodeIdx].active) {
-        slot->nodePosOverrides[localNodeIdx].active = false;
+    auto& ov = slot->nodePosOverrides[localNodeIdx];
+    if (ov.active) {
+        ov.active = false;
+        if (localNodeIdx < slot->animatedNodes.size() && localNodeIdx < slot->evaluatedNodes.size()) {
+            slot->evaluatedNodes[localNodeIdx].x = slot->animatedNodes[localNodeIdx].x;
+            slot->evaluatedNodes[localNodeIdx].y = slot->animatedNodes[localNodeIdx].y;
+        }
+        ApplyNodeOverridesAndSolveConstraints(*slot);
         slot->inputsDirty = true;
         slot->idleState = MotionIdleState::Active;
         WakeHost();
@@ -1057,6 +1184,134 @@ bool UnifiedMotionRuntime::ClearNodePositionOverrideByName(
         return false;
     }
     return ClearNodePositionOverride(handle, localIdx);
+}
+
+bool UnifiedMotionRuntime::ClearNodeRotationOverride(
+    MotionInstanceHandle handle,
+    std::uint32_t localNodeIdx) {
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || localNodeIdx >= slot->nodePosOverrides.size()) {
+        return false;
+    }
+    auto& ov = slot->nodePosOverrides[localNodeIdx];
+    if (ov.hasRotation) {
+        ov.hasRotation = false;
+        if (localNodeIdx < slot->animatedNodes.size() && localNodeIdx < slot->evaluatedNodes.size()) {
+            slot->evaluatedNodes[localNodeIdx].rotationRad = slot->animatedNodes[localNodeIdx].rotationRad;
+        }
+        ApplyNodeOverridesAndSolveConstraints(*slot);
+        slot->inputsDirty = true;
+        slot->idleState = MotionIdleState::Active;
+        WakeHost();
+    }
+    return true;
+}
+
+bool UnifiedMotionRuntime::ClearNodeRotationOverrideByName(
+    MotionInstanceHandle handle,
+    std::string_view nodeName) {
+    std::uint32_t localIdx = kMotionInvalidIndex;
+    if (!GetNodeIndexByName(handle, nodeName, localIdx)) {
+        return false;
+    }
+    return ClearNodeRotationOverride(handle, localIdx);
+}
+
+bool UnifiedMotionRuntime::ClearNodeScaleOverride(
+    MotionInstanceHandle handle,
+    std::uint32_t localNodeIdx) {
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || localNodeIdx >= slot->nodePosOverrides.size()) {
+        return false;
+    }
+    auto& ov = slot->nodePosOverrides[localNodeIdx];
+    if (ov.hasScale) {
+        ov.hasScale = false;
+        if (localNodeIdx < slot->animatedNodes.size() && localNodeIdx < slot->evaluatedNodes.size()) {
+            slot->evaluatedNodes[localNodeIdx].scaleX = slot->animatedNodes[localNodeIdx].scaleX;
+            slot->evaluatedNodes[localNodeIdx].scaleY = slot->animatedNodes[localNodeIdx].scaleY;
+        }
+        ApplyNodeOverridesAndSolveConstraints(*slot);
+        slot->inputsDirty = true;
+        slot->idleState = MotionIdleState::Active;
+        WakeHost();
+    }
+    return true;
+}
+
+bool UnifiedMotionRuntime::ClearNodeScaleOverrideByName(
+    MotionInstanceHandle handle,
+    std::string_view nodeName) {
+    std::uint32_t localIdx = kMotionInvalidIndex;
+    if (!GetNodeIndexByName(handle, nodeName, localIdx)) {
+        return false;
+    }
+    return ClearNodeScaleOverride(handle, localIdx);
+}
+
+bool UnifiedMotionRuntime::ClearNodeOpacityOverride(
+    MotionInstanceHandle handle,
+    std::uint32_t localNodeIdx) {
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || localNodeIdx >= slot->nodePosOverrides.size()) {
+        return false;
+    }
+    auto& ov = slot->nodePosOverrides[localNodeIdx];
+    if (ov.hasOpacity) {
+        ov.hasOpacity = false;
+        if (localNodeIdx < slot->animatedNodes.size() && localNodeIdx < slot->evaluatedNodes.size()) {
+            slot->evaluatedNodes[localNodeIdx].opacity = slot->animatedNodes[localNodeIdx].opacity;
+        }
+        ApplyNodeOverridesAndSolveConstraints(*slot);
+        slot->inputsDirty = true;
+        slot->idleState = MotionIdleState::Active;
+        WakeHost();
+    }
+    return true;
+}
+
+bool UnifiedMotionRuntime::ClearNodeOpacityOverrideByName(
+    MotionInstanceHandle handle,
+    std::string_view nodeName) {
+    std::uint32_t localIdx = kMotionInvalidIndex;
+    if (!GetNodeIndexByName(handle, nodeName, localIdx)) {
+        return false;
+    }
+    return ClearNodeOpacityOverride(handle, localIdx);
+}
+
+bool UnifiedMotionRuntime::ClearNodeOverrides(
+    MotionInstanceHandle handle,
+    std::uint32_t localNodeIdx) {
+    InstanceSlot* slot = ResolveSlot(handle);
+    if (!slot || localNodeIdx >= slot->nodePosOverrides.size()) {
+        return false;
+    }
+    auto& ov = slot->nodePosOverrides[localNodeIdx];
+    if (ov.active || ov.hasRotation || ov.hasScale || ov.hasOpacity) {
+        ov.active = false;
+        ov.hasRotation = false;
+        ov.hasScale = false;
+        ov.hasOpacity = false;
+        if (localNodeIdx < slot->animatedNodes.size() && localNodeIdx < slot->evaluatedNodes.size()) {
+            slot->evaluatedNodes[localNodeIdx] = slot->animatedNodes[localNodeIdx];
+        }
+        ApplyNodeOverridesAndSolveConstraints(*slot);
+        slot->inputsDirty = true;
+        slot->idleState = MotionIdleState::Active;
+        WakeHost();
+    }
+    return true;
+}
+
+bool UnifiedMotionRuntime::ClearNodeOverridesByName(
+    MotionInstanceHandle handle,
+    std::string_view nodeName) {
+    std::uint32_t localIdx = kMotionInvalidIndex;
+    if (!GetNodeIndexByName(handle, nodeName, localIdx)) {
+        return false;
+    }
+    return ClearNodeOverrides(handle, localIdx);
 }
 
 float UnifiedMotionRuntime::GetElapsedTimeSec(MotionInstanceHandle handle) const noexcept {
@@ -1514,12 +1769,23 @@ void UnifiedMotionRuntime::ApplyNodeOverridesAndSolveConstraints(InstanceSlot& s
         return;
     }
 
-    // 1. Apply procedural runtime node position overrides (e.g. live mouse/target IK)
+    // 1. Apply procedural runtime node overrides (e.g. live mouse/target IK, dials, scales, opacity)
     const std::size_t ovCount = std::min(slot.nodePosOverrides.size(), slot.evaluatedNodes.size());
     for (std::size_t i = 0u; i < ovCount; ++i) {
-        if (slot.nodePosOverrides[i].active) {
-            slot.evaluatedNodes[i].x = slot.nodePosOverrides[i].x;
-            slot.evaluatedNodes[i].y = slot.nodePosOverrides[i].y;
+        const auto& ov = slot.nodePosOverrides[i];
+        if (ov.active) {
+            slot.evaluatedNodes[i].x = ov.x;
+            slot.evaluatedNodes[i].y = ov.y;
+        }
+        if (ov.hasRotation) {
+            slot.evaluatedNodes[i].rotationRad = ov.rotationRad;
+        }
+        if (ov.hasScale) {
+            slot.evaluatedNodes[i].scaleX = ov.scaleX;
+            slot.evaluatedNodes[i].scaleY = ov.scaleY;
+        }
+        if (ov.hasOpacity) {
+            slot.evaluatedNodes[i].opacity = ov.opacity;
         }
     }
 

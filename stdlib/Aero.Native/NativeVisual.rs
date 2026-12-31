@@ -128,46 +128,6 @@ int __rs_native_Visual_SetImage(handle node, string uri, int stretch, int stretc
 public void Visual_SetImage(handle node, string uri, int stretch, int stretchDir, uint tintRgba) { __rs_native_Visual_SetImage(node, uri, stretch, stretchDir, tintRgba); return; }
 int __rs_native_Visual_SetPlasmaImage(handle node, float sx, float sy, float timeSec, float seed, uint colorRgba, float vw, float vh, int stretch, int stretchDir, uint tintRgba) { return 0; }
 public void Visual_SetPlasmaImage(handle node, float sx, float sy, float timeSec, float seed, uint colorRgba, float vw, float vh, int stretch, int stretchDir, uint tintRgba) { __rs_native_Visual_SetPlasmaImage(node, sx, sy, timeSec, seed, colorRgba, vw, vh, stretch, stretchDir, tintRgba); return; }
-public bool Visual_SetMotionSource(handle node, string assetPath, string artboard, string stateMachine) { return false; }
-int __rs_native_Visual_SetMotionStretch(handle node, int stretch, int stretchDir, uint tintRgba) { return 0; }
-public void Visual_SetMotionStretch(handle node, int stretch, int stretchDir, uint tintRgba) { __rs_native_Visual_SetMotionStretch(node, stretch, stretchDir, tintRgba); return; }
-int __rs_native_Visual_SetMotionBool(handle node, string inputName, bool value) { return 0; }
-public void Visual_SetMotionBool(handle node, string inputName, bool value) { __rs_native_Visual_SetMotionBool(node, inputName, value); return; }
-int __rs_native_Visual_SetMotionNumber(handle node, string inputName, float value) { return 0; }
-public void Visual_SetMotionNumber(handle node, string inputName, float value) { __rs_native_Visual_SetMotionNumber(node, inputName, value); return; }
-int __rs_native_Visual_FireMotionTrigger(handle node, string triggerName) { return 0; }
-public void Visual_FireMotionTrigger(handle node, string triggerName) { __rs_native_Visual_FireMotionTrigger(node, triggerName); return; }
-int __rs_native_Visual_PlayMotionClip(handle node, int clipIdx, float startTimeSec) { return 0; }
-public void Visual_PlayMotionClip(handle node, int clipIdx, float startTimeSec) { __rs_native_Visual_PlayMotionClip(node, clipIdx, startTimeSec); return; }
-int __rs_native_Visual_SetMotionPaused(handle node, bool paused) { return 0; }
-public void Visual_SetMotionPaused(handle node, bool paused) { __rs_native_Visual_SetMotionPaused(node, paused); return; }
-int __rs_native_Visual_SetMotionSpeed(handle node, float speed) { return 0; }
-public void Visual_SetMotionSpeed(handle node, float speed) { __rs_native_Visual_SetMotionSpeed(node, speed); return; }
-int __rs_native_Visual_SetMotionNodeTarget(handle node, string nodeName, float x, float y) { return 0; }
-public void Visual_SetMotionNodeTarget(handle node, string nodeName, float x, float y) { __rs_native_Visual_SetMotionNodeTarget(node, nodeName, x, y); return; }
-int __rs_native_Visual_ClearMotionNodeTarget(handle node, string nodeName) { return 0; }
-public void Visual_ClearMotionNodeTarget(handle node, string nodeName) { __rs_native_Visual_ClearMotionNodeTarget(node, nodeName); return; }
-public float Visual_GetMotionNodeTransform(handle node, string nodeName, int component) { return 0.0f; }
-public int Visual_BeginConsumeMotionEvents() { return 0; }
-public object Visual_GetMotionEventOwner(int idx) { return null; }
-public int Visual_GetMotionEventId(int idx) { return 0; }
-public string Visual_GetMotionEventName(int idx) { return ""; }
-public int Visual_GetMotionEventInt(int idx) { return 0; }
-public float Visual_GetMotionEventFloat(int idx) { return 0.0f; }
-public string Visual_GetMotionEventString(int idx) { return ""; }
-public int Visual_QueryMotionOverlaps(handle stageNode, int layerMask, int roleA, int roleB) { return 0; }
-public object Visual_GetMotionOverlapOwnerA(int idx) { return null; }
-public object Visual_GetMotionOverlapOwnerB(int idx) { return null; }
-public string Visual_GetMotionOverlapNameA(int idx) { return ""; }
-public string Visual_GetMotionOverlapNameB(int idx) { return ""; }
-public float Visual_GetMotionOverlapContact(int idx, int axis) { return 0.0f; }
-public string Visual_QueryMotionPointHit(handle motionNode, float wx, float wy, int layerMask) { return ""; }
-int __rs_native_Visual_SetStageCamera(handle stageNode, float camX, float camY, float zoom, float rotDeg) { return 0; }
-public void Visual_SetStageCamera(handle stageNode, float camX, float camY, float zoom, float rotDeg) { __rs_native_Visual_SetStageCamera(stageNode, camX, camY, zoom, rotDeg); return; }
-int __rs_native_Visual_SetStageLayerParallax(handle childNode, float parallaxX, float parallaxY) { return 0; }
-public void Visual_SetStageLayerParallax(handle childNode, float parallaxX, float parallaxY) { __rs_native_Visual_SetStageLayerParallax(childNode, parallaxX, parallaxY); return; }
-public float Visual_StageScreenToWorld(handle stageNode, float sx, float sy, int axis) { return 0.0f; }
-public float Visual_StageWorldToScreen(handle stageNode, float wx, float wy, int axis) { return 0.0f; }
 int __rs_native_Visual_SetImageViewbox(handle node, float vx, float vy, float vw, float vh) { return 0; }
 public void Visual_SetImageViewbox(handle node, float vx, float vy, float vw, float vh) { __rs_native_Visual_SetImageViewbox(node, vx, vy, vw, vh); return; }
 int __rs_native_Visual_SetImageViewport(handle node, float vpx, float vpy, float vpw, float vph, bool hasExplicit, bool isAbsolute) { return 0; }
@@ -223,6 +183,10 @@ int __rs_native_Draw_PushTransform(handle node, float tx, float ty, float sx, fl
 public void Draw_PushTransform(handle node, float tx, float ty, float sx, float sy, float rotDeg) { __rs_native_Draw_PushTransform(node, tx, ty, sx, sy, rotDeg); return; }
 int __rs_native_Draw_PopTransform(handle node) { return 0; }
 public void Draw_PopTransform(handle node) { __rs_native_Draw_PopTransform(node); return; }
+int __rs_native_Draw_PushOpacity(handle node, float opacity) { return 0; }
+public void Draw_PushOpacity(handle node, float opacity) { __rs_native_Draw_PushOpacity(node, opacity); return; }
+int __rs_native_Draw_PopOpacity(handle node) { return 0; }
+public void Draw_PopOpacity(handle node) { __rs_native_Draw_PopOpacity(node); return; }
 int __rs_native_Visual_InvalidateDraw(handle node) { return 0; }
 public void Visual_InvalidateDraw(handle node) { __rs_native_Visual_InvalidateDraw(node); return; }
 
@@ -243,6 +207,7 @@ int __rs_native_Anim_StopTrack(int trackId) { return 0; }
 public void Anim_StopTrack(int trackId) { __rs_native_Anim_StopTrack(trackId); return; }
 int __rs_native_Anim_SetTrackEasingParams(int trackId, float param0, float param1, int paramMask) { return 0; }
 public void Anim_SetTrackEasingParams(int trackId, float param0, float param1, int paramMask = 3) { __rs_native_Anim_SetTrackEasingParams(trackId, param0, param1, paramMask); return; }
+public float Anim_EvaluateEasing(int kind, int mode, float t, float p0, float p1, int mask) { return t; }
 public int Anim_BeginKeyFrames(handle node, int prop, float delaySec, bool autoReverse, int repeatCount) { return 0; }
 int __rs_native_Anim_AddKeyFrameFloat(int trackId, float timeSec, float value, int easeKind, int easeMode, float param0, float param1, int paramMask, bool discrete) { return 0; }
 public void Anim_AddKeyFrameFloat(int trackId, float timeSec, float value, int easeKind, int easeMode, float param0, float param1, int paramMask, bool discrete) { __rs_native_Anim_AddKeyFrameFloat(trackId, timeSec, value, easeKind, easeMode, param0, param1, paramMask, discrete); return; }

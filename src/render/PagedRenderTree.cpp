@@ -1099,14 +1099,22 @@ const AxbMtsdfPathEntry* PagedRenderTree::FindMtsdfEntry(std::uint64_t pathHash)
 }
 
 void PagedRenderTree::EnsurePreCachedDigitGlyphs() const {
-    if (preCachedGlyphsReady_.load(std::memory_order_acquire)) {
+    const FontAtlas& atlas = (resourceStore_ && resourceStore_->TryFonts())
+        ? *resourceStore_->TryFonts()
+        : FontAtlas::Instance();
+    const std::uint64_t curGen = atlas.EvictionGeneration();
+    if (preCachedGlyphsReady_.load(std::memory_order_acquire) &&
+        preCachedGlyphsEvictionGen_.load(std::memory_order_acquire) == curGen) {
         return;
     }
     std::lock_guard<std::mutex> lock(preCachedGlyphsMutex_);
-    if (preCachedGlyphsReady_.load(std::memory_order_relaxed)) {
+    const std::uint64_t lockedGen = atlas.EvictionGeneration();
+    if (preCachedGlyphsReady_.load(std::memory_order_relaxed) &&
+        preCachedGlyphsEvictionGen_.load(std::memory_order_relaxed) == lockedGen) {
         return;
     }
     InitPreCachedDigitGlyphs();
+    preCachedGlyphsEvictionGen_.store(atlas.EvictionGeneration(), std::memory_order_release);
     preCachedGlyphsReady_.store(true, std::memory_order_release);
 }
 
@@ -1251,6 +1259,7 @@ void PagedRenderTree::Clear() noexcept {
     syncedWorldId_ = 0u;
     syncedStructureVersion_ = 0u;
     syncedDrawBufferVersion_ = 0u;
+    syncedFontEvictionGen_ = 0u;
     activeClipRect_ = Rect{0.0f, 0.0f, 16384.0f, 16384.0f};
     activeClipEnabled_ = false;
     activeLocal3DClipEnabled_ = false;

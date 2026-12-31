@@ -135,8 +135,6 @@ public enum VisualKind {
     Image = 2,
     Vector = 3,
     CanvasDraw = 4,
-    MotionScene = 5,
-    MotionStage = 6,
 }
 
 public enum LayoutMode {
@@ -246,6 +244,7 @@ public enum EasingFunctionKind {
     Bounce = 9,
     Elastic = 10,
     Spline = 11,
+    Power = 12,
 }
 
 public enum EasingMode {
@@ -490,8 +489,6 @@ public static class EnumConvert {
             case VisualKind.Image: return 2;
             case VisualKind.Vector: return 3;
             case VisualKind.CanvasDraw: return 4;
-            case VisualKind.MotionScene: return 5;
-            case VisualKind.MotionStage: return 6;
         }
         return 0;
     }
@@ -740,6 +737,7 @@ public static class EnumConvert {
             case EasingFunctionKind.Bounce: return 9;
             case EasingFunctionKind.Elastic: return 10;
             case EasingFunctionKind.Spline: return 11;
+            case EasingFunctionKind.Power: return 12;
         }
         return 0;
     }

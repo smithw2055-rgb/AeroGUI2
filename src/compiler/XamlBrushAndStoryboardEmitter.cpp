@@ -11,6 +11,26 @@
 
 namespace aero::xaml_detail {
 
+// Same packed coordinates as RuntimeXaml. The low 12 bits hold Y.
+// Extended Y uses [-0.5, 1.5] without changing existing in-range payloads.
+static void ReadKeySplineParams(const XamlNode& frame, float& p0, float& p1, int& mask) {
+    if (frame.localName != "SplineDoubleKeyFrame") return;
+    const auto* attr = frame.FindAttribute("KeySpline");
+    std::vector<float> v;
+    if (!attr || !TryParseFloatList(attr->value, v) || v.size() != 4 ||
+        !std::all_of(v.begin(), v.end(), [](float x) { return std::isfinite(x); })) return;
+    const bool extended = v[1] < 0 || v[1] > 1 || v[3] < 0 || v[3] > 1;
+    const auto pack = [extended](float x, float y) {
+        const float qx = std::round(std::clamp(x, 0.f, 1.f) * 4000.f);
+        const float qy = extended ? std::round((std::clamp(y, -0.5f, 1.5f) + 0.5f) * 2000.f)
+                                  : std::round(y * 4000.f);
+        return qx * 4096.f + qy;
+    };
+    p0 = pack(v[0], v[1]);
+    p1 = pack(v[2], v[3]);
+    mask = extended ? 48 : 16;
+}
+
 void XamlEmitter::EmitGradientBrushCommonProps(
     const XamlNode& brushNode, 
     std::string_view bVar, 
@@ -967,6 +987,10 @@ void XamlEmitter::ExtractEasingNodeParams(const XamlNode& easeNode,  float& outP
         if (const auto* a = easeNode.FindAttribute("Exponent")) {
             if (aero::str::TryParseFloat32(a->value, outP0)) outMask |= 1;
         }
+    } else if (easeNode.localName == "PowerEase") {
+        if (const auto* a = easeNode.FindAttribute("Power")) {
+            if (aero::str::TryParseFloat32(a->value, outP0)) outMask |= 1;
+        }
     }
 }
 
@@ -1444,6 +1468,7 @@ void XamlEmitter::EmitStoryboardTimelines(
                     float kfP0 = 0.0f;
                     float kfP1 = 0.0f;
                     int kfMask = 0;
+                    ReadKeySplineParams(*kf, kfP0, kfP1, kfMask);
                     const XamlNode* kfEaseProp = kf->FindPropertyElement(kf->localName, "EasingFunction");
                     if (kfEaseProp != nullptr && !kfEaseProp->children.empty()) {
                         const auto& en = *kfEaseProp->children.front();
@@ -1513,6 +1538,7 @@ void XamlEmitter::EmitStoryboardTimelines(
                     float kfP0 = 0.0f;
                     float kfP1 = 0.0f;
                     int kfMask = 0;
+                    ReadKeySplineParams(*kf, kfP0, kfP1, kfMask);
                     const XamlNode* kfEaseProp = kf->FindPropertyElement(kf->localName, "EasingFunction");
                     if (kfEaseProp != nullptr && !kfEaseProp->children.empty()) {
                         const auto& en = *kfEaseProp->children.front();

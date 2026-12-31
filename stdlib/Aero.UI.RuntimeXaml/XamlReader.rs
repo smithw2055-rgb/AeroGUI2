@@ -3999,7 +3999,8 @@ public static class XamlReader {
         if (easePc < 0) { return fallback; }
         string t = NodeLocalName(sid, easePc, memo);
         if (t == "QuadraticEase") { return EasingFunctionKind.Quadratic; }
-        if (t == "CubicEase" || t == "PowerEase") { return EasingFunctionKind.Cubic; }
+        if (t == "PowerEase") { return EasingFunctionKind.Power; }
+        if (t == "CubicEase") { return EasingFunctionKind.Cubic; }
         if (t == "QuarticEase") { return EasingFunctionKind.Quartic; }
         if (t == "QuinticEase") { return EasingFunctionKind.Quintic; }
         if (t == "SineEase") { return EasingFunctionKind.Sine; }
@@ -4028,6 +4029,7 @@ public static class XamlReader {
         else if (t == "ElasticEase") { attrName = "Oscillations"; }
         else if (t == "BackEase") { attrName = "Amplitude"; }
         else if (t == "ExponentialEase") { attrName = "Exponent"; }
+        else if (t == "PowerEase") { attrName = "Power"; }
         if (attrName.Length == 0) { return 0.0f; }
         string v = NodeAttr(sid, easePc, attrName, memo);
         return v != null ? ParseUtil.ParseFloat(v, 0.0f) : 0.0f;
@@ -4058,6 +4060,8 @@ public static class XamlReader {
             if (NodeAttr(sid, easePc, "Amplitude", memo) != null) { mask = mask + 1; }
         } else if (t == "ExponentialEase") {
             if (NodeAttr(sid, easePc, "Exponent", memo) != null) { mask = mask + 1; }
+        } else if (t == "PowerEase") {
+            if (NodeAttr(sid, easePc, "Power", memo) != null) { mask = mask + 1; }
         }
         return mask;
     }
@@ -4261,9 +4265,14 @@ public static class XamlReader {
                                 float qy1 = (float)((int)(Math.Clampf(ksNums[1], 0.0f, 1.0f) * 4000.0f + 0.5f));
                                 float qx2 = (float)((int)(Math.Clampf(ksNums[2], 0.0f, 1.0f) * 4000.0f + 0.5f));
                                 float qy2 = (float)((int)(Math.Clampf(ksNums[3], 0.0f, 1.0f) * 4000.0f + 0.5f));
+                                bool extended = ksNums[1] < 0.0f || ksNums[1] > 1.0f || ksNums[3] < 0.0f || ksNums[3] > 1.0f;
+                                if (extended) {
+                                    qy1 = (float)((int)((Math.Clampf(ksNums[1], -0.5f, 1.5f) + 0.5f) * 2000.0f + 0.5f));
+                                    qy2 = (float)((int)((Math.Clampf(ksNums[3], -0.5f, 1.5f) + 0.5f) * 2000.0f + 0.5f));
+                                }
                                 kfP0 = qx1 * 4096.0f + qy1;
                                 kfP1 = qx2 * 4096.0f + qy2;
-                                kfMask = 16;
+                                kfMask = extended ? 48 : 16;
                             }
                         }
                     }

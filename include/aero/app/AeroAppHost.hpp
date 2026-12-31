@@ -60,6 +60,10 @@ struct AeroAppHostConfig {
     Color clearColor{0.059f, 0.090f, 0.165f, 1.0f};
     RequestedBackend requestedBackend = RequestedBackend::Auto;
     float fixedDtSeconds = 0.0f;
+    // Game-integration mode: borrow the host engine's ID3D11Device/ID3D11DeviceContext
+    // so HUD renders directly on the engine GPU device (no second device, no shared copy).
+    void* externalNativeDevice = nullptr;
+    void* externalNativeContext = nullptr;
 };
 
 struct PlayedSoundRecord {
@@ -230,6 +234,16 @@ public:
         std::uint32_t width,
         std::uint32_t height,
         std::vector<std::uint8_t>& outRgba);
+
+    // Game-integration mode: render directly on the host engine's D3D11 device and return the
+    // borrowed ID3D11ShaderResourceView* with zero CopyResource, KeyedMutex, or CPU readback.
+    [[nodiscard]] bool RenderIntegratedGpu(
+        std::uint32_t width,
+        std::uint32_t height,
+        void*& outColorSrv);
+    [[nodiscard]] void* IntegratedGpuColorSrv(
+        std::uint32_t& outWidth,
+        std::uint32_t& outHeight) const noexcept;
 
     [[nodiscard]] bool SaveScreenshotPpm(
         std::string_view filePath,

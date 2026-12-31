@@ -3,6 +3,9 @@
 #include "aero/compiler/AeroCompilerV3.hpp"
 #include "aero/compiler/StdlibDllAbi.h"
 #include "aero/compiler/StdlibDllLoader.hpp"
+#if defined(AERO_HAS_MOTION_EXTENSION)
+#include "aero/motion/MotionVisualExtension.hpp"
+#endif
 #include "realscript/Version.h"
 
 #include <array>
@@ -644,6 +647,9 @@ void TestStdlibDllWithStencilJit() {
 } // namespace
 
 int main() {
+#if defined(AERO_HAS_MOTION_EXTENSION)
+    aero::motion::RegisterMotionExtension();
+#endif
     std::cout << std::unitbuf;
     TestAbiAndErrorHandling();
     TestAll28SamplesUnderDllInterpretedMode();

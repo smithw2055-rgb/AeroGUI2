@@ -79,6 +79,7 @@ enum class EasingFunctionKind : std::uint8_t {
     Bounce = 9,
     Elastic = 10,
     Spline = 11,
+    Power = 12,
 };
 
 enum class EasingMode : std::uint8_t {

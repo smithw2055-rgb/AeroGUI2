@@ -13,6 +13,9 @@
 #include "aero/app/AeroAppHost.hpp"
 #include "aero/app/AppBootstrap.hpp"
 #include "aero/app/StartupProfile.hpp"
+#if defined(AERO_HAS_MOTION_EXTENSION)
+#include "aero/motion/MotionVisualExtension.hpp"
+#endif
 #include "aero/host/RenderContextFactory.hpp"
 #include "aero/render/FontAtlas.hpp"
 #include "aero/render/ImageAtlas.hpp"
@@ -68,6 +71,9 @@ void PrintUsage() {
 
 int main(int argc, char** argv) {
     const auto tProcStart = std::chrono::steady_clock::now();
+#if defined(AERO_HAS_MOTION_EXTENSION)
+    aero::motion::RegisterMotionExtension();
+#endif
 
     bool headless = false;
     std::uint64_t frames = 0u;

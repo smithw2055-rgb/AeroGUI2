@@ -15,6 +15,7 @@ struct ID3D11InputLayout;
 struct ID3D11PixelShader;
 struct ID3D11RenderTargetView;
 struct ID3D11ShaderResourceView;
+struct ID3D11Texture2D;
 struct ID3D11VertexShader;
 
 namespace aero {
@@ -103,6 +104,7 @@ public:
 
     [[nodiscard]] ID3D11Device* D3DDevice() const noexcept;
     [[nodiscard]] ID3D11DeviceContext* ImmediateContext() const noexcept;
+    [[nodiscard]] ID3D11ShaderResourceView* RenderTargetD3D11Srv(RenderTargetHandle rt) const noexcept;
     [[nodiscard]] ID3D11Device* NativeDevice() const noexcept { return D3DDevice(); }
     [[nodiscard]] ID3D11DeviceContext* NativeContext() const noexcept { return ImmediateContext(); }
     [[nodiscard]] ID3D11InputLayout* InputLayoutHandle() const noexcept;

@@ -693,6 +693,7 @@ public class Storyboard : DependencyObject {
             case 9: return EasingFunctionKind.Bounce;
             case 10: return EasingFunctionKind.Elastic;
             case 11: return EasingFunctionKind.Spline;
+            case 12: return EasingFunctionKind.Power;
         }
         return EasingFunctionKind.Linear;
     }

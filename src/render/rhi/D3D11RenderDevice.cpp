@@ -1780,6 +1780,14 @@ public:
         return saveAndRestoreState_;
     }
 
+    [[nodiscard]] ID3D11ShaderResourceView* RenderTargetD3D11Srv(RenderTargetHandle rt) const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const RenderTargetSlot* slot = FindRenderTargetLocked(rt);
+        if (!slot || !slot->colorTexture.IsValid()) return nullptr;
+        const TextureSlot* ts = FindTextureLocked(slot->colorTexture);
+        return ts ? ts->srvUnorm : nullptr;
+    }
+
     [[nodiscard]] bool ReadbackRenderTargetRgba8(
         RenderTargetHandle rt,
         std::uint32_t width,
@@ -2806,6 +2814,7 @@ public:
     void SetSaveAndRestoreState(bool) noexcept {}
     [[nodiscard]] bool SaveAndRestoreState() const noexcept { return false; }
     [[nodiscard]] bool ReadbackRenderTargetRgba8(RenderTargetHandle, std::uint32_t, std::uint32_t, std::vector<std::uint8_t>&) const { return false; }
+    [[nodiscard]] ID3D11ShaderResourceView* RenderTargetD3D11Srv(RenderTargetHandle) const noexcept { return nullptr; }
     [[nodiscard]] ID3D11Device* D3DDevice() const noexcept { return nullptr; }
     [[nodiscard]] ID3D11DeviceContext* ImmediateContext() const noexcept { return nullptr; }
     [[nodiscard]] ID3D11InputLayout* InputLayoutHandle() const noexcept { return nullptr; }
@@ -2934,6 +2943,9 @@ bool D3D11RenderDevice::ReadbackRenderTargetRgba8(
 
 ID3D11Device* D3D11RenderDevice::D3DDevice() const noexcept { return impl_->D3DDevice(); }
 ID3D11DeviceContext* D3D11RenderDevice::ImmediateContext() const noexcept { return impl_->ImmediateContext(); }
+ID3D11ShaderResourceView* D3D11RenderDevice::RenderTargetD3D11Srv(RenderTargetHandle rt) const noexcept {
+    return impl_->RenderTargetD3D11Srv(rt);
+}
 ID3D11InputLayout* D3D11RenderDevice::InputLayoutHandle() const noexcept { return impl_->InputLayoutHandle(); }
 ID3D11VertexShader* D3D11RenderDevice::UberVertexShaderHandle() const noexcept { return impl_->UberVertexShaderHandle(); }
 ID3D11PixelShader* D3D11RenderDevice::UberPixelShaderHandle() const noexcept { return impl_->UberPixelShaderHandle(); }

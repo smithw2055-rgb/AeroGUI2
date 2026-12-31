@@ -1412,7 +1412,7 @@ public partial class UIElement : DependencyObject {
         return _effectiveHitTestVisible;
     }
     protected virtual bool IsSelfHitTestSolid() {
-        if (_visualKind == VisualKind.Text || _visualKind == VisualKind.Image || _visualKind == VisualKind.CanvasDraw || _visualKind == VisualKind.MotionScene) {
+        if (_visualKind == VisualKind.Text || _visualKind == VisualKind.Image || _visualKind == VisualKind.CanvasDraw) {
             return true;
         }
         if (_background != null) { return true; }

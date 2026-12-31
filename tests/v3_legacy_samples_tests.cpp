@@ -6,7 +6,9 @@
 #include "aero/render/ImageAtlas.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/ZeroCopyGpuStream.hpp"
-#include "aero/visual/UnifiedMotionRuntime.hpp"
+#if defined(AERO_HAS_MOTION_EXTENSION)
+#include "aero/motion/MotionVisualExtension.hpp"
+#endif
 
 #include <array>
 #include <chrono>
@@ -4796,6 +4798,7 @@ void TestInteractiveGalleryReportedSubPages(aero::rs_comp::CompilerSession& sess
     }
 }
 
+#if defined(AERO_HAS_MOTION_EXTENSION)
 void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
     std::cout << "[Interactive] Rive...\n";
     aero::AeroV3CompileInput ci;
@@ -4816,7 +4819,7 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
         for (std::size_t i = 0u; i < q.size(); ++i) {
             const aero::VisualNode* n = world.GetNode(q[i]);
             if (!n) { continue; }
-            if (q[i] != rootId && n->kind == aero::VisualKind::MotionScene) {
+            if (q[i] != rootId && aero::motion::IsMotionSceneNode(*n)) {
                 return q[i];
             }
             for (aero::VisualNodeId cid : n->children) {
@@ -4831,7 +4834,7 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
     const aero::VisualNodeId logoMotionId = findFirstMotionDescendant(logoId);
     Require(logoMotionId.IsValid(), "Rive logo internal MotionScene node missing");
     const aero::VisualNode* logoMotion = host.World().GetNode(logoMotionId);
-    Require(logoMotion != nullptr && logoMotion->motionInstanceGen != 0u,
+    Require(logoMotion != nullptr && logoMotion->extensionInstanceGen != 0u,
         "Rive logo MotionScene node should have live UnifiedMotionRuntime instance");
 
     // dt == 0.0f layout/render sync must succeed cleanly
@@ -4854,9 +4857,9 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
 
     auto findMotionInput = [&](aero::VisualNodeId nid, std::string_view key, float& outVal) -> bool {
         const aero::VisualNode* n = host.World().GetNode(nid);
-        const auto* rt = host.World().MotionRuntimeIfCreated();
-        if (!n || !rt || n->motionInstanceGen == 0u) { return false; }
-        const aero::motion::MotionInstanceHandle mh{n->motionInstanceIndex, n->motionInstanceGen};
+        const auto* rt = aero::motion::MotionRuntimeIfCreated(host.World());
+        if (!n || !rt || n->extensionInstanceGen == 0u) { return false; }
+        const aero::motion::MotionInstanceHandle mh{n->extensionInstanceIndex, n->extensionInstanceGen};
         const auto* doc = rt->GetDocumentView(mh);
         if (!doc) { return false; }
         const std::uint64_t wantHash = aero::motion::HashMotionName64(key);
@@ -4926,6 +4929,7 @@ void TestInteractiveRive(aero::rs_comp::CompilerSession&) {
     std::vector<std::uint8_t> settingsFrame;
     Require(host.RenderHeadlessRgba(1280u, 720u, settingsFrame), "Rive settings render failed");
 }
+#endif
 
 void TestInteractiveCustomRender(aero::rs_comp::CompilerSession&) {
     std::cout << "[Interactive] CustomRender...\n";
@@ -6782,6 +6786,9 @@ void TestGalleryContainerLazyAndMemoryLeak(aero::rs_comp::CompilerSession& sessi
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(AERO_HAS_MOTION_EXTENSION)
+    aero::motion::RegisterMotionExtension();
+#endif
     std::cout << std::unitbuf;
     std::vector<std::string_view> filters;
     for (int i = 1; i < argc; ++i) {
@@ -6847,7 +6854,9 @@ int main(int argc, char** argv) {
     runInteractiveIf("wpf", [&] { TestInteractiveWpfQuickStart(sharedSession); });
     runInteractiveIf("customcontrol", [&] { TestInteractiveCustomControlAndTheme(sharedSession); });
     runInteractiveIf("scoreboard", [&] { TestInteractiveScoreboard(sharedSession); });
+#if defined(AERO_HAS_MOTION_EXTENSION)
     runInteractiveIf("rive", [&] { TestInteractiveRive(sharedSession); });
+#endif
     runInteractiveIf("customrender", [&] { TestInteractiveCustomRender(sharedSession); });
     runInteractiveIf("brushshaders", [&] { TestInteractiveBrushShaders(sharedSession); });
     runInteractiveIf("reviewfixes", [&] { TestRegressionReviewFixes(sharedSession); });

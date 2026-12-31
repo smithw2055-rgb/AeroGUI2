@@ -280,8 +280,6 @@ private:
         std::uint32_t pointerId = 0u;
         VisualNodeId hoveredNode{};
         VisualNodeId capturedNode{};
-        VisualNodeId hoveredMotion{}, pressedMotion{};
-        std::uint32_t hoveredMotionShape=0xFFFFFFFFu, pressedMotionShape=0xFFFFFFFFu;
         Point lastPos{};
     };
 
@@ -290,7 +288,6 @@ private:
     const PointerSlot* FindPointerSlot(std::uint32_t pointerId) const noexcept;
     PointerSlot* FindOrAllocPointerSlot(std::uint32_t pointerId) noexcept;
     [[nodiscard]] CursorKind ResolveCursorForNode(VisualNodeId id) const noexcept;
-    void RouteMotionPointer(PointerSlot& slot, VisualNodeId owner, Point position, std::uint8_t event);
     void SanitizeSlot(PointerSlot& slot) noexcept;
 
     VisualWorld* world_ = nullptr;

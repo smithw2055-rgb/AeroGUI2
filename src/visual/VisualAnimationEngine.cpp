@@ -140,28 +140,10 @@ bool ApplyTextFgColorRecursive(
         }
         return static_cast<float>(expo * std::sin((6.28318530718 * osc + 1.57079632679) * static_cast<double>(t)));
     }
-    case EasingFunctionKind::Bounce: {
-        if (hasP0 || hasP1) {
-            return EaseInBounceWpf(t, hasP0 ? param0 : 3.0f, hasP1 ? param1 : 2.0f);
-        }
-        const float inv = 1.0f - t;
-        constexpr float kN1 = 7.5625f;
-        constexpr float kD1 = 2.75f;
-        float out = 0.0f;
-        if (inv < 1.0f / kD1) {
-            out = kN1 * inv * inv;
-        } else if (inv < 2.0f / kD1) {
-            const float x = inv - 1.5f / kD1;
-            out = kN1 * x * x + 0.75f;
-        } else if (inv < 2.5f / kD1) {
-            const float x = inv - 2.25f / kD1;
-            out = kN1 * x * x + 0.9375f;
-        } else {
-            const float x = inv - 2.625f / kD1;
-            out = kN1 * x * x + 0.984375f;
-        }
-        return 1.0f - out;
-    }
+    case EasingFunctionKind::Bounce:
+        return EaseInBounceWpf(t, hasP0 ? param0 : 3.0f, hasP1 ? param1 : 2.0f);
+    case EasingFunctionKind::Power:
+        return std::pow(t, hasP0 ? std::max(0.0f, param0) : 2.0f);
     case EasingFunctionKind::Spline:
         return t * t * (3.0f - 2.0f * t);
     }
@@ -719,9 +701,11 @@ float EvaluateEasing(
         const float qx2 = std::floor(p1 / 4096.0f);
         const float qy2 = p1 - qx2 * 4096.0f;
         const float x1 = std::clamp(qx1 / 4000.0f, 0.0f, 1.0f);
-        const float y1 = qy1 / 4000.0f;
+        // Bit 5 extends the signed Y range of a packed spline (bit 4).
+        const bool extended = (paramMask & 32u) != 0u;
+        const float y1 = extended ? qy1 / 2000.0f - 0.5f : qy1 / 4000.0f;
         const float x2 = std::clamp(qx2 / 4000.0f, 0.0f, 1.0f);
-        const float y2 = qy2 / 4000.0f;
+        const float y2 = extended ? qy2 / 2000.0f - 0.5f : qy2 / 4000.0f;
         float lo = 0.0f;
         float hi = 1.0f;
         float s = t;

@@ -21,6 +21,9 @@ else()
     option(AERO_BUILD_COMPILER_TOOLS "Build host XAML+RealScript compiler & desktop compiler test suites" ON)
 endif()
 option(AERO_BUILD_TESTS "Build AeroGUI conformance and slim-runtime test suites" ON)
+option(AERO_BUILD_MOTION_EXTENSION "Build AeroGUI MotionView/MotionStage animation engine extension" ON)
+option(AERO_BUILD_MEDIA_EXTENSION "Build AeroGUI Windows Media Foundation MediaElement extension (Win32 only)" ${WIN32})
+option(AERO_ENABLE_STENCIL_JIT "Enable StencilJIT native codegen support in AeroGUI runtime" ON)
 option(AERO_INSTALL_SDK "Generate installable AeroGUI2 SDK targets" ON)
 
 if(NOT EMSCRIPTEN)
@@ -133,7 +136,6 @@ add_library(aerogui_foundation STATIC
     src/asset/AeroResourcePack.cpp
     src/asset/AssetUriResolver.cpp
     src/asset/GradientBrush.cpp
-    src/asset/MotionBinaryDecoder.cpp
     src/asset/MtsdfPathBaker.cpp
     src/visual/XamlBinaryStream.cpp
 )
@@ -161,7 +163,9 @@ aero_apply_no_rtti_options(aerogui_foundation)
 # 1b. Build-time Offline Shader Baker (NEVER linked into runtime libraries)
 # ============================================================================
 set(_aero_baked_shaders_inc "${CMAKE_CURRENT_SOURCE_DIR}/src/render/BakedShadersData.inc")
-if(NOT EMSCRIPTEN)
+# A target-architecture shader baker cannot run on the build host. Cross
+# builds consume the same checked-in shader data as the portable build.
+if(NOT EMSCRIPTEN AND NOT CMAKE_CROSSCOMPILING)
     add_executable(aero-shader-baker
         tools/aero_shader_baker/main.cpp
     )
@@ -344,12 +348,10 @@ endif()
 # 3. Visual Microkernel (VisualWorld + Drawing + Anim + Input + HostBindings + IView)
 # ============================================================================
 add_library(aerogui_visual STATIC
-    src/visual/MotionVectorHitTest.cpp
     src/visual/VisualTree.cpp
     src/visual/VisualLayoutSolver.cpp
     src/visual/SyntaxHighlighter.cpp
     src/visual/DrawingCommandBuffer.cpp
-    src/visual/UnifiedMotionRuntime.cpp
     src/visual/VisualAnimationEngine.cpp
     src/visual/VisualInputRouter.cpp
     src/visual/VisualRenderAdapter.cpp
@@ -364,6 +366,53 @@ target_link_libraries(aerogui_visual
         aerogui_render
 )
 aero_apply_no_rtti_options(aerogui_visual)
+
+if(AERO_BUILD_MOTION_EXTENSION)
+    add_library(aerogui_motion STATIC
+        src/asset/MotionBinaryDecoder.cpp
+        src/compiler/MotionBinaryBuilder.cpp
+        src/motion/MotionVectorHitTest.cpp
+        src/motion/UnifiedMotionRuntime.cpp
+        src/motion/MotionRenderEmitter.cpp
+        src/motion/MotionVisualExtension.cpp
+    )
+    add_library(AeroGUI::Motion ALIAS aerogui_motion)
+    target_link_libraries(aerogui_motion
+        PUBLIC
+            aerogui_visual
+    )
+    target_compile_definitions(aerogui_motion
+        PUBLIC
+            AERO_HAS_MOTION_EXTENSION=1
+    )
+    aero_apply_no_rtti_options(aerogui_motion)
+endif()
+
+if(WIN32 AND AERO_BUILD_MEDIA_EXTENSION)
+    add_library(aerogui_media STATIC
+        src/media/MediaFoundationDecoder.cpp
+        src/media/MediaVisualExtension.cpp
+    )
+    add_library(AeroGUI::Media ALIAS aerogui_media)
+    target_link_libraries(aerogui_media
+        PUBLIC
+            aerogui_visual
+        PRIVATE
+            mfplat
+            mfreadwrite
+            mfuuid
+            d3d11
+            dxgi
+            ole32
+            winmm
+            shlwapi
+    )
+    target_compile_definitions(aerogui_media
+        PUBLIC
+            AERO_HAS_MEDIA_EXTENSION=1
+    )
+    aero_apply_no_rtti_options(aerogui_media)
+endif()
 
 # ============================================================================
 # 3b. Pure C99 ABI Export (AeroGUI::C_API) [NO RTTI, NO HOST/RHI]
@@ -459,7 +508,6 @@ if(AERO_BUILD_COMPILER_TOOLS AND TARGET RealScript::Frontend)
         src/compiler/XamlToRsEmitter.cpp
         src/compiler/CSharpCompatLowerer.cpp
         src/compiler/MirReachabilityPruner.cpp
-        src/compiler/MotionBinaryBuilder.cpp
         src/compiler/AeroCompilerV3.cpp
     )
     add_library(AeroGUI::Compiler ALIAS aerogui_compiler)
@@ -531,7 +579,7 @@ target_link_libraries(aerogui_app_runtime
     PUBLIC
         aerogui_host
 )
-if(TARGET RealScript::StencilJit AND NOT EMSCRIPTEN)
+if(AERO_ENABLE_STENCIL_JIT AND TARGET RealScript::StencilJit AND NOT EMSCRIPTEN)
     target_link_libraries(aerogui_app_runtime PRIVATE RealScript::StencilJit)
     target_compile_definitions(aerogui_app_runtime PRIVATE AERO_HAS_STENCIL_JIT=1)
 endif()
@@ -564,6 +612,9 @@ if(EMSCRIPTEN)
         tools/aero_wasm_runner/main.cpp
     )
     target_link_libraries(aero-wasm-runner PRIVATE AeroGUI::AppRuntime)
+    if(TARGET aerogui_motion)
+        target_link_libraries(aero-wasm-runner PRIVATE aerogui_motion)
+    endif()
     aero_apply_no_rtti_options(aero-wasm-runner)
     set_target_properties(aero-wasm-runner PROPERTIES
         SUFFIX ".js"
@@ -590,6 +641,12 @@ if(NOT EMSCRIPTEN)
         tools/aero_viewer/main.cpp
     )
     target_link_libraries(aero-viewer PRIVATE aerogui_app)
+    if(TARGET aerogui_motion)
+        target_link_libraries(aero-viewer PRIVATE aerogui_motion)
+    endif()
+    if(TARGET aerogui_media)
+        target_link_libraries(aero-viewer PRIVATE aerogui_media)
+    endif()
     if(WIN32)
         target_link_libraries(aero-viewer PRIVATE psapi)
     endif()
@@ -605,6 +662,25 @@ if(NOT EMSCRIPTEN)
     if(AERO_BUILD_COMPILER_TOOLS AND TARGET aerogui_stdlib)
         include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/AeroAssembly.cmake")
         include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/AeroSampleApp.cmake")
+
+        aero_add_package(
+            aerogui_pkg_motion
+            PACKAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/packages/Aero.UI.Motion"
+            ASSEMBLY_NAME "Aero.UI.Motion"
+            STDLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+        )
+        set(_aero_motion_pkg_target aerogui_pkg_motion)
+
+        set(_aero_media_pkg_target)
+        if(TARGET aerogui_media)
+            aero_add_package(
+                aerogui_pkg_media
+                PACKAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/packages/Aero.UI.Media"
+                ASSEMBLY_NAME "Aero.UI.Media"
+                STDLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+            )
+            set(_aero_media_pkg_target aerogui_pkg_media)
+        endif()
 
         aero_add_package(
             aerogui_pkg_toolkit
@@ -625,12 +701,13 @@ if(NOT EMSCRIPTEN)
             ASSEMBLY_NAME "Aero.Samples"
             STDLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
             PACKAGE_DIRS "${CMAKE_CURRENT_BINARY_DIR}/packages"
-            PACKAGE_TARGETS aerogui_pkg_toolkit aerogui_pkg_sample_custom_controls
+            PACKAGE_TARGETS ${_aero_motion_pkg_target} aerogui_pkg_toolkit aerogui_pkg_sample_custom_controls
         )
         add_library(AeroGUI::Samples ALIAS aerogui_samples)
         if(TARGET aero-viewer)
             add_dependencies(aero-viewer
                 aerogui_samples
+                ${_aero_motion_pkg_target}
                 aerogui_pkg_toolkit
                 aerogui_pkg_sample_custom_controls
             )
@@ -694,16 +771,23 @@ if(AERO_BUILD_TESTS)
         add_test(NAME microkernel_tests COMMAND microkernel_tests)
     endif()
 
-    if(TARGET aerogui_compiler AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_document_and_amob_tests.cpp")
+    if(TARGET aerogui_media AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/media_extension_tests.cpp")
+        add_executable(media_extension_tests tests/media_extension_tests.cpp)
+        target_link_libraries(media_extension_tests PRIVATE aerogui_media)
+        aero_apply_default_rtti_options(media_extension_tests)
+        add_test(NAME media_extension_tests COMMAND media_extension_tests)
+    endif()
+
+    if(TARGET aerogui_motion AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_document_and_amob_tests.cpp")
         add_executable(motion_document_and_amob_tests tests/motion_document_and_amob_tests.cpp)
-        target_link_libraries(motion_document_and_amob_tests PRIVATE aerogui_foundation aerogui_compiler)
+        target_link_libraries(motion_document_and_amob_tests PRIVATE aerogui_motion)
         aero_apply_default_rtti_options(motion_document_and_amob_tests)
         add_test(NAME motion_document_and_amob_tests COMMAND motion_document_and_amob_tests)
     endif()
 
-    if(TARGET aerogui_compiler AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unified_motion_runtime_tests.cpp")
+    if(TARGET aerogui_motion AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unified_motion_runtime_tests.cpp")
         add_executable(unified_motion_runtime_tests tests/unified_motion_runtime_tests.cpp)
-        target_link_libraries(unified_motion_runtime_tests PRIVATE aerogui_visual aerogui_compiler)
+        target_link_libraries(unified_motion_runtime_tests PRIVATE aerogui_motion)
         target_compile_definitions(unified_motion_runtime_tests PRIVATE
             AERO_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Samples"
         )
@@ -811,6 +895,7 @@ if(AERO_BUILD_TESTS)
         target_link_libraries(compiler_v3_tests PRIVATE aerogui_compiler)
         if(TARGET aerogui_pkg_toolkit)
             add_dependencies(compiler_v3_tests
+                ${_aero_motion_pkg_target}
                 aerogui_pkg_toolkit
                 aerogui_pkg_sample_custom_controls
             )
@@ -828,8 +913,12 @@ if(AERO_BUILD_TESTS)
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/v3_controls_and_samples_tests.cpp")
         add_executable(v3_controls_and_samples_tests tests/v3_controls_and_samples_tests.cpp)
         target_link_libraries(v3_controls_and_samples_tests PRIVATE aerogui_app)
+        if(TARGET aerogui_motion)
+            target_link_libraries(v3_controls_and_samples_tests PRIVATE aerogui_motion)
+        endif()
         if(TARGET aerogui_pkg_toolkit)
             add_dependencies(v3_controls_and_samples_tests
+                ${_aero_motion_pkg_target}
                 aerogui_pkg_toolkit
                 aerogui_pkg_sample_custom_controls
             )
@@ -877,8 +966,12 @@ if(AERO_BUILD_TESTS)
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/v3_legacy_samples_tests.cpp")
         add_executable(v3_legacy_samples_tests tests/v3_legacy_samples_tests.cpp)
         target_link_libraries(v3_legacy_samples_tests PRIVATE aerogui_app)
+        if(TARGET aerogui_motion)
+            target_link_libraries(v3_legacy_samples_tests PRIVATE aerogui_motion)
+        endif()
         if(TARGET aerogui_pkg_toolkit)
             add_dependencies(v3_legacy_samples_tests
+                ${_aero_motion_pkg_target}
                 aerogui_pkg_toolkit
                 aerogui_pkg_sample_custom_controls
             )
@@ -903,11 +996,15 @@ if(AERO_BUILD_TESTS)
        NOT EMSCRIPTEN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/v3_stdlib_dll_tests.cpp")
         add_executable(v3_stdlib_dll_tests tests/v3_stdlib_dll_tests.cpp)
         target_link_libraries(v3_stdlib_dll_tests PRIVATE aerogui_app)
+        if(TARGET aerogui_motion)
+            target_link_libraries(v3_stdlib_dll_tests PRIVATE aerogui_motion)
+        endif()
         if(WIN32)
             target_link_libraries(v3_stdlib_dll_tests PRIVATE psapi)
         endif()
         add_dependencies(v3_stdlib_dll_tests
             aerogui_stdlib
+            ${_aero_motion_pkg_target}
             aerogui_pkg_toolkit
             aerogui_pkg_sample_custom_controls
             aero-viewer
@@ -943,9 +1040,13 @@ if(AERO_BUILD_TESTS)
         )
         add_executable(v3_arpk_and_assembly_dll_tests tests/v3_arpk_and_assembly_dll_tests.cpp)
         target_link_libraries(v3_arpk_and_assembly_dll_tests PRIVATE aerogui_app aerogui_c_api)
+        if(TARGET aerogui_motion)
+            target_link_libraries(v3_arpk_and_assembly_dll_tests PRIVATE aerogui_motion)
+        endif()
         add_dependencies(v3_arpk_and_assembly_dll_tests
             aero-compiler
             aerogui_stdlib
+            ${_aero_motion_pkg_target}
             aerogui_pkg_toolkit
             aerogui_pkg_sample_custom_controls
             aerogui_samples
@@ -1014,6 +1115,12 @@ set(_aero_export_targets
     aerogui_app_runtime
     aerogui_app
 )
+if(TARGET aerogui_motion)
+    list(APPEND _aero_export_targets aerogui_motion)
+endif()
+if(TARGET aerogui_media)
+    list(APPEND _aero_export_targets aerogui_media)
+endif()
 if(TARGET aerogui_gamepack_bridge)
     list(APPEND _aero_export_targets aerogui_gamepack_bridge)
     set(AERO_HAS_GAMEPACK_BRIDGE_CMAKE TRUE)
@@ -1106,9 +1213,21 @@ if(AERO_INSTALL_SDK)
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/AeroGUI2
     )
     if(TARGET aerogui_pkg_toolkit)
+        set(_aero_install_pkgs
+            "${CMAKE_CURRENT_BINARY_DIR}/packages/Aero.UI.Toolkit.aeropkg"
+        )
+        if(TARGET aerogui_motion AND TARGET aerogui_pkg_motion)
+            list(APPEND _aero_install_pkgs
+                "${CMAKE_CURRENT_BINARY_DIR}/packages/Aero.UI.Motion.aeropkg"
+            )
+        endif()
+        if(TARGET aerogui_media AND TARGET aerogui_pkg_media)
+            list(APPEND _aero_install_pkgs
+                "${CMAKE_CURRENT_BINARY_DIR}/packages/Aero.UI.Media.aeropkg"
+            )
+        endif()
         install(
-            FILES
-                "${CMAKE_CURRENT_BINARY_DIR}/packages/Aero.UI.Toolkit.aeropkg"
+            FILES ${_aero_install_pkgs}
             DESTINATION ${CMAKE_INSTALL_DATADIR}/aerogui2/packages
         )
     endif()

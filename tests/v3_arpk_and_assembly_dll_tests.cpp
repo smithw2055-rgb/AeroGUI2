@@ -8,6 +8,9 @@
 #include "aero/compiler/AeroAssemblyAbi.h"
 #include "aero/compiler/AeroCompilerV3.hpp"
 #include "aero/core/ArbcCodec.hpp"
+#if defined(AERO_HAS_MOTION_EXTENSION)
+#include "aero/motion/MotionVisualExtension.hpp"
+#endif
 #include "aero/runtime/AssemblyRuntimeRegistry.hpp"
 #include "aero/visual/NativeXmlDomBridge.hpp"
 #include "aero/visual/XamlBinaryStream.hpp"
@@ -834,7 +837,7 @@ void TestStandaloneAeroStudioAndOfficialPackages() {
     std::error_code ec;
 #if defined(AERO_PACKAGES_BIN_DIR)
     const fs::path pkgBinDir(AERO_PACKAGES_BIN_DIR);
-    for (const char* pkgName : {"Aero.UI.Toolkit.aeropkg", "Aero.Samples.CustomControls.aeropkg"}) {
+    for (const char* pkgName : {"Aero.UI.Motion.aeropkg", "Aero.UI.Toolkit.aeropkg", "Aero.Samples.CustomControls.aeropkg"}) {
         const fs::path p = pkgBinDir / pkgName;
         Require(fs::is_regular_file(p, ec) && fs::file_size(p, ec) > 256u,
             std::string("Missing built .aeropkg package: ") + p.generic_string());
@@ -845,6 +848,9 @@ void TestStandaloneAeroStudioAndOfficialPackages() {
 } // namespace
 
 int main() {
+#if defined(AERO_HAS_MOTION_EXTENSION)
+    aero::motion::RegisterMotionExtension();
+#endif
     TestZeroCopyBamlMount();
     TestPureSatelliteDllPeSectionDiscovery();
     TestExtensionControlsAssemblyDllCompileAndRuntime();

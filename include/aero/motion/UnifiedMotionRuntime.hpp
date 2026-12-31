@@ -196,11 +196,25 @@ public:
     bool SetInputBoolByName(MotionInstanceHandle handle, std::string_view name, bool value);
     bool FireTriggerByName(MotionInstanceHandle handle, std::string_view name);
 
-    // Procedural runtime node position override (drives 2-Bone IK / LookAt / Aim targets live)
+    // Procedural runtime node overrides (drives 2-Bone IK / LookAt / Aim / dials / rigs live)
     bool SetNodePositionOverride(MotionInstanceHandle handle, std::uint32_t localNodeIdx, float x, float y);
     bool SetNodePositionOverrideByName(MotionInstanceHandle handle, std::string_view nodeName, float x, float y);
+    bool SetNodeRotationOverride(MotionInstanceHandle handle, std::uint32_t localNodeIdx, float rotRad);
+    bool SetNodeRotationOverrideByName(MotionInstanceHandle handle, std::string_view nodeName, float rotRad);
+    bool SetNodeScaleOverride(MotionInstanceHandle handle, std::uint32_t localNodeIdx, float sx, float sy);
+    bool SetNodeScaleOverrideByName(MotionInstanceHandle handle, std::string_view nodeName, float sx, float sy);
+    bool SetNodeOpacityOverride(MotionInstanceHandle handle, std::uint32_t localNodeIdx, float opacity);
+    bool SetNodeOpacityOverrideByName(MotionInstanceHandle handle, std::string_view nodeName, float opacity);
     bool ClearNodePositionOverride(MotionInstanceHandle handle, std::uint32_t localNodeIdx);
     bool ClearNodePositionOverrideByName(MotionInstanceHandle handle, std::string_view nodeName);
+    bool ClearNodeRotationOverride(MotionInstanceHandle handle, std::uint32_t localNodeIdx);
+    bool ClearNodeRotationOverrideByName(MotionInstanceHandle handle, std::string_view nodeName);
+    bool ClearNodeScaleOverride(MotionInstanceHandle handle, std::uint32_t localNodeIdx);
+    bool ClearNodeScaleOverrideByName(MotionInstanceHandle handle, std::string_view nodeName);
+    bool ClearNodeOpacityOverride(MotionInstanceHandle handle, std::uint32_t localNodeIdx);
+    bool ClearNodeOpacityOverrideByName(MotionInstanceHandle handle, std::string_view nodeName);
+    bool ClearNodeOverrides(MotionInstanceHandle handle, std::uint32_t localNodeIdx);
+    bool ClearNodeOverridesByName(MotionInstanceHandle handle, std::string_view nodeName);
 
     // Artboard-space bone hierarchy world matrices & 4-bone Linear Blend Skinning (LBS)
     void ComputeArtboardNodeWorldMatrices(
@@ -363,7 +377,14 @@ private:
         struct NodePosOverride {
             float x = 0.0f;
             float y = 0.0f;
+            float rotationRad = 0.0f;
+            float scaleX = 1.0f;
+            float scaleY = 1.0f;
+            float opacity = 1.0f;
             bool active = false;
+            bool hasRotation = false;
+            bool hasScale = false;
+            bool hasOpacity = false;
         };
         std::uint8_t nestedDepth = 0u;
         std::array<std::uint32_t, 5u> nestedAncestors{};

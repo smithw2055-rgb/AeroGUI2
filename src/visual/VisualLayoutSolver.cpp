@@ -243,6 +243,13 @@ void ComputeViewboxScale(
     const VisualNode& node,
     float innerAvailW,
     float innerAvailH) {
+    if (node.extensionRole != 0u) {
+        for (const auto& ext : world.Extensions()) {
+            if (ext && ext->HandlesMeasure(world, node)) {
+                return ext->MeasureNode(world, node, innerAvailW, innerAvailH);
+            }
+        }
+    }
     switch (node.kind) {
         case VisualKind::Text: {
             if (node.Text().text.empty() && node.Text().richSpans.empty()) {
@@ -290,26 +297,6 @@ void ComputeViewboxScale(
                 innerAvailH,
                 node.Image().stretch,
                 node.Image().stretchDir,
-                out);
-            return out;
-        }
-        case VisualKind::MotionScene: {
-            float natW = 0.0f;
-            float natH = 0.0f;
-            if (!world.GetMotionNaturalSize(node.id, natW, natH)) {
-                return Size{0.0f, 0.0f};
-            }
-            const VisualMotionBinding* bind = world.GetMotionBinding(node.id);
-            const Stretch stretch = bind ? bind->stretch : Stretch::Uniform;
-            const StretchDirection stretchDir = bind ? bind->stretchDir : StretchDirection::Both;
-            Size out{};
-            (void)ResolveStretchedExtent(
-                natW,
-                natH,
-                innerAvailW,
-                innerAvailH,
-                stretch,
-                stretchDir,
                 out);
             return out;
         }
@@ -2325,14 +2312,17 @@ void UpdateWorldTransformsRecursive(
     }
     node->dirtyFlags = static_cast<std::uint8_t>(node->dirtyFlags & ~VisualDirty_Transform);
 
-    const bool isMotionStage = (node->kind == VisualKind::MotionStage);
+    const bool hasExtChildrenTx = (node->extensionRole != 0u);
     for (VisualNodeId cid : node->children) {
         Matrix2D childParent2D = world2D;
-        if (isMotionStage) {
-            const auto [px, py] = world.GetStageLayerParallax(cid);
-            const Matrix2D camM = world.ComputeStageCameraMatrix(id, px, py);
-            if (!camM.IsIdentity()) {
-                childParent2D = Matrix2D::Multiply(world2D, camM);
+        if (hasExtChildrenTx) {
+            for (const auto& ext : world.Extensions()) {
+                if (ext) {
+                    const Matrix2D extM = ext->GetChildTransformOverride(world, *node, cid);
+                    if (!extM.IsIdentity()) {
+                        childParent2D = Matrix2D::Multiply(childParent2D, extM);
+                    }
+                }
             }
         }
         UpdateWorldTransformsRecursive(
@@ -2553,11 +2543,14 @@ void VisualWorld::UpdateLayout(float viewportWidth, float viewportHeight) {
             if (nid != rootId_ && node->parent.IsValid()) {
                 if (const VisualNode* p = GetNode(node->parent)) {
                     pWorld2D = p->layout.worldTransform;
-                    if (p->kind == VisualKind::MotionStage) {
-                        const auto [px, py] = GetStageLayerParallax(nid);
-                        const Matrix2D camM = ComputeStageCameraMatrix(p->id, px, py);
-                        if (!camM.IsIdentity()) {
-                            pWorld2D = Matrix2D::Multiply(pWorld2D, camM);
+                    if (p->extensionRole != 0u) {
+                        for (const auto& ext : Extensions()) {
+                            if (ext) {
+                                const Matrix2D extM = ext->GetChildTransformOverride(*this, *p, nid);
+                                if (!extM.IsIdentity()) {
+                                    pWorld2D = Matrix2D::Multiply(pWorld2D, extM);
+                                }
+                            }
                         }
                     }
                     pModel3D = p->ModelMatrix3D();

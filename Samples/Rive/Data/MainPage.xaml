@@ -3,6 +3,7 @@
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   xmlns:tk="clr-namespace:Aero.UI.Toolkit;assembly=Aero.UI.Toolkit"
+  xmlns:motion="clr-namespace:Aero.UI.Motion;assembly=Aero.UI.Motion"
   xmlns:d="http://schemas.microsoft.com/expression/blend/2008" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d"
   xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
   d:DesignWidth="1280" d:DesignHeight="720">
@@ -13,9 +14,9 @@
         <Grid.RenderTransform>
           <ScaleTransform ScaleX="1" ScaleY="{Binding ScaleX, RelativeSource={RelativeSource Self}}"/>
         </Grid.RenderTransform>
-        <tk:RiveControl x:Name="rive" Source="{Binding (tk:RiveControl.Source), RelativeSource={RelativeSource TemplatedParent}}" Stretch="Uniform" Tag="0">
-          <tk:RiveInput InputName="Hover" InputValue="{Binding Tag, ElementName=rive}"/>
-        </tk:RiveControl>
+        <motion:RiveControl x:Name="rive" Source="{Binding (motion:RiveControl.Source), RelativeSource={RelativeSource TemplatedParent}}" Stretch="Uniform" Tag="0">
+          <motion:RiveInput InputName="Hover" InputValue="{Binding Tag, ElementName=rive}"/>
+        </motion:RiveControl>
         <Viewbox>
           <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,24,0,18"/>
         </Viewbox>
@@ -334,9 +335,9 @@
         <tk:ChangePropertyAction TargetName="bgInput" PropertyName="InputValue" Value="3"/>
       </tk:DataTrigger>
     </tk:Interaction.Triggers>
-    <tk:RiveControl x:Name="background" Source="background.amob" Stretch="UniformToFill" Margin="-1,-3,-1,-1">
-      <tk:RiveInput x:Name="bgInput" InputName="States" InputValue="0"/>
-    </tk:RiveControl>
+    <motion:RiveControl x:Name="background" Source="background.amob" Stretch="UniformToFill" Margin="-1,-3,-1,-1">
+      <motion:RiveInput x:Name="bgInput" InputName="States" InputValue="0"/>
+    </motion:RiveControl>
     <Grid>
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="2*"/>
@@ -362,39 +363,39 @@
         </Grid.RowDefinitions>
         <Decorator x:Name="centerRef" Grid.Row="2"/>
       </Grid>
-      <tk:RiveControl x:Name="logo" Source="logo.amob" Grid.Column="1" Grid.Row="1" Stretch="Uniform" RenderTransformOrigin="0.5,0.5">
-        <tk:RiveControl.RenderTransform>
+      <motion:RiveControl x:Name="logo" Source="logo.amob" Grid.Column="1" Grid.Row="1" Stretch="Uniform" RenderTransformOrigin="0.5,0.5">
+        <motion:RiveControl.RenderTransform>
           <TransformGroup>
             <ScaleTransform/>
             <SkewTransform/>
             <RotateTransform/>
             <TranslateTransform/>
           </TransformGroup>
-        </tk:RiveControl.RenderTransform>
-      </tk:RiveControl>
-      <Button x:Name="start" Content="START" tk:RiveControl.Source="start.amob" Grid.Column="1" Grid.Row="3"/>
-      <Button x:Name="rewards" Content="REWARDS" tk:RiveControl.Source="rewards.amob" Grid.Column="1" Grid.Row="4"/>
-      <Button x:Name="settings" Content="SETTINGS" tk:RiveControl.Source="settings.amob" Grid.Column="1" Grid.Row="5"/>
+        </motion:RiveControl.RenderTransform>
+      </motion:RiveControl>
+      <Button x:Name="start" Content="START" motion:RiveControl.Source="start.amob" Grid.Column="1" Grid.Row="3"/>
+      <Button x:Name="rewards" Content="REWARDS" motion:RiveControl.Source="rewards.amob" Grid.Column="1" Grid.Row="4"/>
+      <Button x:Name="settings" Content="SETTINGS" motion:RiveControl.Source="settings.amob" Grid.Column="1" Grid.Row="5"/>
     </Grid>
-    <tk:RiveControl x:Name="leavestl" Source="leaves-tl.amob" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
-      <tk:RiveControl.RenderTransform>
+    <motion:RiveControl x:Name="leavestl" Source="leaves-tl.amob" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
+      <motion:RiveControl.RenderTransform>
         <TranslateTransform/>
-      </tk:RiveControl.RenderTransform>
-    </tk:RiveControl>
-    <tk:RiveControl x:Name="leavestr" Source="leaves-tr.amob" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
-      <tk:RiveControl.RenderTransform>
+      </motion:RiveControl.RenderTransform>
+    </motion:RiveControl>
+    <motion:RiveControl x:Name="leavestr" Source="leaves-tr.amob" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Top" Effect="{StaticResource blurEffect}">
+      <motion:RiveControl.RenderTransform>
         <TranslateTransform/>
-      </tk:RiveControl.RenderTransform>
-    </tk:RiveControl>
-    <tk:RiveControl x:Name="leavesbr" Source="leaves-br.amob" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
-      <tk:RiveControl.RenderTransform>
+      </motion:RiveControl.RenderTransform>
+    </motion:RiveControl>
+    <motion:RiveControl x:Name="leavesbr" Source="leaves-br.amob" Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
+      <motion:RiveControl.RenderTransform>
         <TranslateTransform/>
-      </tk:RiveControl.RenderTransform>
-    </tk:RiveControl>
-    <tk:RiveControl x:Name="leavesbl" Source="leaves-bl.amob" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
-      <tk:RiveControl.RenderTransform>
+      </motion:RiveControl.RenderTransform>
+    </motion:RiveControl>
+    <motion:RiveControl x:Name="leavesbl" Source="leaves-bl.amob" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Bottom" Effect="{StaticResource blurEffect}">
+      <motion:RiveControl.RenderTransform>
         <TranslateTransform/>
-      </tk:RiveControl.RenderTransform>
-    </tk:RiveControl>
+      </motion:RiveControl.RenderTransform>
+    </motion:RiveControl>
   </Grid>
 </Page>

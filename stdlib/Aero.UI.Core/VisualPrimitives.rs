@@ -1596,6 +1596,8 @@ public class DrawingContext : DependencyObject {
         Draw_PushTransform(_node, tx, ty, sx, sy, rotDeg);
     }
     public void PopTransform() { Draw_PopTransform(_node); }
+    public void PushOpacity(float opacity) { Draw_PushOpacity(_node, opacity); }
+    public void PopOpacity() { Draw_PopOpacity(_node); }
 }
 
 public class CustomDrawElement : FrameworkElement {

@@ -1,5 +1,4 @@
 #include "aero/visual/IView.hpp"
-#include "aero/visual/UnifiedMotionRuntime.hpp"
 
 #include <algorithm>
 #include <array>
@@ -26,6 +25,7 @@
 #include "aero/core/ArbcCodec.hpp"
 #include "aero/core/StringUtils.hpp"
 #include "aero/render/BakedShaders.hpp"
+#include "aero/render/FontAtlas.hpp"
 #include "aero/render/ImageAtlas.hpp"
 #include "aero/runtime/ScriptBackendFacade.hpp"
 #include "aero/visual/VisualHostBindings.hpp"
@@ -661,19 +661,16 @@ public:
             }
         }
 
-        // 3. Track B + BindingEngine + Animations
+        // 3. Track B + BindingEngine + Animations + Visual Extensions
         const std::size_t trackBCount = w.FlushTrackB();
-        if (dt > 0.0f) {
-            if (auto* motionRt = w.MotionRuntimeIfCreated()) {
-                if (motionRt->HasActiveMotion()) {
-                    if (motionRt->StepDeterministic(dt, nullptr)) {
-                        (void)w.MarkMotionNodesVisualDirty();
-                    }
-                    if (w.PumpMotionEvents() > 0u) {
-                        pendingScriptSync_ = true;
-                    }
-                }
-                motionRt->FlushDeferredDestroys();
+        for (const auto& ext : w.Extensions()) {
+            if (!ext) {
+                continue;
+            }
+            bool extReqSync = false;
+            (void)ext->Step(w, dt > 0.0f ? dt : 0.0f, extReqSync);
+            if (extReqSync) {
+                pendingScriptSync_ = true;
             }
         }
         if (hasScript) {
@@ -728,8 +725,15 @@ public:
         }
 
         const bool drawUpdated = hasScript ? DispatchPendingCanvasDraws() : false;
+        const std::uint64_t curFontEvictionGen = (resourceStore_ != nullptr)
+            ? ((resourceStore_->TryFonts() != nullptr)
+                ? resourceStore_->TryFonts()->EvictionGeneration()
+                : resourceStore_->Fonts().EvictionGeneration())
+            : FontAtlas::Instance().EvictionGeneration();
+        const bool fontAtlasEvicted = (renderTree_.SyncedFontEvictionGeneration() != curFontEvictionGen);
         const bool needTreeSync = forceRenderSync_ || drawUpdated || vpChanged || hadDirtyBefore ||
-                                  w.HasAnyDirty() || (renderTree_.NodeCount() == 0u && w.Root().IsValid());
+                                  fontAtlasEvicted || w.HasAnyDirty() ||
+                                  (renderTree_.NodeCount() == 0u && w.Root().IsValid());
         if (needTreeSync || !std::atomic_load(&publishedPacket_)) {
             renderTree_.SetRootDpiScale(dpiScale_);
             renderTree_.SetResourceStore(resourceStore_.get());

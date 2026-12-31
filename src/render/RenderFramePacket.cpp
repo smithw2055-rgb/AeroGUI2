@@ -1101,7 +1101,9 @@ void RenderFramePacketBuilder::BuildInto(
         std::vector<std::uint8_t> fontRegion;
         std::uint32_t fontW = 0u;
         std::uint32_t fontRows = 0u;
-        fontAtlas.CopyGlyphRegionRgba8(512u, fontRegion, fontW, fontRows);
+        std::uint64_t copiedFontRev = fontRev;
+        fontAtlas.CopyGlyphRegionRgba8(512u, fontRegion, fontW, fontRows, &copiedFontRev);
+        up.sourceRevision = copiedFontRev ^ (mtsdfRev * 1315423911ULL) ^ (gradRev * 2654435761ULL);
         if (fontW == kUnifiedUiAtlasSize && fontRows > 0u) {
             const std::size_t copyBytes =
                 static_cast<std::size_t>(kUnifiedUiAtlasSize) * std::min<std::uint32_t>(512u, fontRows) * 4u;
@@ -1125,7 +1127,7 @@ void RenderFramePacketBuilder::BuildInto(
         packet->atlasUploads.push_back(std::move(up));
 
         if (ioTracker != nullptr) {
-            ioTracker->fontRevision = fontRev;
+            ioTracker->fontRevision = copiedFontRev;
             ioTracker->mtsdfOwnerId = mtsdfOwnerId;
             ioTracker->mtsdfRevision = mtsdfRev;
             ioTracker->mtsdfRows = mtsdfRows;
@@ -1151,11 +1153,11 @@ void RenderFramePacketBuilder::BuildInto(
                 up.fullHeight = kUnifiedUiAtlasSize;
                 up.format = TextureFormat::RGBA8_UNORM;
                 up.isFullReplace = false;
-                up.sourceRevision = fontRev;
+                up.sourceRevision = trackerFontRev;
                 up.sharedFullPixels = std::make_shared<std::vector<std::uint8_t>>(std::move(dirtyBand));
                 packet->atlasUploads.push_back(std::move(up));
             }
-            ioTracker->fontRevision = fontRev;
+            ioTracker->fontRevision = trackerFontRev;
         }
 
         const std::uint32_t minAllowedRow = 512u + mtsdfRows;

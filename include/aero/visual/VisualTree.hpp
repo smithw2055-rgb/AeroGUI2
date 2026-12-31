@@ -16,13 +16,9 @@
 #include "aero/drawing/Geometry.hpp"
 #include "aero/core/ChunkedArena.hpp"
 #include "aero/render/FontAtlas.hpp"
+#include "aero/visual/VisualExtension.hpp"
 
 namespace aero {
-
-namespace motion {
-class UnifiedMotionRuntime;
-class MotionDocumentOwner;
-}
 
 class UIResourceStore;
 struct TextLayoutResult;
@@ -33,8 +29,6 @@ enum class VisualKind : std::uint8_t {
     Image = 2,
     Vector = 3,
     CanvasDraw = 4,
-    MotionScene = 5,
-    MotionStage = 6,
 };
 
 enum class LayoutMode : std::uint8_t {
@@ -107,25 +101,6 @@ enum class VisualLayoutRectQuery : std::int32_t {
     ViewportY = 9,
     ViewportWidth = 10,
     ViewportHeight = 11,
-};
-
-struct VisualNodeId {
-    static constexpr std::uint32_t kInvalidIndex = 0xFFFFFFFFu;
-
-    std::uint32_t index = kInvalidIndex;
-    std::uint32_t generation = 0u;
-
-    [[nodiscard]] constexpr bool IsValid() const noexcept {
-        return index != kInvalidIndex && generation != 0u;
-    }
-
-    friend constexpr bool operator==(VisualNodeId a, VisualNodeId b) noexcept {
-        return a.index == b.index && a.generation == b.generation;
-    }
-
-    friend constexpr bool operator!=(VisualNodeId a, VisualNodeId b) noexcept {
-        return !(a == b);
-    }
 };
 
 struct VisualGridLength {
@@ -484,10 +459,12 @@ struct VisualNode {
     std::array<float, 4> customScalars{0.0f, 1.0f, 1.0f, 0.0f};
 
     VisualKind kind = VisualKind::Box;
+    std::uint8_t extensionRole = 0u;
     std::uint8_t dirtyFlags = VisualDirty_All;
     CursorKind cursor = CursorKind::Arrow;
-    std::uint32_t motionInstanceIndex = 0xFFFFFFFFu;
-    std::uint32_t motionInstanceGen = 0u;
+    std::uint16_t extensionOwnerTag = 0u;
+    std::uint32_t extensionInstanceIndex = 0xFFFFFFFFu;
+    std::uint32_t extensionInstanceGen = 0u;
     bool alive : 1;
     bool hasScriptOwner : 1;
     bool drawDirty : 1;
@@ -616,45 +593,6 @@ struct VisualEcsColumnBinding {
     std::size_t columnCount = 0u;
     float lastAppliedValue = 0.0f;
     bool hasApplied = false;
-};
-
-struct VisualMotionBinding {
-    std::string source;
-    std::string artboardName;
-    std::string stateMachineName;
-    Stretch stretch = Stretch::Uniform;
-    StretchDirection stretchDir = StretchDirection::Both;
-    std::uint32_t tintRgba = 0xFFFFFFFFu;
-};
-
-struct VisualMotionStageCamera {
-    float cameraX = 0.0f;
-    float cameraY = 0.0f;
-    float zoom = 1.0f;
-    float rotationDeg = 0.0f;
-    float pivotNormX = 0.5f;
-    float pivotNormY = 0.5f;
-};
-
-struct VisualMotionEvent {
-    VisualNodeId nodeId{};
-    std::int32_t eventId = 0;
-    std::int32_t intArg = 0;
-    float floatArg = 0.0f;
-    std::string name;
-    std::string stringArg;
-};
-
-struct VisualMotionOverlapHit {
-    VisualNodeId nodeA{};
-    VisualNodeId nodeB{};
-    std::uint32_t colliderIdxA = 0u;
-    std::uint32_t colliderIdxB = 0u;
-    std::string nameA;
-    std::string nameB;
-    float contactX = 0.0f;
-    float contactY = 0.0f;
-    float penetration = 0.0f;
 };
 
 class VisualWorld final {
@@ -1003,92 +941,14 @@ public:
     [[nodiscard]] VisualNode* NodeAtSlot(std::size_t slot) noexcept;
     [[nodiscard]] const VisualNode* NodeAtSlot(std::size_t slot) const noexcept;
 
-    [[nodiscard]] motion::UnifiedMotionRuntime& MotionRuntime();
-    [[nodiscard]] motion::UnifiedMotionRuntime* MotionRuntimeIfCreated() noexcept { return motionRuntime_.get(); }
-    [[nodiscard]] const motion::UnifiedMotionRuntime* MotionRuntimeIfCreated() const noexcept { return motionRuntime_.get(); }
-
-    // Unified MotionScene APIs (supports both .amob and .riv natively)
-    [[nodiscard]] std::shared_ptr<const motion::MotionDocumentOwner> ResolveMotionDocument(std::string_view assetPath);
-    bool SetMotionSource(
-        VisualNodeId id,
-        std::string_view assetPath,
-        std::string_view artboardName = {},
-        std::string_view stateMachineName = {});
-    bool SetMotionDocument(
-        VisualNodeId id,
-        std::shared_ptr<const motion::MotionDocumentOwner> doc,
-        std::string_view artboardName = {},
-        std::string_view stateMachineName = {});
-    bool SetMotionDocumentByIndex(
-        VisualNodeId id, std::shared_ptr<const motion::MotionDocumentOwner> doc,
-        std::uint32_t artboardIndex, std::uint32_t stateMachineIndex);
-    bool SetMotionStretch(
-        VisualNodeId id,
-        Stretch stretch,
-        StretchDirection dir = StretchDirection::Both,
-        std::uint32_t tintRgba = 0xFFFFFFFFu);
-    bool SetMotionBool(VisualNodeId id, std::string_view inputName, bool value);
-    bool SetMotionNumber(VisualNodeId id, std::string_view inputName, float value);
-    bool FireMotionTrigger(VisualNodeId id, std::string_view triggerName);
-    bool PlayMotionClip(VisualNodeId id, std::uint32_t clipIdx, float startTimeSec = 0.0f);
-    bool SetMotionPaused(VisualNodeId id, bool paused);
-    bool SetMotionSpeed(VisualNodeId id, float speed);
-    bool SetMotionNodeTarget(VisualNodeId id, std::string_view nodeName, float x, float y);
-    bool ClearMotionNodeTarget(VisualNodeId id, std::string_view nodeName);
-    [[nodiscard]] bool GetMotionNaturalSize(VisualNodeId id, float& outWidth, float& outHeight) const noexcept;
-    [[nodiscard]] bool GetMotionNodeTransform(
-        VisualNodeId id,
-        std::string_view nodeName,
-        float& outX,
-        float& outY,
-        float& outRotRad,
-        float& outSx,
-        float& outSy) const noexcept;
-    [[nodiscard]] const VisualMotionBinding* GetMotionBinding(VisualNodeId id) const noexcept;
-
-    // Synchronous Motion Timeline Events
-    std::size_t PumpMotionEvents();
-    std::size_t MarkMotionNodesVisualDirty();
-    [[nodiscard]] std::size_t BeginConsumeMotionEvents();
-    [[nodiscard]] const VisualMotionEvent* GetConsumedMotionEvent(std::size_t idx) const noexcept;
-    [[nodiscard]] ObjectRef GetConsumedMotionEventOwner(std::size_t idx) const noexcept;
-    void SetMotionEventCallback(std::function<void(const VisualMotionEvent&)> cb) {
-        motionEventCallback_ = std::move(cb);
+    // Optional pluggable visual extensions (e.g. AeroMotion)
+    IVisualExtension* AddExtension(std::unique_ptr<IVisualExtension> ext);
+    void SetExtensionWakeCallback(void (*wakeFn)(void*) noexcept, void* userData) noexcept;
+    [[nodiscard]] IVisualExtension* FindExtension(std::string_view extensionId) noexcept;
+    [[nodiscard]] const IVisualExtension* FindExtension(std::string_view extensionId) const noexcept;
+    [[nodiscard]] const std::vector<std::unique_ptr<IVisualExtension>>& Extensions() const noexcept {
+        return extensions_;
     }
-
-    // MotionStage 2D Game Camera & Layer Parallax
-    bool SetStageCamera(VisualNodeId stageId, float camX, float camY, float zoom, float rotDeg);
-    bool SetStageLayerParallax(VisualNodeId childId, float parallaxX, float parallaxY);
-    [[nodiscard]] std::pair<float, float> GetStageLayerParallax(VisualNodeId childId) const noexcept;
-    [[nodiscard]] Matrix2D ComputeStageCameraMatrix(
-        VisualNodeId stageId,
-        float parallaxX = 1.0f,
-        float parallaxY = 1.0f) const noexcept;
-    [[nodiscard]] Point StageScreenToWorld(VisualNodeId stageId, Point screenPt) const noexcept;
-    [[nodiscard]] Point StageWorldToScreen(VisualNodeId stageId, Point worldPt) const noexcept;
-
-    // Bone-Synced 2D Hitbox / Hurtbox / Trigger Collision Queries
-    std::size_t QueryMotionOverlaps(
-        VisualNodeId stageOrRootId,
-        std::uint16_t layerMask,
-        std::uint8_t roleA,
-        std::uint8_t roleB,
-        std::vector<VisualMotionOverlapHit>& outHits) const;
-    std::size_t QueryMotionOverlapsCached(
-        VisualNodeId stageOrRootId,
-        std::uint16_t layerMask,
-        std::uint8_t roleA,
-        std::uint8_t roleB);
-    [[nodiscard]] const VisualMotionOverlapHit* GetCachedMotionOverlap(std::size_t idx) const noexcept;
-    [[nodiscard]] ObjectRef GetCachedMotionOverlapOwnerA(std::size_t idx) const noexcept;
-    [[nodiscard]] ObjectRef GetCachedMotionOverlapOwnerB(std::size_t idx) const noexcept;
-    [[nodiscard]] std::uint32_t PickMotionListenerTarget(VisualNodeId id, Point position) const;
-    void DispatchMotionListener(VisualNodeId id, std::uint32_t shape, std::uint8_t event);
-    [[nodiscard]] bool QueryMotionPointHit(
-        VisualNodeId motionNodeId,
-        Point worldPt,
-        std::uint16_t layerMask,
-        std::string& outColliderName) const;
 
 private:
     struct ObjectBoxSlot {
@@ -1152,16 +1012,9 @@ private:
     std::vector<std::vector<VisualNodeId>> transformDepthBuckets_;
     CustomMeasureCallback customMeasureCallback_{};
     CustomArrangeCallback customArrangeCallback_{};
-    std::unique_ptr<motion::UnifiedMotionRuntime> motionRuntime_;
-    std::unordered_map<std::uint32_t, VisualMotionBinding> motionBindings_;
-    std::unordered_map<std::uint32_t, VisualNodeId> motionInstanceToNode_;
-    std::unordered_map<std::string, std::shared_ptr<const motion::MotionDocumentOwner>> motionDocCache_;
-    std::unordered_map<std::uint32_t, VisualMotionStageCamera> motionStageCameras_;
-    std::unordered_map<std::uint32_t, std::pair<float, float>> stageLayerParallax_;
-    std::vector<VisualMotionEvent> pendingMotionEvents_;
-    std::vector<VisualMotionEvent> consumedMotionEvents_;
-    std::vector<VisualMotionOverlapHit> lastMotionOverlapHits_;
-    std::function<void(const VisualMotionEvent&)> motionEventCallback_;
+    std::vector<std::unique_ptr<IVisualExtension>> extensions_;
+    void (*extensionWakeFn_)(void*) noexcept = nullptr;
+    void* extensionWakeUserData_ = nullptr;
 };
 
 } // namespace aero
